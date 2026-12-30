@@ -110,7 +110,7 @@ class IdoV3ProtocolTest {
 
         val prefixed = byteArrayOf(0x00, 0x00, 0x01, 0x8D.toByte(), 0x27) + native
         val resPref = IdoBulkTransferManager.validateIwfContainer(prefixed)
-        assertEquals(IwfFormatKind.NATIVE_IWF_PREFIXED, resPref.kind)
+        assertEquals(IwfFormatKind.NATIVE_IWF_FASTLZ, resPref.kind)
         assertTrue(resPref.kind.isHardwareSafe)
         assertEquals(5, resPref.magicOffset)
     }
@@ -119,6 +119,7 @@ class IdoV3ProtocolTest {
     fun flashFileVerifiesD1AcksAndSucceedsOnlyOnD10300() = runBlocking {
         val manager = IdoBulkTransferManager()
         val payload = ByteArray(134 * 10) { (it % 251).toByte() }
+        val expectedSum = IdoBulkTransferManager.computeAdditiveChecksum(payload)
         var dataSent = 0
 
         val ok = manager.flashFile(
@@ -137,7 +138,19 @@ class IdoV3ProtocolTest {
                         0x02 -> {
                             dataSent++
                             if (dataSent == 10) {
-                                launch { manager.onIncomingD1Ack(byteArrayOf(0xD1.toByte(), 0x02, 0x00, 0, 0, 0, 0, 0, 0, 0, 0)) }
+                                val off = payload.size
+                                val ack = byteArrayOf(
+                                    0xD1.toByte(), 0x02, 0x00,
+                                    (expectedSum and 0xFFL).toByte(),
+                                    ((expectedSum shr 8) and 0xFFL).toByte(),
+                                    ((expectedSum shr 16) and 0xFFL).toByte(),
+                                    ((expectedSum shr 24) and 0xFFL).toByte(),
+                                    (off and 0xFF).toByte(),
+                                    ((off shr 8) and 0xFF).toByte(),
+                                    ((off shr 16) and 0xFF).toByte(),
+                                    ((off shr 24) and 0xFF).toByte()
+                                )
+                                launch { manager.onIncomingD1Ack(ack) }
                             }
                         }
                         0x03 -> launch { manager.onIncomingD1Ack(byteArrayOf(0xD1.toByte(), 0x03, 0x00)) }
