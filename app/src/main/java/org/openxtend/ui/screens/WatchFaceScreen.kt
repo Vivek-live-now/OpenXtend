@@ -145,10 +145,11 @@ fun WatchFaceScreen(
         TransferState.VERIFYING
     )
 
-    // Tick the live OLED preview (600ms for animated eyes, 1s with seconds, 15s idle)
+    // Tick the live OLED preview (550ms for animated sprites, 1s with seconds, 15s idle)
+    val isAnimatableStyle = config.style == WatchFaceStyle.DESIGNER_SHOWCASE || config.style == WatchFaceStyle.SAIYAN_AURA
     LaunchedEffect(config.showSeconds, config.animateArtwork, config.style) {
         val intervalMs = when {
-            config.animateArtwork && config.style == WatchFaceStyle.DESIGNER_SHOWCASE -> 600L
+            config.animateArtwork && isAnimatableStyle -> 550L
             config.showSeconds -> 1000L
             else -> 15_000L
         }
@@ -167,7 +168,7 @@ fun WatchFaceScreen(
         displayTempC,
         customPhotoBitmap
     ) {
-        val animFrame = if (config.animateArtwork && config.style == WatchFaceStyle.DESIGNER_SHOWCASE) {
+        val animFrame = if (config.animateArtwork && isAnimatableStyle) {
             clockTick % 4
         } else {
             0
@@ -1051,7 +1052,7 @@ fun WatchFaceScreen(
                 )
             }
 
-            if (config.style == WatchFaceStyle.DESIGNER_SHOWCASE) {
+            if (config.style == WatchFaceStyle.DESIGNER_SHOWCASE || config.style == WatchFaceStyle.SAIYAN_AURA) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1059,14 +1060,22 @@ fun WatchFaceScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Animate Cat Eyes ('anima')",
+                            text = if (config.style == WatchFaceStyle.SAIYAN_AURA) {
+                                "Animate Saiyan Aura ('anima')"
+                            } else {
+                                "Animate Cat Eyes ('anima')"
+                            },
                             color = Color(0xFFFFD54F),
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace
                         )
                         Text(
-                            text = "Experimental 4-frame eye blink/wink sprite",
+                            text = if (config.style == WatchFaceStyle.SAIYAN_AURA) {
+                                "Cycles Base -> SSJ -> SSJ3 -> Crimson God sprites"
+                            } else {
+                                "Experimental 4-frame eye blink/wink sprite"
+                            },
                             color = TextSecondary,
                             fontSize = 10.sp
                         )

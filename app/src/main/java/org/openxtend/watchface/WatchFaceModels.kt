@@ -2,6 +2,8 @@ package org.openxtend.watchface
 
 enum class WatchFacePreset(val displayName: String, val subtitle: String) {
     NEKO_PEEK("Neko Peek", "Designer cat"),
+    SAIYAN_POWER("Saiyan Aura", "Animated ki HUD"),
+    BEAM_PLUSHIE("Mochi Beam", "Kawaii spotlight"),
     PHOTO_STUDIO("Photo Dial", "wallpaper.z"),
     CYBER_OLED("Cyber OLED", "Neon stacked"),
     MINIMAL_ANALOG("Minimal Analog", "Precision dial"),
@@ -11,6 +13,8 @@ enum class WatchFacePreset(val displayName: String, val subtitle: String) {
 
 enum class WatchFaceStyle(val displayName: String) {
     DESIGNER_SHOWCASE("Neko Designer"),
+    SAIYAN_AURA("Saiyan Aura"),
+    KAWAII_BEAM("Mochi Beam"),
     PHOTO_WALLPAPER("Photo Wallpaper"),
     DIGITAL_STACKED("Digital Stacked"),
     DIGITAL_CENTER("Digital Center"),
@@ -46,7 +50,7 @@ data class WatchFaceConfig(
 )
 
 /**
- * Returns the 6 built-in, high-contrast 240x240 OLED watch face presets.
+ * Returns the 8 built-in, high-contrast 240x240 OLED watch face presets.
  */
 fun presetConfigs(): List<WatchFaceConfig> = listOf(
     WatchFaceConfig(
@@ -69,6 +73,49 @@ fun presetConfigs(): List<WatchFaceConfig> = listOf(
         customLabel = "NEKO",
         sizePx = 240,
         animateArtwork = false
+    ),
+    WatchFaceConfig(
+        name = "Saiyan Aura",
+        preset = WatchFacePreset.SAIYAN_POWER,
+        style = WatchFaceStyle.SAIYAN_AURA,
+        primaryColorHex = "#76FF03",
+        secondaryColorHex = "#FFB300",
+        bgTopHex = "#040F05",
+        bgBottomHex = "#000000",
+        showSeconds = true,
+        is24Hour = false,
+        enabledWidgets = setOf(
+            WatchFaceWidget.DATE,
+            WatchFaceWidget.STEPS,
+            WatchFaceWidget.HEART_RATE,
+            WatchFaceWidget.BATTERY,
+            WatchFaceWidget.WEATHER,
+            WatchFaceWidget.CALORIES,
+            WatchFaceWidget.DISTANCE
+        ),
+        customLabel = "Z POWER",
+        sizePx = 240,
+        animateArtwork = true
+    ),
+    WatchFaceConfig(
+        name = "Mochi Beam",
+        preset = WatchFacePreset.BEAM_PLUSHIE,
+        style = WatchFaceStyle.KAWAII_BEAM,
+        primaryColorHex = "#FF9EBB",
+        secondaryColorHex = "#FFF3F7",
+        bgTopHex = "#0D0E14",
+        bgBottomHex = "#040508",
+        showSeconds = false,
+        is24Hour = true,
+        enabledWidgets = setOf(
+            WatchFaceWidget.DATE,
+            WatchFaceWidget.STEPS,
+            WatchFaceWidget.HEART_RATE,
+            WatchFaceWidget.BATTERY,
+            WatchFaceWidget.WEATHER
+        ),
+        customLabel = "MOCHI",
+        sizePx = 240
     ),
     WatchFaceConfig(
         name = "Photo Dial",

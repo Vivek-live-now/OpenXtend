@@ -16,9 +16,9 @@ import java.nio.ByteOrder
 class WatchFaceGeneratorTest {
 
     @Test
-    fun testPresetConfigsContainSixDistinctOledDesigns() {
+    fun testPresetConfigsContainEightDistinctOledDesigns() {
         val presets = presetConfigs()
-        assertEquals(6, presets.size)
+        assertEquals(8, presets.size)
         assertEquals(
             WatchFacePreset.entries.toSet(),
             presets.map { it.preset }.toSet()

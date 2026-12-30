@@ -297,6 +297,15 @@ class NativeIwfBuilderTest {
         assertTrue(WatchFaceWidget.CALORIES in nekoPreset.enabledWidgets)
         assertFalse(nekoPreset.animateArtwork)
 
+        val saiyanPreset = presetConfig(WatchFacePreset.SAIYAN_POWER)
+        assertEquals(WatchFaceStyle.SAIYAN_AURA, saiyanPreset.style)
+        assertTrue(saiyanPreset.animateArtwork)
+        assertEquals(7, saiyanPreset.enabledWidgets.size)
+
+        val mochiPreset = presetConfig(WatchFacePreset.BEAM_PLUSHIE)
+        assertEquals(WatchFaceStyle.KAWAII_BEAM, mochiPreset.style)
+        assertTrue(WatchFaceWidget.HEART_RATE in mochiPreset.enabledWidgets)
+
         val bg = IntArray(24 * 28) { 0xFF0A0A14.toInt() }
         val prev = IntArray(NativeIwfBuilder.PREVIEW_WIDTH * NativeIwfBuilder.PREVIEW_HEIGHT) { 0xFFFFD54F.toInt() }
         val glyph = NativeIwfBuilder.encodeRawImage(

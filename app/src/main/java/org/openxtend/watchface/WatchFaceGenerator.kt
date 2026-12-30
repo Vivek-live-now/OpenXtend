@@ -110,6 +110,18 @@ object WatchFaceGenerator {
                 safeSteps, safeHr, safeBattery, tempC, animFrame
             )
 
+            WatchFaceStyle.SAIYAN_AURA -> drawSaiyanAura(
+                canvas, size, s, config, primary, secondary,
+                hourText, minText, secText, amPm, shortDate, label,
+                safeSteps, safeHr, safeBattery, tempC, animFrame
+            )
+
+            WatchFaceStyle.KAWAII_BEAM -> drawKawaiiBeam(
+                canvas, size, s, config, primary, secondary,
+                hourText, minText, secText, amPm, dateText, label,
+                safeSteps, safeHr, safeBattery, tempC
+            )
+
             WatchFaceStyle.PHOTO_WALLPAPER -> drawPhotoWallpaper(
                 canvas, size, s, config, primary, secondary,
                 hourText, minText, secText, amPm, dateText, label,
@@ -903,6 +915,180 @@ object WatchFaceGenerator {
             showCal -> canvas.drawText("${(steps * 0.04f).toInt()}", 186f * sx, 251f * sy, stripP)
             showWx -> canvas.drawText("${tempC}°", 188f * sx, 251f * sy, stripP)
             showDist -> canvas.drawText(String.format(Locale.US, "%.1f", steps * 0.0007f), 184f * sx, 251f * sy, stripP)
+        }
+    }
+
+    private fun drawSaiyanAura(
+        canvas: Canvas,
+        size: Int,
+        s: Float,
+        config: WatchFaceConfig,
+        primary: Int,
+        secondary: Int,
+        hourText: String,
+        minText: String,
+        secText: String,
+        amPm: String,
+        shortDate: String,
+        label: String,
+        steps: Int,
+        heartRate: Int,
+        battery: Int,
+        tempC: Int,
+        animFrame: Int
+    ) {
+        val showSteps = WatchFaceWidget.STEPS in config.enabledWidgets
+        val showHr = WatchFaceWidget.HEART_RATE in config.enabledWidgets
+        val showBat = WatchFaceWidget.BATTERY in config.enabledWidgets
+        val showWx = WatchFaceWidget.WEATHER in config.enabledWidgets
+        val showCal = WatchFaceWidget.CALORIES in config.enabledWidgets
+        val showDist = WatchFaceWidget.DISTANCE in config.enabledWidgets
+
+        val art = Bitmap.createBitmap(NativeIwfBuilder.ID206_WIDTH, NativeIwfBuilder.ID206_HEIGHT, Bitmap.Config.ARGB_8888)
+        val artCanvas = Canvas(art)
+        NativeIwfBuilder.drawSaiyanAuraArtwork(
+            canvas = artCanvas,
+            width = NativeIwfBuilder.ID206_WIDTH,
+            height = NativeIwfBuilder.ID206_HEIGHT,
+            primary = primary,
+            secondary = secondary,
+            bgTop = parseColorSafe(config.bgTopHex, Color.rgb(4, 15, 5)),
+            bgBottom = parseColorSafe(config.bgBottomHex, Color.BLACK),
+            label = label.ifBlank { "Z POWER" },
+            showSteps = showSteps,
+            showHr = showHr,
+            showBattery = showBat,
+            showWeather = showWx,
+            showCalories = showCal,
+            showDistance = showDist,
+            animFrame = if (config.animateArtwork) animFrame else 1
+        )
+        canvas.drawBitmap(art, null, RectF(0f, 0f, size.toFloat(), size.toFloat()), null)
+        art.recycle()
+
+        val sx = size / NativeIwfBuilder.ID206_WIDTH.toFloat()
+        val sy = size / NativeIwfBuilder.ID206_HEIGHT.toFloat()
+        val bold = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+
+        if (showBat) {
+            canvas.drawText("$battery%", 33f * sx, 34f * sy, textPaint(10f * s, primary, bold, true).apply { textAlign = Paint.Align.CENTER })
+        }
+        if (showWx) {
+            canvas.drawText("${tempC}°", 122f * sx, 16f * sy, textPaint(10.5f * s, Color.WHITE, bold, true).apply { textAlign = Paint.Align.LEFT })
+        }
+        if (WatchFaceWidget.DATE in config.enabledWidgets) {
+            canvas.drawText(shortDate.take(10), 116f * sx, 61f * sy, textPaint(10.5f * s, Color.rgb(0, 229, 255), bold, true).apply { textAlign = Paint.Align.CENTER })
+        }
+
+        val timeP = textPaint(46f * s, primary, bold, true).apply {
+            textAlign = Paint.Align.CENTER
+            setShadowLayer(4f * s, 1.5f * s, 2f * s, Color.BLACK)
+        }
+        canvas.drawText(hourText, 86f * sx, 118f * sy, timeP)
+        canvas.drawText(minText, 86f * sx, 186f * sy, textPaint(46f * s, secondary, bold, true).apply {
+            textAlign = Paint.Align.CENTER
+            setShadowLayer(4f * s, 1.5f * s, 2f * s, Color.BLACK)
+        })
+        if (!config.is24Hour) {
+            canvas.drawText(amPm, 22f * sx, 125f * sy, textPaint(10f * s, primary, bold, true).apply { textAlign = Paint.Align.CENTER })
+        }
+        if (config.showSeconds) {
+            canvas.drawText(secText, 22f * sx, 154f * sy, textPaint(14f * s, primary, bold, true).apply { textAlign = Paint.Align.CENTER })
+        }
+        if (showHr) {
+            canvas.drawText(heartRate.toString(), 28f * sx, 258f * sy, textPaint(11f * s, Color.WHITE, bold, true).apply { textAlign = Paint.Align.CENTER })
+        }
+        if (showCal) {
+            canvas.drawText("${(steps * 0.04f).toInt()}", 82f * sx, 261f * sy, textPaint(11f * s, Color.rgb(255, 198, 92), bold, true).apply { textAlign = Paint.Align.LEFT })
+        }
+        if (showSteps) {
+            canvas.drawText(steps.toString(), 150f * sx, 239f * sy, textPaint(11f * s, primary, bold, true).apply { textAlign = Paint.Align.LEFT })
+        }
+        if (showDist) {
+            canvas.drawText(String.format(Locale.US, "%.2f", steps * 0.0007f), 150f * sx, 260f * sy, textPaint(10.5f * s, Color.rgb(100, 232, 255), bold, true).apply { textAlign = Paint.Align.LEFT })
+        }
+    }
+
+    private fun drawKawaiiBeam(
+        canvas: Canvas,
+        size: Int,
+        s: Float,
+        config: WatchFaceConfig,
+        primary: Int,
+        secondary: Int,
+        hourText: String,
+        minText: String,
+        secText: String,
+        amPm: String,
+        dateText: String,
+        label: String,
+        steps: Int,
+        heartRate: Int,
+        battery: Int,
+        tempC: Int
+    ) {
+        val showSteps = WatchFaceWidget.STEPS in config.enabledWidgets
+        val showHr = WatchFaceWidget.HEART_RATE in config.enabledWidgets
+        val showBat = WatchFaceWidget.BATTERY in config.enabledWidgets
+        val showWx = WatchFaceWidget.WEATHER in config.enabledWidgets
+        val showCal = WatchFaceWidget.CALORIES in config.enabledWidgets
+        val showDist = WatchFaceWidget.DISTANCE in config.enabledWidgets
+
+        val art = Bitmap.createBitmap(NativeIwfBuilder.ID206_WIDTH, NativeIwfBuilder.ID206_HEIGHT, Bitmap.Config.ARGB_8888)
+        val artCanvas = Canvas(art)
+        NativeIwfBuilder.drawKawaiiBeamArtwork(
+            canvas = artCanvas,
+            width = NativeIwfBuilder.ID206_WIDTH,
+            height = NativeIwfBuilder.ID206_HEIGHT,
+            primary = primary,
+            secondary = secondary,
+            bgTop = parseColorSafe(config.bgTopHex, Color.rgb(13, 14, 20)),
+            bgBottom = parseColorSafe(config.bgBottomHex, Color.rgb(4, 5, 8)),
+            label = label.ifBlank { "MOCHI" },
+            showSteps = showSteps,
+            showHr = showHr,
+            showBattery = showBat,
+            showWeather = showWx,
+            showCalories = showCal,
+            showDistance = showDist
+        )
+        canvas.drawBitmap(art, null, RectF(0f, 0f, size.toFloat(), size.toFloat()), null)
+        art.recycle()
+
+        val sx = size / NativeIwfBuilder.ID206_WIDTH.toFloat()
+        val sy = size / NativeIwfBuilder.ID206_HEIGHT.toFloat()
+        val bold = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        val darkInk = Color.rgb(34, 14, 26)
+
+        if (showSteps) {
+            canvas.drawText(steps.toString(), 34f * sx, 25f * sy, textPaint(10.5f * s, Color.WHITE, bold, true).apply { textAlign = Paint.Align.LEFT })
+        }
+        if (showHr) {
+            canvas.drawText(heartRate.toString(), 34f * sx, 51f * sy, textPaint(10.5f * s, Color.rgb(255, 130, 158), bold, true).apply { textAlign = Paint.Align.LEFT })
+        }
+        if (showWx) {
+            canvas.drawText("${tempC}°", 34f * sx, 77f * sy, textPaint(10.5f * s, Color.WHITE, bold, true).apply { textAlign = Paint.Align.LEFT })
+        }
+        if (showBat) {
+            canvas.drawText("$battery%", 142f * sx, 25f * sy, textPaint(10.5f * s, Color.WHITE, bold, true).apply { textAlign = Paint.Align.CENTER })
+        }
+        if (WatchFaceWidget.DATE in config.enabledWidgets) {
+            canvas.drawText(dateText.take(10), 124f * sx, 87f * sy, textPaint(10.5f * s, darkInk, bold, true).apply { textAlign = Paint.Align.CENTER })
+        }
+        val dPaint = textPaint(44f * s, darkInk, bold, true)
+        canvas.drawText(hourText, 88f * sx, 143f * sy, dPaint.apply { textAlign = Paint.Align.CENTER })
+        canvas.drawText(minText, 172f * sx, 143f * sy, dPaint.apply { textAlign = Paint.Align.CENTER })
+        if (!config.is24Hour) {
+            canvas.drawText(amPm, 210f * sx, 111f * sy, textPaint(9.5f * s, darkInk, bold, true).apply { textAlign = Paint.Align.CENTER })
+        }
+        if (config.showSeconds) {
+            canvas.drawText(secText, 210f * sx, 138f * sy, textPaint(13f * s, darkInk, bold, true).apply { textAlign = Paint.Align.CENTER })
+        }
+        if (showCal) {
+            canvas.drawText("${(steps * 0.04f).toInt()}", 28f * sx, 260f * sy, textPaint(10.5f * s, Color.rgb(255, 178, 96), bold, true).apply { textAlign = Paint.Align.LEFT })
+        }
+        if (showDist) {
+            canvas.drawText(String.format(Locale.US, "%.1f", steps * 0.0007f), 184f * sx, 260f * sy, textPaint(10.5f * s, Color.rgb(120, 232, 255), bold, true).apply { textAlign = Paint.Align.LEFT })
         }
     }
 
