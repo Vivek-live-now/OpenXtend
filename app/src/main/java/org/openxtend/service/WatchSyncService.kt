@@ -214,7 +214,8 @@ class WatchSyncService : Service() {
 
                 android.util.Log.i("WatchSyncService", "Watch mic audio received (${rawPcmBytes.size} B). Processing with Gemini...")
                 val replyResult = if (rawPcmBytes.isNotEmpty()) {
-                    val trimmed = AudioUtils.trimSilencePcm16Le(rawPcmBytes, sampleRate).ifEmpty { rawPcmBytes }
+                    val trimmedRaw = AudioUtils.trimSilencePcm16Le(rawPcmBytes, sampleRate)
+                    val trimmed = if (trimmedRaw.isNotEmpty()) trimmedRaw else rawPcmBytes
                     val normalized = AudioUtils.normalizePcm16Le(trimmed)
                     val savedMs = ((rawPcmBytes.size - trimmed.size) / 2L) * 1000L / sampleRate.coerceAtLeast(1)
                     if (savedMs > 200L) {
