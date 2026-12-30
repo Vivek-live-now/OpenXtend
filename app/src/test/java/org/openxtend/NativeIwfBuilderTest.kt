@@ -285,8 +285,8 @@ class NativeIwfBuilderTest {
 
     @Test
     fun previewDimensionsAndExtendedWidgetsCompileCleanly() {
-        assertEquals(120, NativeIwfBuilder.PREVIEW_WIDTH)
-        assertEquals(140, NativeIwfBuilder.PREVIEW_HEIGHT)
+        assertEquals(168, NativeIwfBuilder.PREVIEW_WIDTH)
+        assertEquals(196, NativeIwfBuilder.PREVIEW_HEIGHT)
 
         val photoPreset = presetConfig(WatchFacePreset.PHOTO_STUDIO)
         assertEquals(WatchFaceStyle.PHOTO_WALLPAPER, photoPreset.style)
@@ -299,7 +299,7 @@ class NativeIwfBuilderTest {
 
         val saiyanPreset = presetConfig(WatchFacePreset.SAIYAN_POWER)
         assertEquals(WatchFaceStyle.SAIYAN_AURA, saiyanPreset.style)
-        assertTrue(saiyanPreset.animateArtwork)
+        assertFalse(saiyanPreset.animateArtwork)
         assertEquals(7, saiyanPreset.enabledWidgets.size)
 
         val mochiPreset = presetConfig(WatchFacePreset.BEAM_PLUSHIE)
