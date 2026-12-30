@@ -99,4 +99,20 @@ class AudioUtilsTest {
         assertEquals(32767, hi)
         assertEquals(-32768, lo)
     }
+
+    @Test
+    fun testTrimSilencePcm16LeTrimsEndsWithPadding() {
+        // 1000 samples/sec for easy math: 500 quiet, 200 loud, 500 quiet = 1200 samples
+        val sampleRate = 1000
+        val pcm = ByteArray(1200 * 2)
+        for (i in 500 until 700) {
+            pcm[i * 2] = 0xD0.toByte() // +2000 = 0x07D0
+            pcm[i * 2 + 1] = 0x07
+        }
+        val trimmed = AudioUtils.trimSilencePcm16Le(pcm, sampleRate, threshold = 100, padMs = 100)
+        // Expected: [400 .. 800) = 400 samples = 800 bytes
+        assertEquals(800, trimmed.size)
+        assertEquals(2000, AudioUtils.computePeakPcm16Le(trimmed))
+        assertEquals(0, AudioUtils.trimSilencePcm16Le(ByteArray(200), sampleRate).size)
+    }
 }

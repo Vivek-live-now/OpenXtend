@@ -170,6 +170,58 @@ object AudioUtils {
     }
 
     /**
+     * Compute peak absolute amplitude [0..32768] of 16-bit signed LE mono PCM.
+     */
+    fun computePeakPcm16Le(pcm16Le: ByteArray): Int {
+        val evenLen = pcm16Le.size and 1.inv()
+        var peak = 0
+        var i = 0
+        while (i < evenLen) {
+            val lo = pcm16Le[i].toInt() and 0xFF
+            val hi = pcm16Le[i + 1].toInt()
+            val sample = (hi shl 8) or lo
+            val absSample = if (sample < 0) -sample else sample
+            if (absSample > peak) peak = absSample
+            i += 2
+        }
+        return peak
+    }
+
+    /**
+     * Trim leading and trailing silence below [threshold] while preserving [padMs] of context
+     * on both sides so soft consonants are not clipped (reduces audio tokens sent to Gemini).
+     */
+    fun trimSilencePcm16Le(
+        pcm16Le: ByteArray,
+        sampleRate: Int,
+        threshold: Int = 100,
+        padMs: Int = 250
+    ): ByteArray {
+        val sampleCount = pcm16Le.size / 2
+        if (sampleCount == 0 || sampleRate <= 0) return ByteArray(0)
+
+        var firstActive = -1
+        var lastActive = -1
+        for (idx in 0 until sampleCount) {
+            val i = idx * 2
+            val lo = pcm16Le[i].toInt() and 0xFF
+            val hi = pcm16Le[i + 1].toInt()
+            val sample = (hi shl 8) or lo
+            val absSample = if (sample < 0) -sample else sample
+            if (absSample >= threshold) {
+                if (firstActive == -1) firstActive = idx
+                lastActive = idx
+            }
+        }
+        if (firstActive == -1 || lastActive == -1) return ByteArray(0)
+
+        val padSamples = (sampleRate.toLong() * padMs.toLong() / 1000L).toInt().coerceAtLeast(0)
+        val startSample = (firstActive - padSamples).coerceAtLeast(0)
+        val endSampleExclusive = (lastActive + 1 + padSamples).coerceAtMost(sampleCount)
+        return pcm16Le.copyOfRange(startSample * 2, endSampleExclusive * 2)
+    }
+
+    /**
      * Apply fixed linear gain to 16-bit signed LE mono PCM with hard clamping to avoid wrap/overflow.
      */
     fun applyGainPcm16Le(pcm16Le: ByteArray, gain: Float): ByteArray {

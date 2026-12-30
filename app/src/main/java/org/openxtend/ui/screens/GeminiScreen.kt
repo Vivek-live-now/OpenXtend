@@ -25,11 +25,13 @@ import org.openxtend.model.AudioDecodeMode
 import org.openxtend.model.AudioPacketSource
 import org.openxtend.model.AudioStreamState
 import org.openxtend.model.WatchAudioDebugState
+import org.openxtend.model.WatchInfo
 import org.openxtend.ui.theme.*
 
 @Composable
 fun GeminiScreen(
     isConnected: Boolean,
+    watchInfo: WatchInfo = WatchInfo(),
     audioDebugState: WatchAudioDebugState = WatchAudioDebugState(),
     gattSummary: String = "Not discovered yet",
     gattDump: String = "",
@@ -60,6 +62,11 @@ fun GeminiScreen(
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var isApiKeySaved by remember { mutableStateOf(apiKey.isNotBlank()) }
+    var quotaSummary by remember { mutableStateOf(geminiService.getQuotaStatusSummary()) }
+
+    LaunchedEffect(audioDebugState.lastStatusNote, lastResponse) {
+        quotaSummary = geminiService.getQuotaStatusSummary()
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -304,6 +311,14 @@ fun GeminiScreen(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(if (isApiKeySaved) "API Key Saved" else "Save Key", color = DarkBackground, fontWeight = FontWeight.Bold)
                     }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = quotaSummary,
+                        color = TextSecondary,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
                 }
             }
         }
@@ -393,8 +408,9 @@ fun GeminiScreen(
                             isLoading = true
                             errorMessage = null
                             scope.launch {
-                                val result = geminiService.askGemini(prompt)
+                                val result = geminiService.askGemini(prompt, watchInfo)
                                 isLoading = false
+                                quotaSummary = geminiService.getQuotaStatusSummary()
                                 result.onSuccess { reply ->
                                     lastResponse = reply
                                     if (isConnected) {

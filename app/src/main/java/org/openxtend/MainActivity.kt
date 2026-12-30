@@ -268,6 +268,7 @@ class MainActivity : ComponentActivity() {
                     )
                     MainTab.GEMINI -> GeminiScreen(
                         isConnected = (connectionStatus == ConnectionStatus.CONNECTED),
+                        watchInfo = watchInfo,
                         audioDebugState = audioDebugState,
                         gattSummary = gattSummary,
                         gattDump = gattDump,

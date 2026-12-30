@@ -1,0 +1,177 @@
+package org.openxtend.ai
+
+import org.openxtend.model.WatchInfo
+import org.openxtend.util.AudioUtils
+import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+
+/**
+ * Pure-Kotlin helpers to maximize Google Gemini API free-tier longevity on OpenXtend:
+ * - Prefer Flash-Lite models first (much higher free RPD than Flash).
+ * - Cooldown dead (404) or rate-limited (429) models instead of burning retries.
+ * - Skip too-short or silent watch mic captures before calling Gemini.
+ * - Answer simple time/date/watch-telemetry text queries locally (0 API calls).
+ */
+object GeminiQuotaSaver {
+
+    enum class AudioSkipReason(val label: String) {
+        TOO_SHORT("too short"),
+        SILENT("silent")
+    }
+
+    /**
+     * Ordered with Flash-Lite models FIRST so the ~20 RPD Flash pool is preserved as fallback.
+     * Dead (404) or exhausted (429) models are automatically put on cooldown per device.
+     */
+    val MODEL_CANDIDATES: List<String> = listOf(
+        "gemini-flash-lite-latest",
+        "gemini-3.5-flash-lite",
+        "gemini-2.5-flash-lite",
+        "gemini-3.5-flash",
+        "gemini-3.8-flash",
+        "gemini-flash-latest",
+        "gemini-2.5-flash",
+        "gemini-2.0-flash"
+    )
+
+    const val MIN_AUDIO_DURATION_MS = 400L
+    const val MIN_AUDIO_PEAK_AMPLITUDE = 120
+
+    private val COOLDOWN_NOT_FOUND_MS = 24L * 60 * 60 * 1000 // 24 hours
+    private val COOLDOWN_DAILY_QUOTA_MS = 2L * 60 * 60 * 1000 // 2 hours
+    private val COOLDOWN_RATE_LIMIT_MS = 60L * 1000 // 60 seconds
+    private val COOLDOWN_SERVER_ERROR_MS = 30L * 1000 // 30 seconds
+
+    private val NON_CACHEABLE_REGEX = Regex(
+        """\b(time|date|today|tomorrow|yesterday|now|weather|battery|step|steps|heart|pulse|bpm|spo2|oxygen|stress|sleep|calorie|calories)\b"""
+    )
+
+    private val RETRY_DELAY_REGEX = Regex(""""retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"""")
+
+    /**
+     * Returns true when retrying another model with the same API key cannot succeed.
+     */
+    fun isNonRetryableAuthError(httpCode: Int): Boolean {
+        return httpCode == 401 || httpCode == 403
+    }
+
+    /**
+     * Compute how long to skip a model after an unsuccessful HTTP response.
+     */
+    fun extractRetryCooldownMs(httpCode: Int, errorBody: String): Long {
+        if (httpCode == 404) return COOLDOWN_NOT_FOUND_MS
+        if (httpCode == 429) {
+            RETRY_DELAY_REGEX.find(errorBody)?.groupValues?.getOrNull(1)?.toDoubleOrNull()?.let { secs ->
+                val parsedMs = (secs * 1000.0).toLong().coerceIn(15_000L, COOLDOWN_DAILY_QUOTA_MS)
+                if (parsedMs > 0L) return parsedMs
+            }
+            val lower = errorBody.lowercase(Locale.US)
+            return if (lower.contains("perday") || lower.contains("per day") || lower.contains("daily")) {
+                COOLDOWN_DAILY_QUOTA_MS
+            } else {
+                COOLDOWN_RATE_LIMIT_MS
+            }
+        }
+        if (httpCode in 500..599) return COOLDOWN_SERVER_ERROR_MS
+        return 0L
+    }
+
+    /**
+     * Prevent accidental brief taps or silent clips from burning Gemini RPD calls.
+     */
+    fun shouldSkipAudio(
+        pcm16Le: ByteArray,
+        sampleRate: Int,
+        minDurationMs: Long = MIN_AUDIO_DURATION_MS,
+        minPeak: Int = MIN_AUDIO_PEAK_AMPLITUDE
+    ): AudioSkipReason? {
+        if (sampleRate <= 0 || pcm16Le.size < 2) return AudioSkipReason.TOO_SHORT
+        val durationMs = (pcm16Le.size / 2L) * 1000L / sampleRate.toLong()
+        if (durationMs < minDurationMs) return AudioSkipReason.TOO_SHORT
+        if (AudioUtils.computePeakPcm16Le(pcm16Le) < minPeak) return AudioSkipReason.SILENT
+        return null
+    }
+
+    /**
+     * Returns whether a text prompt is safe to cache briefly without going stale.
+     */
+    fun isCacheablePrompt(prompt: String): Boolean {
+        val lower = prompt.trim().lowercase(Locale.US)
+        if (lower.isEmpty()) return false
+        return !NON_CACHEABLE_REGEX.containsMatchIn(lower)
+    }
+
+    /**
+     * Normalize prompt string for cache lookup.
+     */
+    fun normalizePromptKey(prompt: String): String {
+        return prompt.trim().lowercase(Locale.US).replace(Regex("\\s+"), " ")
+    }
+
+    /**
+     * Answer simple wrist questions directly on-device with 0 Gemini API calls.
+     * Matches short, unambiguous queries only so open-ended questions still reach Gemini.
+     */
+    fun tryAnswerLocally(
+        prompt: String,
+        watchInfo: WatchInfo? = null,
+        nowEpochMs: Long = System.currentTimeMillis()
+    ): String? {
+        val q = normalizePromptKey(prompt).trimEnd('?', '.', '!')
+        if (q.isEmpty() || q.length > 48) return null
+
+        return when {
+            q in setOf("what time is it", "what time it is", "time", "current time", "tell me the time", "what is the time") -> {
+                val timeStr = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(nowEpochMs))
+                "It is $timeStr."
+            }
+            q in setOf("what is the date", "what is the date today", "what date is it", "date", "today date", "todays date", "today's date", "what day is it", "what day is today") -> {
+                val dateStr = SimpleDateFormat("EEEE, MMMM d, yyyy", Locale.getDefault()).format(Date(nowEpochMs))
+                "Today is $dateStr."
+            }
+            watchInfo != null && q in setOf("battery", "watch battery", "battery level", "what is my battery", "how much battery") -> {
+                if (watchInfo.batteryPercent > 0) {
+                    val suffix = if (watchInfo.isCharging) " (charging)" else ""
+                    "Watch battery is ${watchInfo.batteryPercent}%$suffix."
+                } else null
+            }
+            watchInfo != null && q in setOf("steps", "my steps", "step count", "how many steps", "steps today") -> {
+                "Steps today: ${watchInfo.liveSteps}."
+            }
+            watchInfo != null && q in setOf("calories", "my calories", "calories burned") -> {
+                "Calories burned: ${watchInfo.liveCalories} kcal."
+            }
+            watchInfo != null && q in setOf("heart rate", "my heart rate", "pulse", "bpm") -> {
+                if (watchInfo.liveHeartRate > 0) "Heart rate: ${watchInfo.liveHeartRate} BPM." else null
+            }
+            watchInfo != null && q in setOf("spo2", "oxygen", "blood oxygen") -> {
+                if (watchInfo.liveSpo2 > 0) "SpO2: ${watchInfo.liveSpo2}%." else null
+            }
+            watchInfo != null && q in setOf("weather", "current weather", "whats the weather", "what's the weather", "what is the weather") -> {
+                watchInfo.lastWeatherSummary.takeIf { it.isNotBlank() }?.let { "Weather: $it." }
+            }
+            else -> null
+        }
+    }
+
+    /**
+     * Date bucket in America/Los_Angeles (matches Google AI Studio's midnight PT RPD reset).
+     */
+    fun ptDayKey(nowEpochMs: Long = System.currentTimeMillis()): String {
+        val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        fmt.timeZone = TimeZone.getTimeZone("America/Los_Angeles")
+        return fmt.format(Date(nowEpochMs))
+    }
+
+    fun sha256Hex(bytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        val sb = StringBuilder(digest.size * 2)
+        for (b in digest) {
+            sb.append("%02x".format(b.toInt() and 0xFF))
+        }
+        return sb.toString()
+    }
+}

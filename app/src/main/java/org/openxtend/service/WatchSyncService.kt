@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import org.openxtend.R
+import org.openxtend.ai.GeminiQuotaSaver
 import org.openxtend.ble.IdoBleManager
 import org.openxtend.data.WatchSettingsRepository
 import org.openxtend.model.ConnectionStatus
@@ -157,8 +158,8 @@ class WatchSyncService : Service() {
             if (dbg.debugOnlyMode) {
                 android.util.Log.i("WatchSyncService", "Debug-only mode ON: captured ${audioBytes.size} B (${dbg.decodeMode.label}), skipping Gemini auto-send.")
             } else {
-                val pcm = AudioUtils.normalizePcm16Le(AudioUtils.decodeToPcm16Le(audioBytes, dbg.decodeMode))
-                sendAudioToGemini(pcm, sampleRate = dbg.sampleRate)
+                val rawPcm = AudioUtils.decodeToPcm16Le(audioBytes, dbg.decodeMode)
+                sendAudioToGemini(rawPcm, sampleRate = dbg.sampleRate)
             }
         }
     }
@@ -191,26 +192,51 @@ class WatchSyncService : Service() {
     fun sendLastCaptureToGemini() {
         val dbg = bleManager.audioDebugState.value
         val raw = bleManager.getCapturedRawBytes(dbg.headerSkipPerPacket)
-        val pcm = AudioUtils.normalizePcm16Le(AudioUtils.decodeToPcm16Le(raw, dbg.decodeMode))
-        bleManager.setAudioStatusNote("Sending ${pcm.size} B normalized PCM WAV to Gemini...")
-        sendAudioToGemini(pcm, sampleRate = dbg.sampleRate)
+        val rawPcm = AudioUtils.decodeToPcm16Le(raw, dbg.decodeMode)
+        bleManager.setAudioStatusNote("Preparing ${rawPcm.size} B PCM for Gemini...")
+        sendAudioToGemini(rawPcm, sampleRate = dbg.sampleRate)
     }
 
-    private fun sendAudioToGemini(pcmBytes: ByteArray, sampleRate: Int = bleManager.audioDebugState.value.sampleRate) {
+    private fun sendAudioToGemini(rawPcmBytes: ByteArray, sampleRate: Int = bleManager.audioDebugState.value.sampleRate) {
         serviceScope.launch {
             try {
-                android.util.Log.i("WatchSyncService", "Watch mic audio received (${pcmBytes.size} B). Processing with Gemini...")
-                val replyResult = if (pcmBytes.isNotEmpty()) {
-                    val wav = AudioUtils.wrapPcmToWav(pcmBytes, sampleRate = sampleRate)
+                if (rawPcmBytes.isNotEmpty()) {
+                    val skipReason = GeminiQuotaSaver.shouldSkipAudio(rawPcmBytes, sampleRate)
+                    if (skipReason != null) {
+                        val durMs = (rawPcmBytes.size / 2L) * 1000L / sampleRate.coerceAtLeast(1)
+                        val note = "Skipped Gemini (${skipReason.label}: ${"%.1f".format(durMs / 1000f)}s) — saved 1 API call"
+                        android.util.Log.i("WatchSyncService", note)
+                        geminiService.recordSavedCall(note)
+                        bleManager.setAudioStatusNote(note)
+                        return@launch
+                    }
+                }
+
+                android.util.Log.i("WatchSyncService", "Watch mic audio received (${rawPcmBytes.size} B). Processing with Gemini...")
+                val replyResult = if (rawPcmBytes.isNotEmpty()) {
+                    val trimmed = AudioUtils.trimSilencePcm16Le(rawPcmBytes, sampleRate).ifEmpty { rawPcmBytes }
+                    val normalized = AudioUtils.normalizePcm16Le(trimmed)
+                    val savedMs = ((rawPcmBytes.size - trimmed.size) / 2L) * 1000L / sampleRate.coerceAtLeast(1)
+                    if (savedMs > 200L) {
+                        bleManager.setAudioStatusNote("Trimmed ${"%.1f".format(savedMs / 1000f)}s silence — asking Gemini...")
+                    } else {
+                        bleManager.setAudioStatusNote("Asking Gemini...")
+                    }
+                    val wav = AudioUtils.wrapPcmToWav(normalized, sampleRate = sampleRate)
                     geminiService.askGeminiAudio(wav, "audio/wav")
                 } else {
-                    geminiService.askGemini("The user pressed the voice assistant button on their boAt Xtend watch. Give a friendly 10-word tactical prompt.")
+                    geminiService.askGemini(
+                        "The user pressed the voice assistant button on their boAt Xtend watch. Give a friendly 10-word tactical prompt.",
+                        bleManager.watchInfo.value
+                    )
                 }
 
                 replyResult.onSuccess { answer ->
-                    android.util.Log.i("WatchSyncService", "Gemini answered for watch: $answer")
+                    val src = geminiService.lastCallSourceNote
+                    val statusSuffix = if (src.isNotBlank()) " • $src" else ""
+                    android.util.Log.i("WatchSyncService", "Gemini answered for watch ($src): $answer")
                     bleManager.setLastGeminiReply(answer)
-                    bleManager.setAudioStatusNote("Gemini replied (${answer.length} chars)")
+                    bleManager.setAudioStatusNote("Gemini replied (${answer.length} chars)$statusSuffix")
                     bleManager.pushVoiceResponse(answer)
                     bleManager.enqueueCommand(org.openxtend.ble.IdoPacketEncoder.buildAlexaState(0x00)) // Idle / Display answer
                 }.onFailure { err ->

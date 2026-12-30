@@ -11,8 +11,10 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import org.openxtend.model.WatchInfo
 import java.text.SimpleDateFormat
 import java.util.Date
+import java.util.LinkedHashMap
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
@@ -22,15 +24,40 @@ class GeminiService(private val context: Context) {
         private const val TAG = "GeminiService"
         private const val PREFS_NAME = "openxtend_gemini_prefs"
         private const val KEY_API_KEY = "gemini_api_key"
-        private val MODEL_CANDIDATES = listOf(
-            "gemini-2.0-flash",
-            "gemini-1.5-flash",
-            "gemini-flash-latest",
-            "gemini-2.5-flash",
-            "gemini-3.8-flash",
-            "gemini-3.5-flash"
-        )
+        private const val KEY_QUOTA_DAY = "quota_day_pt"
+        private const val KEY_CALLS_TODAY = "quota_calls_today"
+        private const val KEY_SAVED_TODAY = "quota_saved_today"
+        private const val KEY_LAST_MODEL = "quota_last_model"
+        private const val KEY_COOLDOWN_PREFIX = "model_cooldown_"
+
+        private const val TEXT_CACHE_TTL_MS = 10L * 60 * 1000 // 10 minutes
+        private const val AUDIO_CACHE_TTL_MS = 30L * 60 * 1000 // 30 minutes
+        private const val MAX_CACHE_ENTRIES = 20
+
+        private data class CacheEntry(val reply: String, val storedAtMs: Long)
+
+        private val textCache = object : LinkedHashMap<String, CacheEntry>(MAX_CACHE_ENTRIES, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CacheEntry>?): Boolean {
+                return size > MAX_CACHE_ENTRIES
+            }
+        }
+        private val audioCache = object : LinkedHashMap<String, CacheEntry>(MAX_CACHE_ENTRIES, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CacheEntry>?): Boolean {
+                return size > MAX_CACHE_ENTRIES
+            }
+        }
     }
+
+    private data class HttpModelResult(
+        val text: String? = null,
+        val httpCode: Int = 0,
+        val errorMessage: String = "",
+        val errorBody: String = ""
+    )
+
+    @Volatile
+    var lastCallSourceNote: String = ""
+        private set
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -47,10 +74,50 @@ class GeminiService(private val context: Context) {
         prefs.edit().putString(KEY_API_KEY, apiKey.trim()).apply()
     }
 
+    fun recordSavedCall(reason: String = "") {
+        val prefs = prefsForToday()
+        val saved = prefs.getInt(KEY_SAVED_TODAY, 0) + 1
+        prefs.edit().putInt(KEY_SAVED_TODAY, saved).apply()
+        if (reason.isNotBlank()) {
+            lastCallSourceNote = reason
+        }
+    }
+
+    fun getQuotaStatusSummary(): String {
+        val prefs = prefsForToday()
+        val calls = prefs.getInt(KEY_CALLS_TODAY, 0)
+        val saved = prefs.getInt(KEY_SAVED_TODAY, 0)
+        val lastModel = prefs.getString(KEY_LAST_MODEL, "") ?: ""
+        val cooling = GeminiQuotaSaver.MODEL_CANDIDATES.count { isModelCoolingDown(prefs, it) }
+        return buildString {
+            append("Quota saver (PT): $calls calls • $saved saved")
+            if (lastModel.isNotBlank()) append(" • $lastModel")
+            if (cooling > 0) append(" • $cooling cooling")
+        }
+    }
+
     /**
-     * Ask Gemini a text prompt with smart fallback across models.
+     * Ask Gemini a text prompt with local instant answers, short-TTL caching,
+     * Flash-Lite-first ordering, and per-model 404/429 cooldowns.
      */
-    suspend fun askGemini(prompt: String): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun askGemini(
+        prompt: String,
+        watchInfo: WatchInfo? = null
+    ): Result<String> = withContext(Dispatchers.IO) {
+        GeminiQuotaSaver.tryAnswerLocally(prompt, watchInfo)?.let { localReply ->
+            recordSavedCall("Local answer — 0 API calls")
+            return@withContext Result.success(localReply)
+        }
+
+        val cacheable = GeminiQuotaSaver.isCacheablePrompt(prompt)
+        val cacheKey = GeminiQuotaSaver.normalizePromptKey(prompt)
+        if (cacheable) {
+            getCachedReply(textCache, cacheKey, TEXT_CACHE_TTL_MS)?.let { cached ->
+                recordSavedCall("Cached reply — 0 API calls")
+                return@withContext Result.success(cached)
+            }
+        }
+
         val apiKey = getApiKey()
         if (apiKey.isBlank()) {
             return@withContext Result.failure(Exception("Gemini API key is not configured."))
@@ -62,26 +129,29 @@ class GeminiService(private val context: Context) {
             )
         }
 
-        var lastError: Exception? = null
-        for (model in MODEL_CANDIDATES) {
-            val res = queryModelText(model, apiKey, prompt)
-            if (res.isSuccess) {
-                return@withContext res
-            }
-            lastError = res.exceptionOrNull() as? Exception
-            Log.w(TAG, "Model $model failed: ${lastError?.message}, trying next candidate...")
+        val result = runWithFallback(apiKey) { model ->
+            queryModelText(model, apiKey, prompt)
         }
-
-        Result.failure(lastError ?: Exception("All Gemini model candidates failed."))
+        if (result.isSuccess && cacheable) {
+            putCachedReply(textCache, cacheKey, result.getOrThrow())
+        }
+        result
     }
 
     /**
      * Process audio recorded from the smartwatch's built-in microphone directly with Gemini multimodal.
+     * Deduplicates identical audio captures (e.g. accidental double-tap on Test Gemini).
      */
     suspend fun askGeminiAudio(
         audioBytes: ByteArray,
         mimeType: String = "audio/wav"
     ): Result<String> = withContext(Dispatchers.IO) {
+        val audioHash = GeminiQuotaSaver.sha256Hex(audioBytes)
+        getCachedReply(audioCache, audioHash, AUDIO_CACHE_TTL_MS)?.let { cached ->
+            recordSavedCall("Cached audio reply — 0 API calls")
+            return@withContext Result.success(cached)
+        }
+
         val apiKey = getApiKey()
         if (apiKey.isBlank()) {
             return@withContext Result.failure(Exception("Gemini API key is not configured."))
@@ -94,20 +164,111 @@ class GeminiService(private val context: Context) {
             "Transcribe their question on one line starting with 'Heard: ', then on the next line answer it concisely in plain text (no markdown or asterisks, under 35 words) for the watch screen. " +
             "Use the current local date and time above if asked about the time or date."
 
-        var lastError: Exception? = null
-        for (model in MODEL_CANDIDATES) {
-            val res = queryModelAudio(model, apiKey, base64Audio, mimeType, promptInstruction)
-            if (res.isSuccess) {
-                return@withContext res
-            }
-            lastError = res.exceptionOrNull() as? Exception
-            Log.w(TAG, "Model $model audio failed: ${lastError?.message}, trying next candidate...")
+        val result = runWithFallback(apiKey) { model ->
+            queryModelAudio(model, apiKey, base64Audio, mimeType, promptInstruction)
         }
-
-        Result.failure(lastError ?: Exception("Failed to process watch audio with Gemini."))
+        if (result.isSuccess) {
+            putCachedReply(audioCache, audioHash, result.getOrThrow())
+        }
+        result
     }
 
-    private fun queryModelText(modelName: String, apiKey: String, prompt: String): Result<String> {
+    private fun runWithFallback(
+        apiKey: String,
+        callFn: (model: String) -> HttpModelResult
+    ): Result<String> {
+        val prefs = prefsForToday()
+        val now = System.currentTimeMillis()
+        val activeCandidates = GeminiQuotaSaver.MODEL_CANDIDATES.filter {
+            !isModelCoolingDown(prefs, it, now)
+        }.ifEmpty {
+            // If every candidate is cooling down, try Flash-Lite first anyway so user isn't permanently locked
+            GeminiQuotaSaver.MODEL_CANDIDATES
+        }
+
+        var lastError: Exception? = null
+        for (model in activeCandidates) {
+            val res = callFn(model)
+            if (res.text != null) {
+                recordApiCallSuccess(prefs, model)
+                return Result.success(res.text)
+            }
+
+            if (GeminiQuotaSaver.isNonRetryableAuthError(res.httpCode)) {
+                return Result.failure(Exception(res.errorMessage.ifBlank { "Invalid Gemini API key (${res.httpCode})." }))
+            }
+
+            val cooldownMs = GeminiQuotaSaver.extractRetryCooldownMs(res.httpCode, res.errorBody)
+            if (cooldownMs > 0L) {
+                prefs.edit().putLong(KEY_COOLDOWN_PREFIX + model, now + cooldownMs).apply()
+                Log.w(TAG, "Model $model HTTP ${res.httpCode} — cooling down for ${cooldownMs / 1000}s")
+            } else {
+                Log.w(TAG, "Model $model failed: ${res.errorMessage}, trying next candidate...")
+            }
+            lastError = Exception(res.errorMessage.ifBlank { "Gemini request failed ($model)." })
+        }
+
+        return Result.failure(lastError ?: Exception("All Gemini model candidates failed."))
+    }
+
+    private fun prefsForToday(): android.content.SharedPreferences {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val today = GeminiQuotaSaver.ptDayKey()
+        if (prefs.getString(KEY_QUOTA_DAY, "") != today) {
+            prefs.edit()
+                .putString(KEY_QUOTA_DAY, today)
+                .putInt(KEY_CALLS_TODAY, 0)
+                .putInt(KEY_SAVED_TODAY, 0)
+                .apply()
+        }
+        return prefs
+    }
+
+    private fun isModelCoolingDown(
+        prefs: android.content.SharedPreferences,
+        model: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        return prefs.getLong(KEY_COOLDOWN_PREFIX + model, 0L) > nowMs
+    }
+
+    private fun recordApiCallSuccess(prefs: android.content.SharedPreferences, model: String) {
+        val calls = prefs.getInt(KEY_CALLS_TODAY, 0) + 1
+        prefs.edit()
+            .putInt(KEY_CALLS_TODAY, calls)
+            .putString(KEY_LAST_MODEL, model)
+            .remove(KEY_COOLDOWN_PREFIX + model)
+            .apply()
+        lastCallSourceNote = model
+    }
+
+    private fun getCachedReply(
+        cache: LinkedHashMap<String, CacheEntry>,
+        key: String,
+        ttlMs: Long
+    ): String? {
+        val now = System.currentTimeMillis()
+        synchronized(cache) {
+            val entry = cache[key] ?: return null
+            if (now - entry.storedAtMs > ttlMs) {
+                cache.remove(key)
+                return null
+            }
+            return entry.reply
+        }
+    }
+
+    private fun putCachedReply(
+        cache: LinkedHashMap<String, CacheEntry>,
+        key: String,
+        reply: String
+    ) {
+        synchronized(cache) {
+            cache[key] = CacheEntry(reply, System.currentTimeMillis())
+        }
+    }
+
+    private fun queryModelText(modelName: String, apiKey: String, prompt: String): HttpModelResult {
         try {
             val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent?key=$apiKey"
             val nowText = currentLocalDateTime()
@@ -140,21 +301,25 @@ class GeminiService(private val context: Context) {
                 .post(requestBody)
                 .build()
 
-            val response = client.newCall(request).execute()
-            val responseString = response.body?.string() ?: ""
+            client.newCall(request).execute().use { response ->
+                val responseString = response.body?.string() ?: ""
+                if (!response.isSuccessful) {
+                    return HttpModelResult(
+                        httpCode = response.code,
+                        errorMessage = "Gemini API Error ($modelName ${response.code}): $responseString",
+                        errorBody = responseString
+                    )
+                }
 
-            if (!response.isSuccessful) {
-                return Result.failure(Exception("Gemini API Error ($modelName ${response.code}): $responseString"))
+                val text = extractReplyText(responseString)
+                return if (text != null) {
+                    HttpModelResult(text = text, httpCode = response.code)
+                } else {
+                    HttpModelResult(httpCode = response.code, errorMessage = "No response content from Gemini ($modelName).")
+                }
             }
-
-            val text = extractReplyText(responseString)
-            if (text != null) {
-                return Result.success(text)
-            }
-
-            return Result.failure(Exception("No response content from Gemini."))
         } catch (e: Exception) {
-            return Result.failure(e)
+            return HttpModelResult(errorMessage = e.message ?: e.toString())
         }
     }
 
@@ -164,7 +329,7 @@ class GeminiService(private val context: Context) {
         base64Audio: String,
         mimeType: String,
         prompt: String
-    ): Result<String> {
+    ): HttpModelResult {
         try {
             val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent?key=$apiKey"
 
@@ -200,21 +365,25 @@ class GeminiService(private val context: Context) {
                 .post(requestBody)
                 .build()
 
-            val response = client.newCall(request).execute()
-            val responseString = response.body?.string() ?: ""
+            client.newCall(request).execute().use { response ->
+                val responseString = response.body?.string() ?: ""
+                if (!response.isSuccessful) {
+                    return HttpModelResult(
+                        httpCode = response.code,
+                        errorMessage = "Gemini Audio Error ($modelName ${response.code}): $responseString",
+                        errorBody = responseString
+                    )
+                }
 
-            if (!response.isSuccessful) {
-                return Result.failure(Exception("Gemini Audio Error ($modelName ${response.code}): $responseString"))
+                val text = extractReplyText(responseString)
+                return if (text != null) {
+                    HttpModelResult(text = text, httpCode = response.code)
+                } else {
+                    HttpModelResult(httpCode = response.code, errorMessage = "No response content from Gemini audio ($modelName).")
+                }
             }
-
-            val text = extractReplyText(responseString)
-            if (text != null) {
-                return Result.success(text)
-            }
-
-            return Result.failure(Exception("No response content from Gemini audio."))
         } catch (e: Exception) {
-            return Result.failure(e)
+            return HttpModelResult(errorMessage = e.message ?: e.toString())
         }
     }
 
