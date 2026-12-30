@@ -588,6 +588,9 @@ class MainActivity : ComponentActivity() {
                         onSwitchDial = { name ->
                             boundService?.bleManager?.switchWatchFace(name)
                         },
+                        onDeleteDial = { name ->
+                            boundService?.bleManager?.deleteWatchFace(name)
+                        },
                         onProbeD1 = { fileName, payloadSize, targetSlot, compression, fileType, prepareSlot, onResult ->
                             boundService?.bleManager?.probeD1Announce(
                                 payloadSize = payloadSize,

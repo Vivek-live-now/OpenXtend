@@ -662,7 +662,11 @@ class IdoBleManager(private val context: Context) {
                 val parsed = IdoV3Protocol.parseSetDialPayload(frame.payload)
                 if (parsed != null) {
                     _dialListStatus.value = if (parsed.isSuccess) {
-                        "Watch accepted dial op=${parsed.operate} for ${parsed.fileName}"
+                        when (parsed.operate) {
+                            IdoV3Protocol.DIAL_OPERATE_DELETE -> "Deleted watch face ${parsed.fileName} (V3 0x0008 op=2)"
+                            IdoV3Protocol.DIAL_OPERATE_SET -> "Switched active watch face to ${parsed.fileName}"
+                            else -> "Watch accepted dial op=${parsed.operate} for ${parsed.fileName}"
+                        }
                     } else {
                         "Dial op=${parsed.operate} failed: err=${parsed.errCode} (${parsed.fileName})"
                     }
@@ -1478,6 +1482,44 @@ class IdoBleManager(private val context: Context) {
                     onStatusMessage?.invoke("Switched watch face to $name (check screen)")
                 } else {
                     onStatusMessage?.invoke("Switch failed (err=${reply.errCode})")
+                }
+            } finally {
+                if (pendingSetDialAck === deferred) {
+                    pendingSetDialAck = null
+                }
+            }
+        }
+    }
+
+    /**
+     * Deletes an installed custom watch face using official iDO V3 `0x0008` (`operate = 2`)
+     * and automatically refreshes the dial list (`V3 0x0006`) on success.
+     */
+    fun deleteWatchFace(name: String) {
+        scope.launch {
+            if (_connectionStatus.value != ConnectionStatus.CONNECTED || name.isBlank()) return@launch
+            if (name.startsWith("local_", ignoreCase = true)) {
+                _dialListStatus.value = "Refused: $name is a built-in watch face"
+                return@launch
+            }
+            _dialListStatus.value = "Deleting $name (V3 0x0008 op=2)..."
+            val deferred = CompletableDeferred<WatchDialSetResult?>()
+            pendingSetDialAck = deferred
+            try {
+                val req = IdoV3Protocol.buildSetDial(nextV3Seq(), name, IdoV3Protocol.DIAL_OPERATE_DELETE)
+                if (!writeNormalSuspended(req)) {
+                    _dialListStatus.value = "Failed writing V3 0x0008 delete command"
+                    return@launch
+                }
+                val reply = withTimeoutOrNull(4000L) { deferred.await() }
+                if (reply == null) {
+                    _dialListStatus.value = "No V3 0x0008 delete ACK for $name (timeout)"
+                } else if (reply.isSuccess) {
+                    onStatusMessage?.invoke("Deleted $name — refreshing list...")
+                    delay(350)
+                    fetchWatchFaces()
+                } else {
+                    onStatusMessage?.invoke("Delete failed (err=${reply.errCode}) for $name")
                 }
             } finally {
                 if (pendingSetDialAck === deferred) {

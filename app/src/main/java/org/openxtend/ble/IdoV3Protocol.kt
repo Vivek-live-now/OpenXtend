@@ -129,6 +129,7 @@ object IdoV3Protocol {
 
     const val DIAL_OPERATE_QUERY = 0x00
     const val DIAL_OPERATE_SET = 0x01
+    const val DIAL_OPERATE_DELETE = 0x02
     const val DIAL_OPERATE_REPLACE_PREPARE = 0x03
 
     const val HEALTH_OPERATE_START = 0x00

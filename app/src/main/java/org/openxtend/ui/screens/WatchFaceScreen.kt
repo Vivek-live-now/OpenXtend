@@ -75,6 +75,7 @@ fun WatchFaceScreen(
     dialListMaxSize: Long = 0L,
     onFetchDials: (() -> Unit)? = null,
     onSwitchDial: ((String) -> Unit)? = null,
+    onDeleteDial: ((String) -> Unit)? = null,
     onProbeD1: ((fileName: String, payloadSize: Int, targetSlot: String, compression: Int, fileType: Int, prepareSlot: Boolean, onResult: (Boolean, String) -> Unit) -> Unit)? = null,
     onFlashBytes: ((fileName: String, data: ByteArray, targetSlot: String, sendSetFileInfo: Boolean, compression: Int, fileType: Int) -> Unit)? = null,
     onCancelFlash: (() -> Unit)? = null,
@@ -97,6 +98,7 @@ fun WatchFaceScreen(
     var probePrepareSlot by remember { mutableStateOf(false) }
     var probeResult by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     var showNativeFlashDialog by remember { mutableStateOf(false) }
+    var pendingDeleteDial by remember { mutableStateOf<String?>(null) }
     var pendingUnsafeFile by remember { mutableStateOf<Triple<String, ByteArray, String>?>(null) }
 
     LaunchedEffect(installedDials) {
@@ -373,23 +375,72 @@ fun WatchFaceScreen(
                                     )
                                 }
                             }
-                            TextButton(
-                                onClick = { onSwitchDial?.invoke(dial.name) },
-                                enabled = isConnected && !isTransferring,
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                Text("Use", color = AccentGreen, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                TextButton(
+                                    onClick = { onSwitchDial?.invoke(dial.name) },
+                                    enabled = isConnected && !isTransferring,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                ) {
+                                    Text("Use", color = AccentGreen, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                                if (!dial.name.startsWith("local_", ignoreCase = true) && onDeleteDial != null) {
+                                    IconButton(
+                                        onClick = { pendingDeleteDial = dial.name },
+                                        enabled = isConnected && !isTransferring,
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Delete,
+                                            contentDescription = "Delete ${dial.name}",
+                                            tint = AccentRed,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
                 Text(
                     text = (if (dialListMaxSize > 0L) "Reported maxSize=$dialListMaxSize • " else "") +
-                        "*iDO firmware active flag may stay stale; verify on watch screen.",
+                        "*Active flag may stay stale. Delete a custom face if D1 01 0E (full) appears.",
                     color = TextSecondary,
                     fontSize = 9.5.sp,
                     fontFamily = FontFamily.Monospace,
                     modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+            pendingDeleteDial?.let { dialName ->
+                AlertDialog(
+                    onDismissRequest = { pendingDeleteDial = null },
+                    title = { Text("Delete Watch Face?", color = AccentRed) },
+                    text = {
+                        Text(
+                            "Send V3 0x0008 (operate=2) to delete \"$dialName\" from the watch and free storage space?\n\n" +
+                                "The face list will refresh automatically after deletion.",
+                            color = TextPrimary,
+                            fontSize = 13.sp
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                pendingDeleteDial = null
+                                onDeleteDial?.invoke(dialName)
+                            }
+                        ) {
+                            Text("Delete", color = AccentRed, fontWeight = FontWeight.Bold)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { pendingDeleteDial = null }) {
+                            Text("Cancel", color = TextSecondary)
+                        }
+                    },
+                    containerColor = CardBackground
                 )
             }
             Spacer(modifier = Modifier.height(6.dp))
@@ -1023,90 +1074,16 @@ fun WatchFaceScreen(
             ) {
                 Icon(Icons.Default.Download, contentDescription = null, tint = AccentCyan)
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Save Preview IWF1 + PNG", fontSize = 12.sp)
+                Text("Export Preview PNG + IWF1 (Local Only)", fontSize = 11.5.sp)
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
-
-            var showSyntheticWarning by remember { mutableStateOf(false) }
-
-            Button(
-                onClick = { showSyntheticWarning = true },
-                enabled = isConnected && !isWorking && !isTransferring,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = AccentCyan,
-                    contentColor = DarkBackground,
-                    disabledContainerColor = SurfaceDark,
-                    disabledContentColor = TextSecondary
-                ),
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(Icons.Default.Bolt, contentDescription = null)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = if (isConnected) {
-                        if (selectedTargetSlot.isNotBlank()) "Flash Preview → $selectedTargetSlot"
-                        else "Flash Custom Face to Watch"
-                    } else {
-                        "Connect Watch to Flash"
-                    },
-                    fontWeight = FontWeight.Bold
-                )
-            }
-
-            if (showSyntheticWarning) {
-                AlertDialog(
-                    onDismissRequest = { showSyntheticWarning = false },
-                    title = { Text("Warning: Experimental Format", color = AccentRed) },
-                    text = {
-                        Text(
-                            "Real iDO/VeryFit firmware expects a native `iwf\\0` dial container compiled with CloudDialMake. Sending the experimental `IWF1` preview container will be rejected (D1 02 09 / D1 03 0B) or risk a watch boot loop.\n\n" +
-                                (if (installedDials.isEmpty()) "Also: Fetch Watch Faces above first so you know which slot is being replaced.\n\n" else "Target slot to replace: ${selectedTargetSlot.ifBlank { "(none)" }}\n\n") +
-                                "For safe hardware testing, use \"Pick Local .iwf / .iwf.lz\" with a genuine `iwf\\0` watch face.",
-                            color = TextPrimary,
-                            fontSize = 13.sp
-                        )
-                    },
-                    confirmButton = {
-                        TextButton(
-                            onClick = {
-                                showSyntheticWarning = false
-                                scope.launch {
-                                    isWorking = true
-                                    val (fileName, bytes) = withContext(Dispatchers.IO) {
-                                        val bmp = WatchFaceGenerator.renderPreviewBitmap(
-                                            config = config,
-                                            steps = displaySteps,
-                                            heartRate = displayHr,
-                                            batteryPercent = displayBattery,
-                                            tempC = displayTempC
-                                        )
-                                        val pkg = WatchFaceGenerator.buildIwfPackage(config, bmp)
-                                        "${WatchFaceGenerator.sanitizeFileName(config.name)}.iwf" to pkg
-                                    }
-                                    isWorking = false
-                                    if (onFlashBytes == null) {
-                                        actionMessage = "Generated $fileName (${bytes.size} B), flash handler not attached." to true
-                                    } else {
-                                        val slot = selectedTargetSlot.ifBlank { installedDials.lastOrNull()?.name.orEmpty() }
-                                        actionMessage = "Flashing experimental $fileName (${bytes.size} B) on 0x0AF6..." to false
-                                        onFlashBytes(fileName, bytes, slot, sendD1SetFileInfo, d1Compression, d1FileType)
-                                    }
-                                }
-                            }
-                        ) {
-                            Text("Send Anyway", color = AccentRed, fontWeight = FontWeight.Bold)
-                        }
-                    },
-                    dismissButton = {
-                        TextButton(onClick = { showSyntheticWarning = false }) {
-                            Text("Cancel", color = TextSecondary)
-                        }
-                    },
-                    containerColor = CardBackground
-                )
-            }
+            Text(
+                text = "Note: \"Flash Native\" compiles the verified 240×280 analog template with your chosen colors & label. (Experimental IWF1 flashing was removed because firmware rejects it with D1 02 09.)",
+                color = TextSecondary,
+                fontSize = 10.sp,
+                fontFamily = FontFamily.Monospace,
+                modifier = Modifier.padding(top = 6.dp)
+            )
 
             pendingUnsafeFile?.let { (fileName, bytes, summary) ->
                 AlertDialog(
@@ -1161,10 +1138,9 @@ fun WatchFaceScreen(
             Spacer(modifier = Modifier.height(10.dp))
 
             Text(
-                text = "• Native format: CloudDialMake flat iwf\\0 + 40B TOC + RAW\\0 RGB565 BE\n" +
-                    "• FastLZ (.iwf.lz): 4B BE chunk len + level-2, 1024 B default block (ID206/A200 — 4096 B triggered D1 02 10)\n" +
-                    "• Hardware note: Delete an existing face first if D1 01 0E appears (storage full → D1 01 00 once freed); keep D1 08 OFF on fw 15\n" +
-                    "• Checksum: Additive u32 LE byte sum (NOT CRC32) • Batch ACK verified",
+                text = "• Verified live on boAt Xtend fw 15: CloudDialMake iwf\\0 + RAW\\0 RGB565 BE + 1024 B FastLZ (.iwf.lz) flashed & rendered!\n" +
+                    "• Delete an existing custom face (trash icon above) before flashing a new one if D1 01 0E (storage full) appears\n" +
+                    "• Keep D1 08 OFF on fw 15 • Checksum: additive u32 LE byte sum • Batch ACK verified",
                 color = TextSecondary,
                 fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace

@@ -501,6 +501,31 @@ class IdoV3ProtocolTest {
     }
 
     @Test
+    fun v3DeleteDialEncodesOperate2AndParsesSuccess() {
+        val frame = IdoV3Protocol.buildSetDial(
+            seq = 0x0077,
+            fileName = "custom1.iwf",
+            operate = IdoV3Protocol.DIAL_OPERATE_DELETE
+        )
+        val parsedReq = IdoV3Protocol.parseFrame(frame)
+        assertNotNull(parsedReq)
+        assertTrue(parsedReq!!.crcValid)
+        assertEquals(IdoV3Protocol.CMD_SET_DIAL, parsedReq.cmd)
+        assertEquals(2, parsedReq.payload[0].toInt() and 0xFF)
+        assertEquals("custom1.iwf", String(parsedReq.payload, 1, 11, Charsets.US_ASCII))
+
+        val replyPayload = ByteArray(32)
+        replyPayload[0] = 0x00 // err_code = 0 (success)
+        replyPayload[1] = 0x02 // operate echo = delete
+        "custom1.iwf".toByteArray(Charsets.US_ASCII).copyInto(replyPayload, 2)
+        val reply = IdoV3Protocol.parseSetDialPayload(replyPayload)
+        assertNotNull(reply)
+        assertTrue(reply!!.isSuccess)
+        assertEquals(IdoV3Protocol.DIAL_OPERATE_DELETE, reply.operate)
+        assertEquals("custom1.iwf", reply.fileName)
+    }
+
+    @Test
     fun splitFrameForTxMatchesRealBoatXtend135ByteFrameSplit() {
         // 135-byte logical frame splits into 132B (0x33 + 131B) + 4B (0x33 + 3B), matching live 0x0006 RX
         val synthetic = ByteArray(135) { if (it == 0) 0x33 else (it and 0xFF).toByte() }
