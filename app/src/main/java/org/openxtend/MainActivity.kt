@@ -226,6 +226,8 @@ class MainActivity : ComponentActivity() {
             ?: remember { mutableStateOf(emptyList()) })
         val dialListMaxSize by (boundService?.bleManager?.dialListMaxSize?.collectAsState()
             ?: remember { mutableStateOf(0L) })
+        val screenInfoSummary by (boundService?.bleManager?.screenInfoSummary?.collectAsState()
+            ?: remember { mutableStateOf("") })
         val dialListStatus by (boundService?.bleManager?.dialListStatus?.collectAsState()
             ?: remember { mutableStateOf("Connect & tap Fetch Faces first") })
         val isFetchingDials by (boundService?.bleManager?.isFetchingDials?.collectAsState()
@@ -604,6 +606,7 @@ class MainActivity : ComponentActivity() {
                         installedDials = installedDials,
                         dialListStatus = dialListStatus,
                         dialListMaxSize = dialListMaxSize,
+                        screenInfoSummary = screenInfoSummary,
                         isFetchingDials = isFetchingDials,
                         hasFetchedDials = hasFetchedDials,
                         onFetchDials = {
@@ -614,6 +617,15 @@ class MainActivity : ComponentActivity() {
                         },
                         onDeleteDial = { name ->
                             boundService?.bleManager?.deleteWatchFace(name)
+                        },
+                        onSetWallpaperStyle = { location, colorRgb ->
+                            boundService?.bleManager?.setWallpaperDialStyle(
+                                location = location,
+                                timeColor = colorRgb,
+                                widgetType = 1,
+                                widgetIconColor = colorRgb,
+                                widgetNumColor = colorRgb
+                            )
                         },
                         onProbeD1 = { fileName, payloadSize, targetSlot, compression, fileType, prepareSlot, onResult ->
                             boundService?.bleManager?.probeD1Announce(
@@ -626,7 +638,7 @@ class MainActivity : ComponentActivity() {
                                 onResult = { ok, msg -> runOnUiThread { onResult(ok, msg) } }
                             )
                         },
-                        onFlashBytes = { fileName, data, targetSlot, sendSetFileInfo, compression, fileType, prepareSlot ->
+                        onFlashBytes = { fileName, data, targetSlot, sendSetFileInfo, compression, fileType, prepareSlot, wallpaperLoc, wallpaperColor ->
                             boundService?.bleManager?.flashWatchFace(
                                 fileName = fileName,
                                 data = data,
@@ -634,7 +646,9 @@ class MainActivity : ComponentActivity() {
                                 prepareSlotReplace = prepareSlot,
                                 sendSetFileInfo = sendSetFileInfo,
                                 compression = compression,
-                                fileType = fileType
+                                fileType = fileType,
+                                wallpaperLocation = wallpaperLoc,
+                                wallpaperTimeColor = wallpaperColor
                             )
                         },
                         onCancelFlash = {

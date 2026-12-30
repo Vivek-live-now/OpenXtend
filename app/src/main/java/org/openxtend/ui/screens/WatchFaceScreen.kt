@@ -79,13 +79,15 @@ fun WatchFaceScreen(
     isFetchingDials: Boolean = false,
     hasFetchedDials: Boolean = false,
     dialListMaxSize: Long = 0L,
+    screenInfoSummary: String = "",
     onFetchDials: (() -> Unit)? = null,
     onSwitchDial: ((String) -> Unit)? = null,
     onDeleteDial: ((String) -> Unit)? = null,
+    onSetWallpaperStyle: ((location: Int, timeColor: Int) -> Unit)? = null,
     onSyncTimeFormat: ((Boolean) -> Unit)? = null,
     onSyncWeatherNow: (() -> Unit)? = null,
     onProbeD1: ((fileName: String, payloadSize: Int, targetSlot: String, compression: Int, fileType: Int, prepareSlot: Boolean, onResult: (Boolean, String) -> Unit) -> Unit)? = null,
-    onFlashBytes: ((fileName: String, data: ByteArray, targetSlot: String, sendSetFileInfo: Boolean, compression: Int, fileType: Int, prepareSlot: Boolean) -> Unit)? = null,
+    onFlashBytes: ((fileName: String, data: ByteArray, targetSlot: String, sendSetFileInfo: Boolean, compression: Int, fileType: Int, prepareSlot: Boolean, wallpaperLoc: Int?, wallpaperColor: Int) -> Unit)? = null,
     onCancelFlash: (() -> Unit)? = null,
     onDismissTransfer: (() -> Unit)? = null
 ) {
@@ -104,6 +106,8 @@ fun WatchFaceScreen(
     var fastLzBlockSize by remember { mutableIntStateOf(FastLz.DEFAULT_BLOCK_SIZE) }
     var probeNameMode by remember { mutableIntStateOf(4) } // 4=Auto Unique, 5=wallpaper.z, 0=custom1.iwf.lz, 1=iwf.lz, 2=custom1.iwf, 3=selectedSlot
     var probePrepareSlot by remember { mutableStateOf(false) }
+    var switcherPreviewSize by remember { mutableStateOf(NativeIwfBuilder.PREVIEW_WIDTH to NativeIwfBuilder.PREVIEW_HEIGHT) }
+    var switcherPreviewExt by remember { mutableStateOf("png") }
     var probeResult by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     var showNativeFlashDialog by remember { mutableStateOf(false) }
     var pendingDeleteDial by remember { mutableStateOf<String?>(null) }
@@ -136,6 +140,9 @@ fun WatchFaceScreen(
         2 -> "custom1.iwf"
         else -> selectedTargetSlot.ifBlank { autoUniqueName }
     }
+    val isWallpaperZMode = resolvedUploadName.equals("wallpaper.z", ignoreCase = true)
+    val effectivePrepareSlot = probePrepareSlot && !isWallpaperZMode
+    val previewFileName = "preview.$switcherPreviewExt"
     val stockDialCount = installedDials.count { it.name.startsWith("local_", ignoreCase = true) }
     val customDialCount = installedDials.size - stockDialCount
 
@@ -249,7 +256,7 @@ fun WatchFaceScreen(
                         " (WARNING: ${sizeKb}KB > max=${dialListMaxSize}KB!)"
                     } else ""
                     actionMessage = "Verified ${validation.summary}$sizeNote. Uploading to replace ${slot.ifBlank { "default slot" }}..." to false
-                    onFlashBytes(fileName, bytes, slot, sendD1SetFileInfo, d1Compression, d1FileType, probePrepareSlot)
+                    onFlashBytes(fileName, bytes, slot, sendD1SetFileInfo, d1Compression, d1FileType, effectivePrepareSlot, null, 0xFFFFFF)
                 }
             } catch (e: Exception) {
                 actionMessage = "File read failed: ${e.message}" to true
@@ -484,6 +491,7 @@ fun WatchFaceScreen(
                 }
                 Text(
                     text = (if (dialListMaxSize > 0L) "Reported maxSize=$dialListMaxSize • " else "") +
+                        (if (screenInfoSummary.isNotBlank()) "Screen: $screenInfoSummary • " else "") +
                         "*Active flag may stay stale. Delete a custom face if D1 01 0E (full) appears.",
                     color = TextSecondary,
                     fontSize = 9.5.sp,
@@ -658,20 +666,67 @@ fun WatchFaceScreen(
                 fontFamily = FontFamily.Monospace,
                 modifier = Modifier.padding(top = 2.dp, bottom = 4.dp)
             )
+            if (isWallpaperZMode) {
+                Text(
+                    text = "wallpaper.z mode: builds makePhoto 240×280 RAW\\0 FastLZ (no iwf\\0, op=3 OFF) + V3 0x0032 style",
+                    color = AccentCyan,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.padding(bottom = 4.dp)
+                )
+            } else {
+                Text(
+                    text = "Switcher preview thumbnail ($previewFileName ${switcherPreviewSize.first}×${switcherPreviewSize.second}):",
+                    color = TextSecondary,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(
+                        (168 to 196) to "168×196",
+                        (156 to 182) to "156×182",
+                        (144 to 168) to "144×168",
+                        (240 to 280) to "240×280"
+                    ).forEach { (dims, lbl) ->
+                        FilterChip(
+                            selected = switcherPreviewSize == dims,
+                            onClick = { switcherPreviewSize = dims },
+                            label = { Text(lbl, fontSize = 10.sp, fontFamily = FontFamily.Monospace) }
+                        )
+                    }
+                    listOf("png" to ".png", "bmp" to ".bmp").forEach { (ext, lbl) ->
+                        FilterChip(
+                            selected = switcherPreviewExt == ext,
+                            onClick = { switcherPreviewExt = ext },
+                            label = { Text(lbl, fontSize = 10.sp, fontFamily = FontFamily.Monospace) }
+                        )
+                    }
+                }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Include V3 0x0008 op=3 before upload/probe",
+                    text = if (isWallpaperZMode) {
+                        "V3 0x0008 op=3 forced OFF for wallpaper.z"
+                    } else {
+                        "Include V3 0x0008 op=3 before upload/probe"
+                    },
                     color = TextSecondary,
                     fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace,
                     modifier = Modifier.weight(1f)
                 )
                 Switch(
-                    checked = probePrepareSlot,
+                    checked = effectivePrepareSlot,
+                    enabled = !isWallpaperZMode,
                     onCheckedChange = { probePrepareSlot = it },
                     colors = SwitchDefaults.colors(
                         checkedThumbColor = DarkBackground,
@@ -687,18 +742,29 @@ fun WatchFaceScreen(
                     scope.launch {
                         isWorking = true
                         val built = withContext(Dispatchers.IO) {
-                            NativeIwfBuilder.buildFromWatchFaceConfig(
-                                config = config,
-                                blockSize = fastLzBlockSize,
-                                customPhoto = customPhotoBitmap
-                            )
+                            if (isWallpaperZMode) {
+                                NativeIwfBuilder.buildWallpaperZFromPhoto(
+                                    config = config,
+                                    customPhoto = customPhotoBitmap,
+                                    blockSize = fastLzBlockSize
+                                )
+                            } else {
+                                NativeIwfBuilder.buildFromWatchFaceConfig(
+                                    config = config,
+                                    blockSize = fastLzBlockSize,
+                                    customPhoto = customPhotoBitmap,
+                                    previewWidth = switcherPreviewSize.first,
+                                    previewHeight = switcherPreviewSize.second,
+                                    previewFileName = previewFileName
+                                )
+                            }
                         }
                         val useBytes = if (d1Compression == 0x02) built.compressedIwfLz else built.rawIwf
                         val pName = resolvedUploadName
-                        val slot = if (probePrepareSlot) selectedTargetSlot else ""
+                        val slot = if (effectivePrepareSlot) selectedTargetSlot else ""
                         probeResult = "Probing D1 01 (NO data sent)..." to false
                         actionMessage = "Probing D1 01 (NO data sent): type=0x${"%02X".format(d1FileType)} comp=0x${"%02X".format(d1Compression)} size=${useBytes.size} name=$pName..." to false
-                        onProbeD1?.invoke(pName, useBytes.size, slot, d1Compression, d1FileType, probePrepareSlot) { ok, msg ->
+                        onProbeD1?.invoke(pName, useBytes.size, slot, d1Compression, d1FileType, effectivePrepareSlot) { ok, msg ->
                             isWorking = false
                             probeResult = msg to !ok
                             actionMessage = msg to !ok
@@ -899,6 +965,24 @@ fun WatchFaceScreen(
                         )
                     }
                 }
+                if (onSetWallpaperStyle != null) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    OutlinedButton(
+                        onClick = {
+                            val rgb = runCatching {
+                                android.graphics.Color.parseColor(config.primaryColorHex) and 0x00FFFFFF
+                            }.getOrDefault(0xFFFFFF)
+                            onSetWallpaperStyle(config.photoPosition, rgb)
+                            actionMessage = "Pushed V3 0x0032 photo clock style (loc=${config.photoPosition})" to false
+                        },
+                        enabled = isConnected && !isWorking && !isTransferring,
+                        border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.6f)),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Apply V3 0x0032 Photo Clock Style", color = AccentCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
             }
         }
 
@@ -1072,9 +1156,9 @@ fun WatchFaceScreen(
                         )
                         Text(
                             text = if (config.style == WatchFaceStyle.SAIYAN_AURA) {
-                                "Cycles Base -> SSJ -> SSJ3 -> Crimson God sprites"
+                                "Beta on fw 15 (turn=1/bmp) — keep OFF for default SSJ Gold"
                             } else {
-                                "Experimental 4-frame eye blink/wink sprite"
+                                "Beta on fw 15 (turn=1/bmp; static frame 0 if firmware freezes anima)"
                             },
                             color = TextSecondary,
                             fontSize = 10.sp
@@ -1161,11 +1245,22 @@ fun WatchFaceScreen(
                     scope.launch {
                         isWorking = true
                         val res = withContext(Dispatchers.IO) {
-                            val bundle = NativeIwfBuilder.buildFromWatchFaceConfig(
-                                config = config,
-                                blockSize = fastLzBlockSize,
-                                customPhoto = customPhotoBitmap
-                            )
+                            val bundle = if (isWallpaperZMode) {
+                                NativeIwfBuilder.buildWallpaperZFromPhoto(
+                                    config = config,
+                                    customPhoto = customPhotoBitmap,
+                                    blockSize = fastLzBlockSize
+                                )
+                            } else {
+                                NativeIwfBuilder.buildFromWatchFaceConfig(
+                                    config = config,
+                                    blockSize = fastLzBlockSize,
+                                    customPhoto = customPhotoBitmap,
+                                    previewWidth = switcherPreviewSize.first,
+                                    previewHeight = switcherPreviewSize.second,
+                                    previewFileName = previewFileName
+                                )
+                            }
                             val saved = NativeIwfBuilder.saveBundleToDownloads(context, bundle)
                             saved.map { Triple(bundle, it.first, it.second) }
                         }
@@ -1228,12 +1323,17 @@ fun WatchFaceScreen(
                     title = { Text("Flash Native Watch Face?", color = AccentCyan) },
                     text = {
                         val pName = resolvedUploadName
-                        val op3Note = if (probePrepareSlot) "ON (${selectedTargetSlot.ifBlank { "none" }})" else "OFF (new slot)"
+                        val op3Note = if (effectivePrepareSlot) "ON (${selectedTargetSlot.ifBlank { "none" }})" else "OFF (new slot)"
+                        val buildDesc = if (isWallpaperZMode) {
+                            "Builds a native 240×280 single RAW\\0 FastLZ photo wallpaper (makePhoto::makeFile, no iwf\\0) and sends V3 0x0032 clock style afterwards:\n"
+                        } else {
+                            "Builds a native 240×280 `iwf\\0` watch face for \"${config.style.displayName}\" ($previewFileName ${switcherPreviewSize.first}×${switcherPreviewSize.second}) and uploads as:\n"
+                        }
                         Text(
-                            "Builds a native 240×280 `iwf\\0` watch face for \"${config.style.displayName}\" (CloudDialMake + baked RGB565 colors + 1024 B FastLZ) and uploads as:\n" +
+                            buildDesc +
                                 "• name=$pName, fileType=0x${"%02X".format(d1FileType)}, comp=0x${"%02X".format(d1Compression)}, blk=${fastLzBlockSize}B\n" +
                                 "• V3 0x0008 op=3: $op3Note\n\n" +
-                                "Includes all enabled widgets (Date/Week, Steps, HR, Battery, Weather) plus Seconds & AM/PM. Use Auto Unique to keep multiple custom faces installed (or delete one if D1 01 0E appears).",
+                                "Includes all enabled widgets plus Seconds & AM/PM. Use Auto Unique to keep multiple custom faces installed (or wallpaper.z for the 3rd photo slot).",
                             color = TextPrimary,
                             fontSize = 12.5.sp
                         )
@@ -1245,20 +1345,44 @@ fun WatchFaceScreen(
                                 scope.launch {
                                     isWorking = true
                                     val (pName, bytes) = withContext(Dispatchers.IO) {
-                                        val bundle = NativeIwfBuilder.buildFromWatchFaceConfig(
-                                            config = config,
-                                            blockSize = fastLzBlockSize,
-                                            customPhoto = customPhotoBitmap
-                                        )
+                                        val bundle = if (isWallpaperZMode) {
+                                            NativeIwfBuilder.buildWallpaperZFromPhoto(
+                                                config = config,
+                                                customPhoto = customPhotoBitmap,
+                                                blockSize = fastLzBlockSize
+                                            )
+                                        } else {
+                                            NativeIwfBuilder.buildFromWatchFaceConfig(
+                                                config = config,
+                                                blockSize = fastLzBlockSize,
+                                                customPhoto = customPhotoBitmap,
+                                                previewWidth = switcherPreviewSize.first,
+                                                previewHeight = switcherPreviewSize.second,
+                                                previewFileName = previewFileName
+                                            )
+                                        }
                                         val data = if (d1Compression == 0x02) bundle.compressedIwfLz else bundle.rawIwf
                                         resolvedUploadName to data
                                     }
                                     isWorking = false
                                     onSyncTimeFormat?.invoke(config.is24Hour)
                                     if (onFlashBytes != null) {
-                                        val slot = if (probePrepareSlot) selectedTargetSlot.ifBlank { installedDials.lastOrNull()?.name.orEmpty() } else ""
-                                        actionMessage = "Flashing native $pName (${bytes.size} B, ${if (config.is24Hour) "24h" else "12h"}, blk=${fastLzBlockSize}B, type=0x${"%02X".format(d1FileType)}, comp=0x${"%02X".format(d1Compression)}, op3=${if (probePrepareSlot) "ON" else "OFF"})..." to false
-                                        onFlashBytes(pName, bytes, slot, sendD1SetFileInfo, d1Compression, d1FileType, probePrepareSlot)
+                                        val slot = if (effectivePrepareSlot) selectedTargetSlot.ifBlank { installedDials.lastOrNull()?.name.orEmpty() } else ""
+                                        val wpColor = runCatching {
+                                            android.graphics.Color.parseColor(config.primaryColorHex) and 0x00FFFFFF
+                                        }.getOrDefault(0xFFFFFF)
+                                        actionMessage = "Flashing native $pName (${bytes.size} B, ${if (config.is24Hour) "24h" else "12h"}, blk=${fastLzBlockSize}B, type=0x${"%02X".format(d1FileType)}, comp=0x${"%02X".format(d1Compression)}, op3=${if (effectivePrepareSlot) "ON" else "OFF"})..." to false
+                                        onFlashBytes(
+                                            pName,
+                                            bytes,
+                                            slot,
+                                            sendD1SetFileInfo,
+                                            d1Compression,
+                                            d1FileType,
+                                            effectivePrepareSlot,
+                                            if (isWallpaperZMode) config.photoPosition else null,
+                                            wpColor
+                                        )
                                     }
                                 }
                             }
@@ -1332,7 +1456,7 @@ fun WatchFaceScreen(
                                 pendingUnsafeFile = null
                                 val slot = selectedTargetSlot.ifBlank { installedDials.lastOrNull()?.name.orEmpty() }
                                 actionMessage = "Sending unverified $fileName (${bytes.size} B)..." to false
-                                onFlashBytes?.invoke(fileName, bytes, slot, sendD1SetFileInfo, d1Compression, d1FileType, probePrepareSlot)
+                                onFlashBytes?.invoke(fileName, bytes, slot, sendD1SetFileInfo, d1Compression, d1FileType, effectivePrepareSlot, null, 0xFFFFFF)
                             }
                         ) {
                             Text("Force Send", color = AccentRed, fontWeight = FontWeight.Bold)

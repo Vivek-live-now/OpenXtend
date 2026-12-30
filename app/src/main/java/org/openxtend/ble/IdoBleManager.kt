@@ -77,6 +77,9 @@ class IdoBleManager(private val context: Context) {
     private val _dialListMaxSize = MutableStateFlow(0L)
     val dialListMaxSize: StateFlow<Long> = _dialListMaxSize.asStateFlow()
 
+    private val _screenInfoSummary = MutableStateFlow("")
+    val screenInfoSummary: StateFlow<String> = _screenInfoSummary.asStateFlow()
+
     private val _dialListStatus = MutableStateFlow("Connect & tap Fetch Watch Faces first")
     val dialListStatus: StateFlow<String> = _dialListStatus.asStateFlow()
 
@@ -96,6 +99,7 @@ class IdoBleManager(private val context: Context) {
     private val v3BulkReassembler = IdoV3Protocol.FrameReassembler()
     private var pendingDialListAck: CompletableDeferred<WatchDialList?>? = null
     private var pendingSetDialAck: CompletableDeferred<WatchDialSetResult?>? = null
+    private var pendingWallpaperStyleAck: CompletableDeferred<WallpaperDialStyleResult?>? = null
     private var pendingVoiceReplyAck: CompletableDeferred<VoiceReplyTxtResult?>? = null
     private var pendingHealthAck: CompletableDeferred<HealthSyncReply?>? = null
     private var pendingNoticeAck: CompletableDeferred<Int?>? = null
@@ -579,6 +583,7 @@ class IdoBleManager(private val context: Context) {
             frame.cmd == IdoV3Protocol.CMD_GET_DIAL_LIST ||
             frame.cmd == IdoV3Protocol.CMD_WRITE_DIAL_META ||
             frame.cmd == IdoV3Protocol.CMD_SET_DIAL ||
+            frame.cmd == IdoV3Protocol.CMD_SET_WALLPAPER_DIAL ||
             frame.cmd == IdoV3Protocol.CMD_VOICE_REPLY_TXT ||
             frame.cmd == IdoV3Protocol.CMD_HEALTH_SYNC
         ) {
@@ -641,7 +646,13 @@ class IdoBleManager(private val context: Context) {
                 appendCapabilityLine("V3 0x001A (Func Table V3, ${frame.payload.size} B, crcOk=${frame.crcValid}): $fullPayloadHex")
             }
             IdoV3Protocol.CMD_WRITE_DIAL_META -> {
-                appendCapabilityLine("V3 0x0007 (Screen Info, ${frame.payload.size} B, crcOk=${frame.crcValid}): $fullPayloadHex")
+                val parsed = IdoV3Protocol.parseScreenInfoPayload(frame.payload)
+                if (parsed != null) {
+                    _screenInfoSummary.value = parsed.summary
+                    appendCapabilityLine("V3 0x0007 (Screen Info: ${parsed.summary}, v10=${parsed.isV10}, crcOk=${frame.crcValid}): $fullPayloadHex")
+                } else {
+                    appendCapabilityLine("V3 0x0007 (Screen Info, ${frame.payload.size} B, crcOk=${frame.crcValid}): $fullPayloadHex")
+                }
             }
             IdoV3Protocol.CMD_GET_DIAL_LIST -> {
                 val parsed = IdoV3Protocol.parseDialListPayload(frame.payload)
@@ -677,6 +688,19 @@ class IdoBleManager(private val context: Context) {
                     pendingSetDialAck?.complete(parsed)
                     pendingSetDialAck = null
                 }
+            }
+            IdoV3Protocol.CMD_SET_WALLPAPER_DIAL -> {
+                val parsed = IdoV3Protocol.parseSetWallpaperDialPayload(frame.payload)
+                if (parsed != null) {
+                    _dialListStatus.value = if (parsed.isSuccess) {
+                        "Wallpaper dial style applied (V3 0x0032 loc=${parsed.location})"
+                    } else {
+                        "Wallpaper dial style failed: err=${parsed.errCode}"
+                    }
+                    appendCapabilityLine("V3 0x0032 (Wallpaper Style ACK err=${parsed.errCode} loc=${parsed.location}): $fullPayloadHex")
+                }
+                pendingWallpaperStyleAck?.complete(parsed)
+                pendingWallpaperStyleAck = null
             }
             IdoV3Protocol.CMD_VOICE_REPLY_TXT -> {
                 val parsed = IdoV3Protocol.parseVoiceReplyTxtPayload(frame.payload)
@@ -1446,6 +1470,8 @@ class IdoBleManager(private val context: Context) {
                     writeNormalSuspended(it)
                     delay(40)
                 }
+                writeNormalSuspended(IdoV3Protocol.buildGetScreenInfo(nextV3Seq()))
+                delay(40)
                 val req = IdoV3Protocol.buildGetDialList(nextV3Seq())
                 val sent = writeNormalSuspended(req)
                 if (!sent) {
@@ -1685,7 +1711,10 @@ class IdoBleManager(private val context: Context) {
             }
             stopKeepAlive()
             try {
-                if (prepareSlotReplace && targetSlot.isNotBlank()) {
+                val effectivePrepare = prepareSlotReplace &&
+                    targetSlot.isNotBlank() &&
+                    !fileName.equals("wallpaper.z", ignoreCase = true)
+                if (effectivePrepare) {
                     _dialListStatus.value = "Probe: sending V3 0x0008 op=3 for $targetSlot..."
                     val prepReq = IdoV3Protocol.buildSetDial(
                         seq = nextV3Seq(),
@@ -1716,6 +1745,53 @@ class IdoBleManager(private val context: Context) {
         }
     }
 
+    /**
+     * Configures the built-in photo dial clock placement & colors via verified V3 `0x0032`
+     * (`IDOV3SetWallpaperDialStyle`). Useful right after flashing `wallpaper.z` (`3rd slot`).
+     */
+    fun setWallpaperDialStyle(
+        location: Int = 0,
+        hideType: Int = 0,
+        timeColor: Int = 0xFFFFFF,
+        widgetType: Int = 1,
+        widgetIconColor: Int = 0xFFFFFF,
+        widgetNumColor: Int = 0xFFFFFF
+    ) {
+        scope.launch {
+            if (_connectionStatus.value != ConnectionStatus.CONNECTED) return@launch
+            val deferred = CompletableDeferred<WallpaperDialStyleResult?>()
+            pendingWallpaperStyleAck = deferred
+            try {
+                val frame = IdoV3Protocol.buildSetWallpaperDialStyle(
+                    seq = nextV3Seq(),
+                    operate = 1,
+                    location = location,
+                    hideType = hideType,
+                    timeColor = timeColor,
+                    widgetType = widgetType,
+                    widgetIconColor = widgetIconColor,
+                    widgetNumColor = widgetNumColor
+                )
+                if (!writeNormalSuspended(frame)) {
+                    _dialListStatus.value = "Failed writing V3 0x0032 wallpaper style"
+                    return@launch
+                }
+                val reply = withTimeoutOrNull(3500L) { deferred.await() }
+                if (reply == null) {
+                    _dialListStatus.value = "No V3 0x0032 wallpaper style reply (timeout)"
+                } else if (reply.isSuccess) {
+                    onStatusMessage?.invoke("Wallpaper clock style applied (V3 0x0032)")
+                } else {
+                    onStatusMessage?.invoke("Wallpaper style failed (err=${reply.errCode})")
+                }
+            } finally {
+                if (pendingWallpaperStyleAck === deferred) {
+                    pendingWallpaperStyleAck = null
+                }
+            }
+        }
+    }
+
     fun flashWatchFace(
         fileName: String,
         data: ByteArray,
@@ -1723,13 +1799,17 @@ class IdoBleManager(private val context: Context) {
         prepareSlotReplace: Boolean = true,
         sendSetFileInfo: Boolean = false,
         compression: Int = 0x02,
-        fileType: Int = 0xFF
+        fileType: Int = 0xFF,
+        wallpaperLocation: Int? = null,
+        wallpaperTimeColor: Int = 0xFFFFFF
     ) {
         scope.launch {
             stopKeepAlive()
             try {
-                // Optional V3 0x0008 operate=3 dynamic-size prepare for the slot being replaced
-                if (prepareSlotReplace && targetSlot.isNotBlank()) {
+                val isWallpaperZ = fileName.equals("wallpaper.z", ignoreCase = true)
+                // Never run V3 0x0008 op=3 replace-prepare before wallpaper.z photo upload
+                val effectivePrepare = prepareSlotReplace && targetSlot.isNotBlank() && !isWallpaperZ
+                if (effectivePrepare) {
                     _dialListStatus.value = "Preparing slot replacement for $targetSlot (V3 0x0008 op=3)..."
                     val prepReq = IdoV3Protocol.buildSetDial(
                         seq = nextV3Seq(),
@@ -1757,6 +1837,19 @@ class IdoBleManager(private val context: Context) {
                 )
 
                 if (verified && _connectionStatus.value == ConnectionStatus.CONNECTED) {
+                    if (isWallpaperZ && wallpaperLocation != null) {
+                        delay(250)
+                        val styleFrame = IdoV3Protocol.buildSetWallpaperDialStyle(
+                            seq = nextV3Seq(),
+                            operate = 1,
+                            location = wallpaperLocation,
+                            timeColor = wallpaperTimeColor,
+                            widgetType = 1,
+                            widgetIconColor = wallpaperTimeColor,
+                            widgetNumColor = wallpaperTimeColor
+                        )
+                        writeNormalSuspended(styleFrame)
+                    }
                     delay(500)
                     fetchWatchFaces()
                 }

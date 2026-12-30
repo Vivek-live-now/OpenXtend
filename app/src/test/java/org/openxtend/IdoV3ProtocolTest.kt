@@ -535,4 +535,60 @@ class IdoV3ProtocolTest {
         assertEquals(4, chunks[1].size)
         assertEquals(0x33.toByte(), chunks[1][0])
     }
+
+    @Test
+    fun v3WallpaperDialStyle0x0032AndScreenInfo0x0007RoundTrip() {
+        val frame = IdoV3Protocol.buildSetWallpaperDialStyle(
+            seq = 0x0055,
+            operate = 1,
+            location = 2,
+            hideType = 0,
+            timeColor = 0x00E5FF,
+            widgetType = 1,
+            widgetIconColor = 0xFFD54F,
+            widgetNumColor = 0xFFFFFF
+        )
+        val parsed = IdoV3Protocol.parseFrame(frame)
+        assertNotNull(parsed)
+        assertTrue(parsed!!.crcValid)
+        assertEquals(IdoV3Protocol.CMD_SET_WALLPAPER_DIAL, parsed.cmd)
+        assertEquals(26, parsed.payload.size)
+        assertEquals(1, parsed.payload[0].toInt() and 0xFF) // operate
+        assertEquals(2, parsed.payload[1].toInt() and 0xFF) // location
+        assertEquals(0xFF, parsed.payload[3].toInt() and 0xFF)
+        assertEquals(0xE5, parsed.payload[4].toInt() and 0xFF)
+        assertEquals(0x00, parsed.payload[5].toInt() and 0xFF)
+        assertEquals(1, parsed.payload[7].toInt() and 0xFF) // widgetType
+
+        val replyBytes = ByteArray(17)
+        replyBytes[0] = 0x00 // err_code = 0
+        replyBytes[1] = 0x01
+        replyBytes[2] = 0x02
+        replyBytes[4] = 0xFF.toByte()
+        replyBytes[5] = 0xE5.toByte()
+        replyBytes[8] = 0x01
+        val reply = IdoV3Protocol.parseSetWallpaperDialPayload(replyBytes)
+        assertNotNull(reply)
+        assertTrue(reply!!.isSuccess)
+        assertEquals(2, reply.location)
+        assertEquals(0x00E5FF, reply.timeColor)
+
+        // 20-byte v10 Screen Info (0x0007)
+        val v10 = ByteArray(20)
+        v10[0] = 0x01
+        "id206".toByteArray(Charsets.US_ASCII).copyInto(v10, 1)
+        v10[11] = 240.toByte(); v10[12] = 0x00
+        v10[13] = 0x18; v10[14] = 0x01 // 280
+        v10[15] = 0x85.toByte()
+        v10[16] = 0x64; v10[17] = 0x00 // 100
+        v10[18] = 0x00; v10[19] = 0x04 // 1024
+        val parsedV10 = IdoV3Protocol.parseScreenInfoPayload(v10)
+        assertNotNull(parsedV10)
+        assertTrue(parsedV10!!.isV10)
+        assertEquals("id206", parsedV10.familyName)
+        assertEquals(240, parsedV10.width)
+        assertEquals(280, parsedV10.height)
+        assertEquals(0x85, parsedV10.format)
+        assertEquals(1024, parsedV10.blockSize)
+    }
 }

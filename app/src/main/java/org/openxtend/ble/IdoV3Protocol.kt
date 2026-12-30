@@ -53,6 +53,33 @@ data class VoiceReplyTxtResult(
     val isSuccess: Boolean get() = statusCode == 0x01
 }
 
+data class WatchScreenInfo(
+    val familyName: String,
+    val width: Int,
+    val height: Int,
+    val format: Int,
+    val sizeX100: Int,
+    val blockSize: Int,
+    val isV10: Boolean
+) {
+    val summary: String
+        get() = "${width}×$height fmt=0x${"%02X".format(format)} blk=$blockSize size100=$sizeX100" +
+            if (familyName.isNotBlank()) " font=$familyName" else ""
+}
+
+data class WallpaperDialStyleResult(
+    val errCode: Int,
+    val operate: Int,
+    val location: Int,
+    val hideType: Int,
+    val timeColor: Int,
+    val widgetType: Int,
+    val widgetIconColor: Int,
+    val widgetNumColor: Int
+) {
+    val isSuccess: Boolean get() = errCode == 0
+}
+
 /**
  * Decoded V3 response frame after reassembly and CRC validation.
  */
@@ -122,6 +149,7 @@ object IdoV3Protocol {
     const val CMD_GET_ALARMS = 0x000F
     const val CMD_VOICE_REPLY_TXT = 0x0016
     const val CMD_GET_FUNC_TABLE_V3 = 0x001A
+    const val CMD_SET_WALLPAPER_DIAL = 0x0032
 
     const val VOICE_REPLY_DEFAULT_VERSION = 0x02
     const val MAX_VOICE_REPLY_TITLE_BYTES = 31
@@ -464,6 +492,88 @@ object IdoV3Protocol {
         return buildFrame(CMD_SET_DIAL, seq, payload)
     }
 
+    /**
+     * Build V3 `0x0032` (`IDOV3SetWallpaperDialStyle` / `protocol_watch_face_set_wallpaper_dial`).
+     * Verified byte-for-byte from `libprotocol_c.so` (`0x20937c..0x209444`, `0x3b1f78`):
+     * 26-byte payload: `[operate:u8] [location:u8] [hideType:u8] [timeColor:u32 LE] [widgetType:u8] [widgetIconColor:u32 LE] [widgetNumColor:u32 LE] [10 zero bytes]`.
+     */
+    fun buildSetWallpaperDialStyle(
+        seq: Int,
+        operate: Int = 1,
+        location: Int = 0,
+        hideType: Int = 0,
+        timeColor: Int = 0xFFFFFF,
+        widgetType: Int = 1,
+        widgetIconColor: Int = 0xFFFFFF,
+        widgetNumColor: Int = 0xFFFFFF
+    ): ByteArray {
+        val payload = ByteArray(26)
+        payload[0] = (operate and 0xFF).toByte()
+        payload[1] = (location and 0xFF).toByte()
+        payload[2] = (hideType and 0xFF).toByte()
+        writeU32LE(payload, 3, timeColor.toLong() and 0xFFFFFFFFL)
+        payload[7] = (widgetType and 0xFF).toByte()
+        writeU32LE(payload, 8, widgetIconColor.toLong() and 0xFFFFFFFFL)
+        writeU32LE(payload, 12, widgetNumColor.toLong() and 0xFFFFFFFFL)
+        return buildFrame(CMD_SET_WALLPAPER_DIAL, seq, payload)
+    }
+
+    /**
+     * Parse V3 `0x0032` reply (`_ZL42protocol_watch_face_new_set_data_cb_handle` at `0x20a36c`).
+     */
+    fun parseSetWallpaperDialPayload(payload: ByteArray): WallpaperDialStyleResult? {
+        if (payload.size < 17) return null
+        return WallpaperDialStyleResult(
+            errCode = payload[0].toInt() and 0xFF,
+            operate = payload[1].toInt() and 0xFF,
+            location = payload[2].toInt() and 0xFF,
+            hideType = payload[3].toInt() and 0xFF,
+            timeColor = readU32LE(payload, 4).toInt(),
+            widgetType = payload[8].toInt() and 0xFF,
+            widgetIconColor = readU32LE(payload, 9).toInt(),
+            widgetNumColor = readU32LE(payload, 13).toInt()
+        )
+    }
+
+    /**
+     * Parse V3 `0x0007` screen info reply (`protocol_watch_face_get_screen_info`), supporting both
+     * legacy (19 B) and v10 (20 B with leading status/version byte) layouts from `libprotocol_c.so`.
+     */
+    fun parseScreenInfoPayload(payload: ByteArray): WatchScreenInfo? {
+        if (payload.size < 19) return null
+        val v10 = if (payload.size >= 20) {
+            val w10 = readU16LE(payload, 11)
+            val h10 = readU16LE(payload, 13)
+            val blk10 = readU16LE(payload, 18)
+            val wLeg = readU16LE(payload, 10)
+            val hLeg = readU16LE(payload, 12)
+            val blkLeg = readU16LE(payload, 17)
+            val v10Plausible = w10 in 80..600 && h10 in 80..600 && blk10 in setOf(512, 1024, 2048, 4096)
+            val legPlausible = wLeg in 80..600 && hLeg in 80..600 && blkLeg in setOf(512, 1024, 2048, 4096)
+            v10Plausible && !legPlausible || ((payload[0].toInt() and 0xFF) < 0x20 && v10Plausible)
+        } else {
+            false
+        }
+        val nameOffset = if (v10) 1 else 0
+        val wOffset = if (v10) 11 else 10
+        val hOffset = if (v10) 13 else 12
+        val fmtOffset = if (v10) 15 else 14
+        val sizeOffset = if (v10) 16 else 15
+        val blkOffset = if (v10) 18 else 17
+        val rawName = String(payload, nameOffset, 10, StandardCharsets.US_ASCII)
+            .substringBefore('\u0000')
+            .filter { it.code in 0x20..0x7E }
+        return WatchScreenInfo(
+            familyName = rawName,
+            width = readU16LE(payload, wOffset),
+            height = readU16LE(payload, hOffset),
+            format = payload[fmtOffset].toInt() and 0xFF,
+            sizeX100 = readU16LE(payload, sizeOffset),
+            blockSize = readU16LE(payload, blkOffset),
+            isV10 = v10
+        )
+    }
+
     fun isV3Header(data: ByteArray): Boolean {
         return data.size >= 12 &&
             data[0] == START_BYTE &&
@@ -657,5 +767,12 @@ object IdoV3Protocol {
     private fun writeU16LE(out: ByteArray, offset: Int, value: Int) {
         out[offset] = (value and 0xFF).toByte()
         out[offset + 1] = ((value shr 8) and 0xFF).toByte()
+    }
+
+    private fun writeU32LE(out: ByteArray, offset: Int, value: Long) {
+        out[offset] = (value and 0xFFL).toByte()
+        out[offset + 1] = ((value shr 8) and 0xFFL).toByte()
+        out[offset + 2] = ((value shr 16) and 0xFFL).toByte()
+        out[offset + 3] = ((value shr 24) and 0xFFL).toByte()
     }
 }

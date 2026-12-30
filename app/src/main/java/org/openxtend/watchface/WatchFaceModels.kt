@@ -95,7 +95,7 @@ fun presetConfigs(): List<WatchFaceConfig> = listOf(
         ),
         customLabel = "Z POWER",
         sizePx = 240,
-        animateArtwork = true
+        animateArtwork = false
     ),
     WatchFaceConfig(
         name = "Mochi Beam",

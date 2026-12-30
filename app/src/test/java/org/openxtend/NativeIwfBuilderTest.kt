@@ -349,7 +349,7 @@ class NativeIwfBuilderTest {
         assertTrue(iwfJson.contains("\"type\":\"progressbar\""))
         assertTrue(iwfJson.contains("\"type\":\"anima\""))
 
-        // Verify preview.png entry in TOC has exact 120x140 RAW header (for switcher carousel budget)
+        // Verify preview.png entry in TOC has exact 168x196 RAW header (ID206 70% switcher preview)
         val count = (bundle.rawIwf[6].toInt() and 0xFF) or ((bundle.rawIwf[7].toInt() and 0xFF) shl 8)
         var previewOffset = -1
         for (i in 0 until count) {
@@ -367,9 +367,64 @@ class NativeIwfBuilderTest {
         assertEquals('W'.code.toByte(), bundle.rawIwf[previewOffset + 2])
         val pw = (bundle.rawIwf[previewOffset + 4].toInt() and 0xFF) or ((bundle.rawIwf[previewOffset + 5].toInt() and 0xFF) shl 8)
         val ph = (bundle.rawIwf[previewOffset + 6].toInt() and 0xFF) or ((bundle.rawIwf[previewOffset + 7].toInt() and 0xFF) shl 8)
-        assertEquals(120, pw)
-        assertEquals(140, ph)
+        assertEquals(168, pw)
+        assertEquals(196, ph)
         assertEquals(IwfFormatKind.NATIVE_IWF_FASTLZ, IdoBulkTransferManager.validateIwfContainer(bundle.compressedIwfLz).kind)
+    }
+
+    @Test
+    fun singleRawPhotoWallpaperZFormatAndPreviewBmpAndSaiyanPresetDefaults() {
+        assertEquals(168, NativeIwfBuilder.PREVIEW_WIDTH)
+        assertEquals(196, NativeIwfBuilder.PREVIEW_HEIGHT)
+        val saiyan = presetConfigs().first { it.preset == WatchFacePreset.SAIYAN_POWER }
+        assertFalse(saiyan.animateArtwork)
+
+        // Single RAW\0 240x280 opaque image compressed with 1024 B FastLZ matches makePhoto::makeFile (wallpaper.z)
+        val pixels = IntArray(240 * 280) { i -> 0xFF000000.toInt() or ((i * 13) and 0xFFFFFF) }
+        val raw = NativeIwfBuilder.encodeRawImage(240, 280, pixels, forceOpaque = true)
+        assertEquals(16 + 240 * 280 * 2, raw.size)
+        val lz = FastLz.compressBlocks(raw, 1024)
+        assertArrayEquals(raw, FastLz.decompressBlocks(lz))
+        val wpBundle = NativeIwfBundle(
+            baseName = "wallpaper",
+            rawIwf = raw,
+            compressedIwfLz = lz,
+            width = 240,
+            height = 280,
+            fileCount = 1
+        )
+        assertEquals("wallpaper.z", wpBundle.lzFileName)
+        assertEquals("wallpaper.raw", wpBundle.iwfFileName)
+
+        // Custom preview.bmp filename + 156x182 size in digital TOC
+        val bmpBundle = NativeIwfBuilder.buildDigitalBundle(
+            baseName = "bmpprev",
+            iwfJson = """{"version":1,"clouddialversion":3,"preview":"preview.bmp","name":"bmpprev","bkground":"bg.png","item":[]}""",
+            fontJson = """{"item":[]}""",
+            width = 24,
+            height = 28,
+            bgArgb = IntArray(24 * 28) { 0xFF000000.toInt() },
+            previewWidth = 156,
+            previewHeight = 182,
+            previewFileName = "preview.bmp",
+            previewArgb = IntArray(156 * 182) { 0xFF123456.toInt() },
+            extraRawEntries = emptyList()
+        )
+        val count = (bmpBundle.rawIwf[6].toInt() and 0xFF) or ((bmpBundle.rawIwf[7].toInt() and 0xFF) shl 8)
+        var foundPreviewBmp = false
+        for (i in 0 until count) {
+            val entryOff = 8 + i * 40
+            val nameBytes = bmpBundle.rawIwf.copyOfRange(entryOff, entryOff + 30)
+            val zeroIdx = nameBytes.indexOf(0)
+            val entryName = String(nameBytes, 0, if (zeroIdx >= 0) zeroIdx else 30, StandardCharsets.US_ASCII)
+            if (entryName == "preview.bmp") {
+                foundPreviewBmp = true
+                val off = readU32LE(bmpBundle.rawIwf, entryOff + 32)
+                assertEquals(156, (bmpBundle.rawIwf[off + 4].toInt() and 0xFF) or ((bmpBundle.rawIwf[off + 5].toInt() and 0xFF) shl 8))
+                assertEquals(182, (bmpBundle.rawIwf[off + 6].toInt() and 0xFF) or ((bmpBundle.rawIwf[off + 7].toInt() and 0xFF) shl 8))
+            }
+        }
+        assertTrue(foundPreviewBmp)
     }
 
     private fun readU32LE(data: ByteArray, offset: Int): Int {

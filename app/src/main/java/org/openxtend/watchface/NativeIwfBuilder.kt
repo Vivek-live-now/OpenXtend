@@ -27,8 +27,9 @@ data class NativeIwfBundle(
     val height: Int,
     val fileCount: Int
 ) {
-    val iwfFileName: String get() = "$baseName.iwf"
-    val lzFileName: String get() = "$baseName.iwf.lz"
+    val isSinglePhotoZ: Boolean get() = fileCount == 1 && baseName == "wallpaper"
+    val iwfFileName: String get() = if (isSinglePhotoZ) "wallpaper.raw" else "$baseName.iwf"
+    val lzFileName: String get() = if (isSinglePhotoZ) "wallpaper.z" else "$baseName.iwf.lz"
     val compressionRatioPercent: Int
         get() = if (rawIwf.isEmpty()) 0 else (100 - (compressedIwfLz.size * 100) / rawIwf.size).coerceAtLeast(0)
 }
@@ -45,8 +46,8 @@ object NativeIwfBuilder {
 
     const val ID206_WIDTH = 240
     const val ID206_HEIGHT = 280
-    const val PREVIEW_WIDTH = 120
-    const val PREVIEW_HEIGHT = 140
+    const val PREVIEW_WIDTH = 168
+    const val PREVIEW_HEIGHT = 196
 
     const val CONTAINER_VERSION = 1
     const val TOC_ENTRY_SIZE = 40
@@ -164,6 +165,7 @@ object NativeIwfBuilder {
         bgArgb: IntArray,
         previewWidth: Int = PREVIEW_WIDTH,
         previewHeight: Int = PREVIEW_HEIGHT,
+        previewFileName: String = "preview.png",
         previewArgb: IntArray,
         hourW: Int, hourH: Int, hourPivotX: Int, hourPivotY: Int, hourArgb: IntArray,
         minW: Int, minH: Int, minPivotX: Int, minPivotY: Int, minArgb: IntArray,
@@ -177,7 +179,7 @@ object NativeIwfBuilder {
             {
               "version": 1,
               "clouddialversion": 3,
-              "preview": "preview.png",
+              "preview": "$previewFileName",
               "name": "$safeName",
               "author": "OpenXtend",
               "description": "ID206",
@@ -222,7 +224,7 @@ object NativeIwfBuilder {
             "iwf.json" to iwfJson.toByteArray(StandardCharsets.UTF_8),
             "font.json" to fontJson.toByteArray(StandardCharsets.UTF_8),
             "bg.png" to encodeRawImage(width, height, bgArgb, forceOpaque = true),
-            "preview.png" to encodeRawImage(previewWidth, previewHeight, previewArgb, forceOpaque = true),
+            previewFileName to encodeRawImage(previewWidth, previewHeight, previewArgb, forceOpaque = true),
             "h.png" to encodeRawImage(hourW, hourH, hourArgb, forceOpaque = false),
             "m.png" to encodeRawImage(minW, minH, minArgb, forceOpaque = false),
             "ss.png" to encodeRawImage(secW, secH, secArgb, forceOpaque = false)
@@ -288,17 +290,33 @@ object NativeIwfBuilder {
     fun buildFromWatchFaceConfig(
         config: WatchFaceConfig,
         blockSize: Int = FastLz.DEFAULT_BLOCK_SIZE,
-        customPhoto: Bitmap? = null
+        customPhoto: Bitmap? = null,
+        previewWidth: Int = PREVIEW_WIDTH,
+        previewHeight: Int = PREVIEW_HEIGHT,
+        previewFileName: String = "preview.png"
     ): NativeIwfBundle {
         return when (config.style) {
-            WatchFaceStyle.ANALOG_CLASSIC -> buildNativeAnalogFromConfig(config, blockSize)
+            WatchFaceStyle.ANALOG_CLASSIC -> buildNativeAnalogFromConfig(
+                config = config,
+                blockSize = blockSize,
+                previewWidth = previewWidth,
+                previewHeight = previewHeight,
+                previewFileName = previewFileName
+            )
             WatchFaceStyle.DESIGNER_SHOWCASE,
             WatchFaceStyle.SAIYAN_AURA,
             WatchFaceStyle.KAWAII_BEAM,
             WatchFaceStyle.PHOTO_WALLPAPER,
             WatchFaceStyle.DIGITAL_STACKED,
             WatchFaceStyle.DIGITAL_CENTER,
-            WatchFaceStyle.HUD_TACTICAL -> buildNativeDigitalFromConfig(config, blockSize, customPhoto)
+            WatchFaceStyle.HUD_TACTICAL -> buildNativeDigitalFromConfig(
+                config = config,
+                blockSize = blockSize,
+                customPhoto = customPhoto,
+                previewWidth = previewWidth,
+                previewHeight = previewHeight,
+                previewFileName = previewFileName
+            )
         }
     }
 
@@ -315,6 +333,7 @@ object NativeIwfBuilder {
         bgArgb: IntArray,
         previewWidth: Int = PREVIEW_WIDTH,
         previewHeight: Int = PREVIEW_HEIGHT,
+        previewFileName: String = "preview.png",
         previewArgb: IntArray,
         extraRawEntries: List<Pair<String, ByteArray>>,
         blockSize: Int = FastLz.DEFAULT_BLOCK_SIZE
@@ -324,7 +343,7 @@ object NativeIwfBuilder {
             "iwf.json" to iwfJson.toByteArray(StandardCharsets.UTF_8),
             "font.json" to fontJson.toByteArray(StandardCharsets.UTF_8),
             "bg.png" to encodeRawImage(width, height, bgArgb, forceOpaque = true),
-            "preview.png" to encodeRawImage(previewWidth, previewHeight, previewArgb, forceOpaque = true)
+            previewFileName to encodeRawImage(previewWidth, previewHeight, previewArgb, forceOpaque = true)
         )
         entries.addAll(extraRawEntries)
         val rawIwf = packIwfContainer(entries)
@@ -342,7 +361,10 @@ object NativeIwfBuilder {
     private fun buildNativeDigitalFromConfig(
         config: WatchFaceConfig,
         blockSize: Int,
-        customPhoto: Bitmap? = null
+        customPhoto: Bitmap? = null,
+        previewWidth: Int = PREVIEW_WIDTH,
+        previewHeight: Int = PREVIEW_HEIGHT,
+        previewFileName: String = "preview.png"
     ): NativeIwfBundle {
         val w = ID206_WIDTH
         val h = ID206_HEIGHT
@@ -884,7 +906,7 @@ object NativeIwfBuilder {
             val animH = 36
             val furMid = Color.rgb(54, 38, 66)
             val furDark = Color.rgb(34, 24, 42)
-            fontItems.add("""{"name":"cat","bpp":16,"format":"png"}""")
+            fontItems.add("""{"name":"cat","bpp":16,"format":"bmp"}""")
             for (frame in 0 until 4) {
                 val fBmp = Bitmap.createBitmap(animW, animH, Bitmap.Config.ARGB_8888)
                 val fCanvas = Canvas(fBmp)
@@ -893,30 +915,32 @@ object NativeIwfBuilder {
                     shader = LinearGradient(0f, -36f, 0f, 60f, furMid, furDark, Shader.TileMode.CLAMP)
                 }
                 fCanvas.drawRoundRect(RectF(2f, 0f, animW - 2f, animH.toFloat()), 12f, 12f, furPaint)
-                drawNekoEyePair(fCanvas, animW / 2f, 20f, 28f, primary, Color.rgb(20, 12, 24), frame)
+                drawNekoEyePair(fCanvas, animW / 2f, 28f, 20f, primary, Color.rgb(20, 12, 24), frame)
                 extraEntries.add("cat_$frame" to encodeRawImage(animW, animH, bitmapToArgb(fBmp), forceOpaque = false))
                 fBmp.recycle()
             }
-            items.add("""{"widget":"custom","type":"anima","x":64,"y":154,"w":$animW,"h":$animH,"time":550,"turn":0,"animatype":"normal","animaicon":"cat","frame":4,"animabpp":16,"animaformat":"png"}""")
+            items.add("""{"widget":"custom","type":"anima","x":64,"y":154,"w":$animW,"h":$animH,"time":550,"turn":1,"animatype":"normal","animaicon":"cat","frame":4,"animabpp":16,"animaformat":"bmp"}""")
         }
 
         // Experimental 4-frame Saiyan power-up transformation sprite ('anima')
         if (isSaiyan && config.animateArtwork) {
             val animW = 92
             val animH = 132
-            fontItems.add("""{"name":"ki","bpp":16,"format":"png"}""")
+            fontItems.add("""{"name":"ki","bpp":16,"format":"bmp"}""")
             for (frame in 0 until 4) {
                 val fBmp = Bitmap.createBitmap(animW, animH, Bitmap.Config.ARGB_8888)
                 val fCanvas = Canvas(fBmp)
-                drawSaiyanWarrior(fCanvas, animW / 2f, animH.toFloat(), frame, primary, secondary)
+                // Put Super Saiyan Gold at frame 0 so even if fw 15 stays static on frame 0 it looks SSJ
+                val orderedFrame = (frame + 1) % 4
+                drawSaiyanWarrior(fCanvas, animW / 2f, animH.toFloat(), orderedFrame, primary, secondary)
                 extraEntries.add("ki_$frame" to encodeRawImage(animW, animH, bitmapToArgb(fBmp), forceOpaque = false))
                 fBmp.recycle()
             }
-            items.add("""{"widget":"custom","type":"anima","x":140,"y":74,"w":$animW,"h":$animH,"time":480,"turn":0,"animatype":"normal","animaicon":"ki","frame":4,"animabpp":16,"animaformat":"png"}""")
+            items.add("""{"widget":"custom","type":"anima","x":140,"y":74,"w":$animW,"h":$animH,"time":480,"turn":1,"animatype":"normal","animaicon":"ki","frame":4,"animabpp":16,"animaformat":"bmp"}""")
         }
 
         val iwfJson =
-            """{"version":1,"clouddialversion":3,"preview":"preview.png","name":"$safeName","author":"OpenXtend","description":"ID206","deviceId":"ID206","bluetooth":false,"disturb":false,"battery":$showBattery,"environment":"Production","bkground":"bg.png","item":[${items.joinToString(",")}]}"""
+            """{"version":1,"clouddialversion":3,"preview":"$previewFileName","name":"$safeName","author":"OpenXtend","description":"ID206","deviceId":"ID206","bluetooth":false,"disturb":false,"battery":$showBattery,"environment":"Production","bkground":"bg.png","item":[${items.joinToString(",")}]}"""
         val fontJson = """{"item":[${fontItems.joinToString(",")}]}"""
 
         // Render preview thumbnail (120x140 sample 10:08)
@@ -936,7 +960,7 @@ object NativeIwfBuilder {
         if (calX >= 0) pCanvas.drawText("248", calX + 18f, calY + 13f, labelPaint(12f, flameOrange, boldMono, 0.02f))
         if (distX >= 0) pCanvas.drawText("4.8", distX + 18f, distY + 13f, labelPaint(12f, distCyan, boldMono, 0.02f))
         if (wxX >= 0) pCanvas.drawText("24", wxX + 16f, wxY + 13f, labelPaint(12f, statWxTop, boldMono, 0.02f))
-        val previewBmp = Bitmap.createScaledBitmap(previewFull, PREVIEW_WIDTH, PREVIEW_HEIGHT, true)
+        val previewBmp = Bitmap.createScaledBitmap(previewFull, previewWidth, previewHeight, true)
         previewFull.recycle()
 
         val bundle = buildDigitalBundle(
@@ -946,8 +970,9 @@ object NativeIwfBuilder {
             width = w,
             height = h,
             bgArgb = bitmapToArgb(bgBmp),
-            previewWidth = PREVIEW_WIDTH,
-            previewHeight = PREVIEW_HEIGHT,
+            previewWidth = previewWidth,
+            previewHeight = previewHeight,
+            previewFileName = previewFileName,
             previewArgb = bitmapToArgb(previewBmp),
             extraRawEntries = extraEntries,
             blockSize = blockSize
@@ -959,7 +984,10 @@ object NativeIwfBuilder {
 
     private fun buildNativeAnalogFromConfig(
         config: WatchFaceConfig,
-        blockSize: Int
+        blockSize: Int,
+        previewWidth: Int = PREVIEW_WIDTH,
+        previewHeight: Int = PREVIEW_HEIGHT,
+        previewFileName: String = "preview.png"
     ): NativeIwfBundle {
         val w = ID206_WIDTH
         val h = ID206_HEIGHT
@@ -1031,7 +1059,7 @@ object NativeIwfBuilder {
         drawRotatedHand(pCanvas, hourBmp, 8f, 62f, cx, cy, 305f)
         drawRotatedHand(pCanvas, minBmp, 7f, 88f, cx, cy, 60f)
         drawRotatedHand(pCanvas, secBmp, 5f, 96f, cx, cy, 180f)
-        val previewBmp = Bitmap.createScaledBitmap(previewFull, PREVIEW_WIDTH, PREVIEW_HEIGHT, true)
+        val previewBmp = Bitmap.createScaledBitmap(previewFull, previewWidth, previewHeight, true)
         previewFull.recycle()
 
         val bundle = buildAnalogBundle(
@@ -1039,8 +1067,9 @@ object NativeIwfBuilder {
             width = w,
             height = h,
             bgArgb = bitmapToArgb(bgBmp),
-            previewWidth = PREVIEW_WIDTH,
-            previewHeight = PREVIEW_HEIGHT,
+            previewWidth = previewWidth,
+            previewHeight = previewHeight,
+            previewFileName = previewFileName,
             previewArgb = bitmapToArgb(previewBmp),
             hourW = hourBmp.width, hourH = hourBmp.height, hourPivotX = 8, hourPivotY = 62, hourArgb = bitmapToArgb(hourBmp),
             minW = minBmp.width, minH = minBmp.height, minPivotX = 7, minPivotY = 88, minArgb = bitmapToArgb(minBmp),
@@ -1054,6 +1083,60 @@ object NativeIwfBuilder {
         minBmp.recycle()
         secBmp.recycle()
         return bundle
+    }
+
+    /**
+     * Builds a genuine iDO photo wallpaper (`wallpaper.z`) matching `makePhoto::makeFile` in
+     * `libprotocol_c.so`: a single opaque `240×280` `RAW\0` RGB565 bitmap compressed with
+     * `FastLz` (`blockSize = 1024` default) — NO `iwf\0` archive wrapper or `iwf.json`.
+     */
+    fun buildWallpaperZFromPhoto(
+        config: WatchFaceConfig,
+        customPhoto: Bitmap? = null,
+        blockSize: Int = FastLz.DEFAULT_BLOCK_SIZE
+    ): NativeIwfBundle {
+        val w = ID206_WIDTH
+        val h = ID206_HEIGHT
+        val bmp = if (customPhoto != null) {
+            cropPhotoTo240x280(customPhoto)
+        } else {
+            Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { out ->
+                val canvas = Canvas(out)
+                val primary = parseColorSafe(config.primaryColorHex, Color.rgb(0, 229, 255))
+                val secondary = parseColorSafe(config.secondaryColorHex, Color.rgb(240, 244, 248))
+                val bgTop = parseColorSafe(config.bgTopHex, Color.rgb(6, 10, 16))
+                val bgBottom = parseColorSafe(config.bgBottomHex, Color.BLACK)
+                drawPhotoWallpaperArtwork(
+                    canvas = canvas,
+                    width = w,
+                    height = h,
+                    primary = primary,
+                    secondary = secondary,
+                    bgTop = bgTop,
+                    bgBottom = bgBottom,
+                    label = config.customLabel.trim().take(12).uppercase().ifBlank { "PHOTO" },
+                    customPhoto = null,
+                    photoPosition = config.photoPosition,
+                    showSteps = WatchFaceWidget.STEPS in config.enabledWidgets,
+                    showHr = WatchFaceWidget.HEART_RATE in config.enabledWidgets,
+                    showBattery = WatchFaceWidget.BATTERY in config.enabledWidgets,
+                    showWeather = WatchFaceWidget.WEATHER in config.enabledWidgets,
+                    showCalories = WatchFaceWidget.CALORIES in config.enabledWidgets,
+                    showDistance = WatchFaceWidget.DISTANCE in config.enabledWidgets
+                )
+            }
+        }
+        val rawPhoto = encodeRawImage(w, h, bitmapToArgb(bmp), forceOpaque = true)
+        bmp.recycle()
+        val compressed = FastLz.compressBlocks(rawPhoto, blockSize)
+        return NativeIwfBundle(
+            baseName = "wallpaper",
+            rawIwf = rawPhoto,
+            compressedIwfLz = compressed,
+            width = w,
+            height = h,
+            fileCount = 1
+        )
     }
 
     fun saveBundleToDownloads(context: Context, bundle: NativeIwfBundle): Result<Pair<String, String>> {
@@ -1267,7 +1350,7 @@ object NativeIwfBuilder {
             Paint(Paint.ANTI_ALIAS_FLAG).apply { color = primary })
 
         // Huge expressive glowing golden eyes!
-        drawNekoEyePair(canvas, cx, 92f - cx + 92f, 174f, primary, Color.rgb(20, 12, 24), animFrame)
+        drawNekoEyePair(canvas, cx, 28f, 174f, primary, Color.rgb(20, 12, 24), animFrame)
         // Rosy blush cheeks
         canvas.drawOval(RectF(63f, 186f, 83f, 196f), Paint(Paint.ANTI_ALIAS_FLAG).apply { color = cheekColor })
         canvas.drawOval(RectF(157f, 186f, 177f, 196f), Paint(Paint.ANTI_ALIAS_FLAG).apply { color = cheekColor })
