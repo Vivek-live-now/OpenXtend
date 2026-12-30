@@ -42,11 +42,15 @@ data class WatchDialSetResult(
 
 /**
  * Result of V3 command `0x0016` (`protocol_v3_voice_reply_txt_send` / evt `5025`).
+ *
+ * Hardware-verified on boAt Xtend (ID206, fw 15): watch renders the text on the native Alexa
+ * screen and replies with `payload = [0x01]` (`protocol_v3_voice_reply_txt_handle` maps
+ * `payload[0]` directly to JSON `"is_success"`, where `1` = accepted / success).
  */
 data class VoiceReplyTxtResult(
-    val errCode: Int
+    val statusCode: Int
 ) {
-    val isSuccess: Boolean get() = errCode == 0
+    val isSuccess: Boolean get() = statusCode == 0x01
 }
 
 /**
@@ -388,11 +392,12 @@ object IdoV3Protocol {
 
     /**
      * Parse payload of V3 `0x0016` (`protocol_v3_voice_reply_txt_cmd_evt_cb_handle` at `0x19ce64`).
-     * `payload[0]` is `protocol_set_reply.err_code` (`0` = success).
+     * `payload[0]` maps directly to JSON `"is_success"` (`0x01` = success, confirmed on live
+     * boAt Xtend `fw 15` hardware where `[01]` rendered the reply on the native Alexa screen).
      */
     fun parseVoiceReplyTxtPayload(payload: ByteArray): VoiceReplyTxtResult? {
         if (payload.isEmpty()) return null
-        return VoiceReplyTxtResult(errCode = payload[0].toInt() and 0xFF)
+        return VoiceReplyTxtResult(statusCode = payload[0].toInt() and 0xFF)
     }
 
     /**

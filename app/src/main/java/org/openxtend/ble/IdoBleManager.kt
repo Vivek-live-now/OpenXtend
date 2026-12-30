@@ -675,9 +675,9 @@ class IdoBleManager(private val context: Context) {
                 val statusMsg = if (parsed == null) {
                     "Alexa V3 0x0016 ACK: empty payload"
                 } else if (parsed.isSuccess) {
-                    "Alexa V3 0x0016 ACK: OK (err=0, crc=${if (frame.crcValid) "OK" else "BAD"})"
+                    "Alexa V3 0x0016 ACK: OK (is_success=1, crc=${if (frame.crcValid) "OK" else "BAD"})"
                 } else {
-                    "Alexa V3 0x0016 ACK: err=${parsed.errCode} ($fullPayloadHex)"
+                    "Alexa V3 0x0016 ACK: status=${parsed.statusCode} ($fullPayloadHex)"
                 }
                 Log.i(TAG, statusMsg)
                 appendCapabilityLine("V3 0x0016 (Voice Reply ACK, crcOk=${frame.crcValid}): $fullPayloadHex")

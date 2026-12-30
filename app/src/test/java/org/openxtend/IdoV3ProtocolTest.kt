@@ -449,14 +449,15 @@ class IdoV3ProtocolTest {
         assertEquals("It is 3:30 PM.", String(p, 11, 14, Charsets.UTF_8))
         assertEquals(25, p.size)
 
-        // Verify reply parser (err_code == 0 -> success)
-        val okAck = IdoV3Protocol.parseVoiceReplyTxtPayload(byteArrayOf(0x00))
+        // Verify reply parser (confirmed live on boAt Xtend fw 15: 0x01 == is_success)
+        val okAck = IdoV3Protocol.parseVoiceReplyTxtPayload(byteArrayOf(0x01))
         assertNotNull(okAck)
         assertTrue(okAck!!.isSuccess)
-        val errAck = IdoV3Protocol.parseVoiceReplyTxtPayload(byteArrayOf(0x05))
+        assertEquals(1, okAck.statusCode)
+        val errAck = IdoV3Protocol.parseVoiceReplyTxtPayload(byteArrayOf(0x00))
         assertNotNull(errAck)
         assertFalse(errAck!!.isSuccess)
-        assertEquals(5, errAck.errCode)
+        assertEquals(0, errAck.statusCode)
     }
 
     @Test

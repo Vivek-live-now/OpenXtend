@@ -134,14 +134,15 @@ V3 0x001A (116 B frame, 102 B payload, crc=OK — full live capture from 91f0e46
   5. When speaking ends, watch displays **`Thinking...`** and emits **`[0AF7] 11 03 <lastSeq:u8> 01`** (retried every ~500 ms until phone sends **`[TX 0AF6] 11 08`** = `stopReceiveVoiceDataFromBle()`).
   6. **Confirmed live (`623a8fe`):** watch ACKs `11 08` with **`[0AF7] 11 08 01`**, retries `11 03` ~4–5× more before stopping (handled cleanly via debounce), and emits `[0AF7] 07 40 05 00 00 00` on exit/timeout.
   7. **End-to-end verified captures:** `96,786 B` (`1,698 × 57 B` pure mSBC frames, `12.735 s`, zero dropped bytes, clearly audible `"hello..."`, `Peak=2773 / 32767` ≈ 8.5% FS — OpenXtend now applies peak normalization up to `6×`) and `62,472 B` (`548 pkts`, `1,096` mSBC frames, `8.220 s`, `CRC-8 OK`, accurately transcribed by Gemini as `"What time it is?"`).
-  8. **Native watch-screen reply text — CRACKED via unstripped `protocol_c` disassembly! (`V3 CMD 0x0016` / evt `5025`):**
+  8. **Native watch-screen reply text — HARDWARE-VERIFIED on boAt Xtend `fw 15` (`9d3f3a9`, 2026-12-30)! ✅ (`V3 CMD 0x0016` / evt `5025`):**
      - Disassembled `_protocol_v3_voice_reply_txt_send` (`0x19ccc8`), `_send_packet` (`0x196d64`), `_process_tx_buff` (`0x164334`), `_protocol_v3_voice_reply_txt_cmd_evt_cb_handle` (`0x19ce64`), and JSON parser (`0x91638..0x959d4`) from `idoosmart/Flutter_Demo`'s unstripped `protocol_c`:
        - **Cmd ID:** `0x0016` (`22`) (adjacent to `0x0017` voice alarm and `0x0018` voice reminder).
        - **Payload (after internal 4-byte length prefix stripped by `_send_packet`):**
          `[version:1B (=2)] [flag_is_continue:1B (0=stop, 1=continue)] [title_len:1B (max 31 UTF-8 B)] [text_len:u16 LE (max 511 UTF-8 B)] [title UTF-8] [text_content UTF-8]`
        - **Framing & Chunking:** standard V3 frame (`len = frame.size - 3` + CRC16-CCITT-FALSE LE). `_process_tx_buff` prepends `0x33` to **every** chunk of size `<= tx_mtu - 1` (on boAt Xtend `mtu=140, f0TxMax=132` → `maxPacket=132 B`, `maxBody=131 B`, matching live `0x0006` 132B+4B captures).
-       - **ACK:** `payload[0]` is `protocol_set_reply.err_code` (`0` = success).
-     - Implemented in `IdoV3Protocol.kt` (`buildVoiceReplyTxt`, `splitFrameForTx`, `parseVoiceReplyTxtPayload`) and enabled by default in `IdoBleManager.pushVoiceResponse()` (pending live hardware verification on `fw 15`). `0x05 0x03` notification banner mirroring is now an opt-in fallback (default OFF). **`0x13`** remains strictly unused (SBC audio only).
+       - **ACK (hardware-confirmed):** watch replies with `payload = [0x01]` (`protocol_v3_voice_reply_txt_handle` maps `payload[0]` directly to JSON `"is_success"`, so **`0x01` = accepted / success**, unlike `0x0008` where `0x00` = success).
+     - Camera-confirmed (`IMG20261230153823.heic`) with **Notification Banner Fallback OFF** and **Phone TTS OFF**: watch displayed *"Why don't skeletons fight each other? They don't have the guts."* directly on the native Alexa ring screen!
+     - Implemented in `IdoV3Protocol.kt` (`buildVoiceReplyTxt`, `splitFrameForTx`, `parseVoiceReplyTxtPayload`) and enabled by default in `IdoBleManager.pushVoiceResponse()`. `0x05 0x03` notification banner mirroring is opt-in fallback (default OFF). **`0x13`** remains strictly unused (SBC audio only).
   9. **`0x07 0x40 05 00 00 00` confirmed:** Per `IDODeviceControlDataUpdate.md`, `data_type = 5` means **"Exited Alexa recognition process"** (`07 40` ACK echoes the incoming frame).
 - **`0x12` / `0x13` exist in iDO's func-table schema, with different meanings than prior comments**:
   - `12 01` = `alexa_set_jump_sport_ui_12_01` (NOT watch mic start)
