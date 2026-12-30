@@ -205,56 +205,6 @@ object NativeIwfBuilder {
     }
 
     /**
-     * Pure-Kotlin `MONO4` (`format = 102`, 4bpp grayscale) encoder matching
-     * `CloudDialMake/bitmap_tool.c`'s `get_mono4_pixel_buff`:
-     * - 16 B LE header: `"RAW\0"`, `w:u16`, `h:u16`, `format:u8 (102)`, `alpha_format:u8 (0)`,
-     *   2 B pad, `alpha_data_start_offset:u32 (0)`
-     * - High nibble = even x, low nibble = odd x.
-     */
-    fun encodeMono4Image(
-        width: Int,
-        height: Int,
-        argbPixels: IntArray
-    ): ByteArray {
-        require(width > 0 && height > 0) { "Invalid MONO4 image dimensions ${width}x$height" }
-        require(argbPixels.size == width * height) { "Pixel buffer size mismatch" }
-        val rowBytes = (width + 1) / 2
-        val out = ByteArray(RAW_HEADER_SIZE + rowBytes * height)
-        out[0] = 'R'.code.toByte()
-        out[1] = 'A'.code.toByte()
-        out[2] = 'W'.code.toByte()
-        out[3] = 0x00
-        writeU16LE(out, 4, width)
-        writeU16LE(out, 6, height)
-        out[8] = FORMAT_MONO4.toByte()
-        out[9] = ALPHA_NONE.toByte()
-        out[10] = 0x00
-        out[11] = 0x00
-        writeU32LE(out, 12, 0)
-
-        fun luma(px: Int): Int {
-            val a = (px ushr 24) and 0xFF
-            val r = (((px ushr 16) and 0xFF) * a) / 255
-            val g = (((px ushr 8) and 0xFF) * a) / 255
-            val b = ((px and 0xFF) * a) / 255
-            return ((r * 30 + g * 59 + b * 11) / 100).coerceIn(0, 255)
-        }
-
-        var off = RAW_HEADER_SIZE
-        for (y in 0 until height) {
-            val rowBase = y * width
-            var x = 0
-            while (x < width) {
-                val g0 = luma(argbPixels[rowBase + x])
-                val g1 = if (x + 1 < width) luma(argbPixels[rowBase + x + 1]) else 0
-                out[off++] = ((g0 and 0xF0) or ((g1 ushr 4) and 0x0F)).toByte()
-                x += 2
-            }
-        }
-        return out
-    }
-
-    /**
      * Pure-Kotlin builder producing an analog-hands `iwf\0` + `.iwf.lz` bundle matching the
      * exact verified `f283.iwf` schema (`iwf.json`, `font.json`, `bg.png`, `preview.png`,
      * `h.png`, `m.png`, `ss.png`).
@@ -1666,56 +1616,6 @@ object NativeIwfBuilder {
         val out = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
         val c = Canvas(out)
         c.drawBitmap(source, null, RectF(dx, dy, dx + drawW, dy + drawH), Paint(Paint.FILTER_BITMAP_FLAG))
-        return out
-    }
-
-    /**
-     * Pure-Kotlin `MONO4` (`format = 102`, 4bpp grayscale) encoder matching
-     * `CloudDialMake/bitmap_tool.c`'s `get_mono4_pixel_buff`:
-     * - 16 B LE header: `"RAW\0"`, `w:u16`, `h:u16`, `format:u8 (102)`, `alpha_format:u8 (0)`,
-     *   2 B pad, `alpha_data_start_offset:u32 (0)`
-     * - High nibble = even x, low nibble = odd x.
-     */
-    fun encodeMono4Image(
-        width: Int,
-        height: Int,
-        argbPixels: IntArray
-    ): ByteArray {
-        require(width > 0 && height > 0) { "Invalid MONO4 image dimensions ${width}x$height" }
-        require(argbPixels.size == width * height) { "Pixel buffer size mismatch" }
-        val rowBytes = (width + 1) / 2
-        val out = ByteArray(RAW_HEADER_SIZE + rowBytes * height)
-        out[0] = 'R'.code.toByte()
-        out[1] = 'A'.code.toByte()
-        out[2] = 'W'.code.toByte()
-        out[3] = 0x00
-        writeU16LE(out, 4, width)
-        writeU16LE(out, 6, height)
-        out[8] = FORMAT_MONO4.toByte()
-        out[9] = ALPHA_NONE.toByte()
-        out[10] = 0x00
-        out[11] = 0x00
-        writeU32LE(out, 12, 0)
-
-        fun luma(px: Int): Int {
-            val a = (px ushr 24) and 0xFF
-            val r = (((px ushr 16) and 0xFF) * a) / 255
-            val g = (((px ushr 8) and 0xFF) * a) / 255
-            val b = ((px and 0xFF) * a) / 255
-            return ((r * 30 + g * 59 + b * 11) / 100).coerceIn(0, 255)
-        }
-
-        var off = RAW_HEADER_SIZE
-        for (y in 0 until height) {
-            val rowBase = y * width
-            var x = 0
-            while (x < width) {
-                val g0 = luma(argbPixels[rowBase + x])
-                val g1 = if (x + 1 < width) luma(argbPixels[rowBase + x + 1]) else 0
-                out[off++] = ((g0 and 0xF0) or ((g1 ushr 4) and 0x0F)).toByte()
-                x += 2
-            }
-        }
         return out
     }
 
