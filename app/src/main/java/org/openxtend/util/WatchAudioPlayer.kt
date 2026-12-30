@@ -28,6 +28,7 @@ class WatchAudioPlayer {
     private var liveTrack: AudioTrack? = null
     private var liveSampleRate: Int = 16000
     private val liveAdpcmDecoder = AudioUtils.ImaAdpcmDecoder()
+    private val liveMsbcDecoder = MsbcDecoder()
 
     private var replayJob: Job? = null
     private var replayTrack: AudioTrack? = null
@@ -36,6 +37,7 @@ class WatchAudioPlayer {
         synchronized(lock) {
             stopLiveStreamLocked()
             liveAdpcmDecoder.reset()
+            liveMsbcDecoder.reset()
             liveSampleRate = sampleRate
             try {
                 val track = buildAudioTrack(sampleRate)
@@ -69,7 +71,7 @@ class WatchAudioPlayer {
             }
             val track = liveTrack ?: return
             try {
-                val pcm = AudioUtils.decodeToPcm16Le(payload, mode, liveAdpcmDecoder)
+                val pcm = AudioUtils.decodeToPcm16Le(payload, mode, liveAdpcmDecoder, liveMsbcDecoder)
                 if (pcm.isNotEmpty() && track.playState == AudioTrack.PLAYSTATE_PLAYING) {
                     val written = track.write(pcm, 0, pcm.size, AudioTrack.WRITE_NON_BLOCKING)
                     if (written < 0) {

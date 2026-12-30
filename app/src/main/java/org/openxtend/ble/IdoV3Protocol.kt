@@ -213,7 +213,10 @@ object IdoV3Protocol {
         if (payload.size < 7) return null
         val version = payload[0].toInt() and 0xFF
         val count = payload[1].toInt() and 0xFF
-        val fileMaxSize = readU16LE(payload, 2).toLong()
+        // Toobur A200 stores fileMaxSize at offset 2..3 (0x0100 = 256);
+        // boAt Xtend (ID206, fw 15) returned `01 07 00 00 00 58 02` (0x0258 = 600 at offset 5..6).
+        val maxFrom2 = readU16LE(payload, 2).toLong()
+        val fileMaxSize = if (maxFrom2 > 0L) maxFrom2 else readU16LE(payload, 5).toLong()
         val reportedActiveIndex = payload[6].toInt() and 0xFF // 1-based advisory index (can be stale)
 
         val dials = mutableListOf<WatchDialEntry>()

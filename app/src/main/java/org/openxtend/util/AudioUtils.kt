@@ -128,10 +128,15 @@ object AudioUtils {
     fun decodeToPcm16Le(
         rawBytes: ByteArray,
         mode: AudioDecodeMode,
-        adpcmDecoder: ImaAdpcmDecoder? = null
+        adpcmDecoder: ImaAdpcmDecoder? = null,
+        msbcDecoder: MsbcDecoder? = null
     ): ByteArray {
         if (rawBytes.isEmpty()) return ByteArray(0)
         return when (mode) {
+            AudioDecodeMode.MSBC -> {
+                val decoder = msbcDecoder ?: MsbcDecoder()
+                decoder.decodeStream(rawBytes)
+            }
             AudioDecodeMode.PCM_16_LE -> {
                 val evenLen = rawBytes.size and 1.inv()
                 if (evenLen == rawBytes.size) rawBytes else rawBytes.copyOf(evenLen)
@@ -207,6 +212,12 @@ object AudioUtils {
      */
     fun detectFormatHint(rawBytes: ByteArray): String {
         if (rawBytes.isEmpty()) return "No audio captured yet"
+        if (rawBytes.size >= MsbcDecoder.FRAME_SIZE_BYTES) {
+            val msbcFrames = MsbcDecoder.countValidFrames(rawBytes)
+            if (msbcFrames > 0) {
+                return "mSBC 16kHz mono (${msbcFrames} frames, ${msbcFrames * 75 / 10}ms, CRC-8 OK)"
+            }
+        }
         if (rawBytes.size >= 4) {
             val b0 = rawBytes[0].toInt() and 0xFF
             val b1 = rawBytes[1].toInt() and 0xFF

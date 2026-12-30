@@ -267,4 +267,30 @@ class IdoV3ProtocolTest {
         assertEquals(TransferState.ERROR, manager.transferState.value.state)
         assertTrue(manager.transferState.value.statusMessage.contains("0x0E"))
     }
+
+    @Test
+    fun parseBoatXtendRealDialListCaptureWith7Faces() {
+        val payload = hex(
+            "01 07 00 00 00 58 02 " +
+                "01 07 00 00 00 6C 6F 63 61 6C 5F 31 " +
+                "01 07 00 00 00 6C 6F 63 61 6C 5F 32 " +
+                "01 07 00 00 00 6C 6F 63 61 6C 5F 33 " +
+                "01 07 00 00 00 6C 6F 63 61 6C 5F 34 " +
+                "01 19 00 00 00 4D 65 63 68 61 6E 69 63 61 6C 20 72 65 76 6F 6C 75 74 69 6F 6E 2E 69 77 66 " +
+                "01 0F 00 00 00 37 32 36 34 77 61 74 63 68 35 31 2E 69 77 66 " +
+                "01 0B 00 00 00 77 61 6C 6C 70 61 70 65 72 2E 7A"
+        )
+        val list = IdoV3Protocol.parseDialListPayload(payload)
+        assertNotNull(list)
+        assertEquals(1, list!!.version)
+        assertEquals(7, list.availableCount)
+        assertEquals(600L, list.fileMaxSize)
+        assertEquals(
+            listOf(
+                "local_1", "local_2", "local_3", "local_4",
+                "Mechanical revolution.iwf", "7264watch51.iwf", "wallpaper.z"
+            ),
+            list.dials.map { it.name }
+        )
+    }
 }

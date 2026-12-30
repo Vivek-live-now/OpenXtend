@@ -639,7 +639,7 @@ private fun WatchAudioDebugCard(
                             fontFamily = FontFamily.Monospace
                         )
                         Text(
-                            text = "NORM (12 02): ${state.normalPacketCount}p / ${state.normalByteCount}B",
+                            text = "NORM (11 02): ${state.normalPacketCount}p / ${state.normalByteCount}B",
                             color = AccentGreen,
                             fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace

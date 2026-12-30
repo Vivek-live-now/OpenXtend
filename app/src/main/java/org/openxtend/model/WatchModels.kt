@@ -78,6 +78,7 @@ enum class AudioStreamState {
 }
 
 enum class AudioDecodeMode(val label: String) {
+    MSBC("mSBC"),
     PCM_16_LE("PCM16 LE"),
     PCM_16_BE("PCM16 BE"),
     PCM_8_UNSIGNED("PCM8"),
@@ -114,7 +115,7 @@ data class WatchAudioDebugState(
     val debugOnlyMode: Boolean = true,
     val isPlayingBack: Boolean = false,
     val sampleRate: Int = 16000,
-    val decodeMode: AudioDecodeMode = AudioDecodeMode.PCM_16_LE,
+    val decodeMode: AudioDecodeMode = AudioDecodeMode.MSBC,
     val headerSkipPerPacket: Int = 0,
     val lastStatusNote: String = "",
     val recentPackets: List<AudioPacketLogEntry> = emptyList()

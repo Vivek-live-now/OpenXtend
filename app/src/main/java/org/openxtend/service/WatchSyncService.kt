@@ -153,10 +153,12 @@ class WatchSyncService : Service() {
         // Automatic Watch Microphone -> Gemini AI Voice Assistant Pipeline
         bleManager.onWatchAudioReceived = { audioBytes ->
             audioPlayer.stopLiveStream()
-            if (bleManager.audioDebugState.value.debugOnlyMode) {
-                android.util.Log.i("WatchSyncService", "Debug-only mode ON: captured ${audioBytes.size} B, skipping Gemini auto-send.")
+            val dbg = bleManager.audioDebugState.value
+            if (dbg.debugOnlyMode) {
+                android.util.Log.i("WatchSyncService", "Debug-only mode ON: captured ${audioBytes.size} B (${dbg.decodeMode.label}), skipping Gemini auto-send.")
             } else {
-                sendAudioToGemini(audioBytes)
+                val pcm = AudioUtils.decodeToPcm16Le(audioBytes, dbg.decodeMode)
+                sendAudioToGemini(pcm, sampleRate = dbg.sampleRate)
             }
         }
     }

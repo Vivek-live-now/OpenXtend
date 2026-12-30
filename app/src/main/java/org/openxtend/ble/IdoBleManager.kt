@@ -22,6 +22,7 @@ import org.openxtend.model.ConnectionStatus
 import org.openxtend.model.WatchAudioDebugState
 import org.openxtend.model.WatchInfo
 import org.openxtend.util.AudioUtils
+import org.openxtend.util.MsbcDecoder
 import java.util.LinkedList
 import java.util.Queue
 
@@ -124,6 +125,8 @@ class IdoBleManager(private val context: Context) {
     private val packetLogEntries = ArrayDeque<AudioPacketLogEntry>()
     private var captureStartTimeMs: Long = 0L
     private var isRecordingFromWatch = false
+    private var lastVoiceStopSentMs = 0L
+    private val meterMsbcDecoder = MsbcDecoder()
 
     private val scanCallback = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
@@ -621,13 +624,15 @@ class IdoBleManager(private val context: Context) {
         logPacketEntry(source, packetCopy)
 
         val current = _audioDebugState.value
+        val meterPayload = if (packetCopy.size > current.headerSkipPerPacket) {
+            packetCopy.copyOfRange(current.headerSkipPerPacket, packetCopy.size)
+        } else {
+            ByteArray(0)
+        }
         val pcmPreview = AudioUtils.decodeToPcm16Le(
-            if (packetCopy.size > current.headerSkipPerPacket) {
-                packetCopy.copyOfRange(current.headerSkipPerPacket, packetCopy.size)
-            } else {
-                ByteArray(0)
-            },
-            if (current.decodeMode == AudioDecodeMode.IMA_ADPCM) AudioDecodeMode.PCM_16_LE else current.decodeMode
+            meterPayload,
+            if (current.decodeMode == AudioDecodeMode.IMA_ADPCM) AudioDecodeMode.PCM_16_LE else current.decodeMode,
+            msbcDecoder = meterMsbcDecoder
         )
         val level = AudioUtils.computePcm16LeRmsLevel(pcmPreview)
 
@@ -681,6 +686,7 @@ class IdoBleManager(private val context: Context) {
             watchAudioBuffer.reset()
             capturedPackets.clear()
         }
+        meterMsbcDecoder.reset()
         captureStartTimeMs = System.currentTimeMillis()
         if (!keepLogs) {
             synchronized(packetLogEntries) {
@@ -772,7 +778,7 @@ class IdoBleManager(private val context: Context) {
         val cmdByte = if (data.isNotEmpty()) data[0].toInt() and 0xFF else -1
         val keyByte = if (data.size >= 2) data[1].toInt() and 0xFF else -1
         val isRoutineKeepAlive = (cmdByte == 0x02 && (keyByte == 0xA0 || keyByte == 0x08 || keyByte == 0x05 || keyByte == 0x69))
-        if (!isRoutineKeepAlive) {
+        if (!isRoutineKeepAlive && !(cmdByte == 0x11 && keyByte == 0x02)) {
             val fullOrPreview = if (cmdByte == 0x11 || cmdByte == 0x12 || cmdByte == 0x13) {
                 AudioUtils.toHexPreview(data, data.size)
             } else {
@@ -870,23 +876,109 @@ class IdoBleManager(private val context: Context) {
                 enqueueCommand(IdoPacketEncoder.buildGetLiveActivity())
             }
             is IdoPacketDecoder.DecodeResult.VoiceProtocolEvent -> {
-                val fullHex = AudioUtils.toHexPreview(result.payload, result.payload.size)
-                Log.i(TAG, "Watch voice/Alexa 0x11 event: key=0x${"%02X".format(result.key)} hex=$fullHex")
-                if (result.key == 0x10) {
-                    // VBUS_EVT_VOICE_BLE_GET_PHONE_LOGIN_STATE (7630): reply log_state=0 (logged in / ready)
-                    val loginReply = IdoPacketEncoder.buildAlexaLoginStateReply(logState = 0x00)
-                    enqueueCommand(loginReply)
-                    _audioDebugState.value = _audioDebugState.value.copy(
-                        lastStatusNote = "Replied 11 10 00 (logged in) — watching 0x0AF7/0x0AF2...",
-                        recentPackets = snapshotPacketLogs()
-                    )
-                } else {
-                    _audioDebugState.value = _audioDebugState.value.copy(
-                        lastStatusNote = "Voice 0x11 RX: $fullHex",
-                        recentPackets = snapshotPacketLogs()
-                    )
+                val payload = result.payload
+                when (result.key) {
+                    0x10 -> {
+                        // VBUS_EVT_VOICE_BLE_GET_PHONE_LOGIN_STATE (7630): reply log_state=0 (logged in / ready)
+                        isRecordingFromWatch = false
+                        lastVoiceStopSentMs = 0L
+                        val loginReply = IdoPacketEncoder.buildAlexaLoginStateReply(logState = 0x00)
+                        enqueueCommand(loginReply)
+                        _audioDebugState.value = _audioDebugState.value.copy(
+                            lastStatusNote = "Replied 11 10 00 (logged in) — listening for 11 02 mSBC...",
+                            recentPackets = snapshotPacketLogs()
+                        )
+                        onVoiceAssistantTriggered?.invoke(result.key, payload)
+                    }
+                    0x02 -> {
+                        // Hardware-verified boAt Xtend (ID206) live mic stream:
+                        // 11 02 <seq:u8> <len:u16 LE> <57B mSBC frames (AD 00 00 ...)>
+                        if (!isRecordingFromWatch) {
+                            Log.i(TAG, "WATCH MIC START (0x11 0x02 mSBC stream detected!)")
+                            resetCaptureBuffers(keepLogs = true)
+                            isRecordingFromWatch = true
+                            _audioDebugState.value = _audioDebugState.value.copy(
+                                streamState = AudioStreamState.RECORDING,
+                                isManualCapture = false,
+                                bulkPacketCount = 0,
+                                bulkByteCount = 0,
+                                normalPacketCount = 0,
+                                normalByteCount = 0,
+                                totalCapturedBytes = 0,
+                                captureDurationMs = 0L,
+                                liveLevel = 0f,
+                                formatHint = "mSBC 16kHz mono stream active...",
+                                lastStatusNote = "0x11 0x02 mSBC streaming from watch mic",
+                                recentPackets = snapshotPacketLogs()
+                            )
+                            _watchInfo.value = current.copy(lastSyncStatus = "Watch Mic: Listening (mSBC)...")
+                            onWatchVoiceStatus?.invoke("Listening to watch mic (mSBC)...")
+                            onWatchAudioStreamStart?.invoke()
+                            onVoiceAssistantTriggered?.invoke(result.key, payload)
+                        }
+                        if (payload.size > 5) {
+                            val declaredLen = (payload[3].toInt() and 0xFF) or ((payload[4].toInt() and 0xFF) shl 8)
+                            val endOffset = if (declaredLen > 0 && 5 + declaredLen <= payload.size) {
+                                5 + declaredLen
+                            } else {
+                                payload.size
+                            }
+                            recordAudioChunk(payload.copyOfRange(5, endOffset), AudioPacketSource.NORMAL)
+                        }
+                    }
+                    0x03 -> {
+                        // Watch end-of-utterance: 11 03 <lastSeq:u8> 01 (watch retries every ~500ms until 11 08)
+                        val now = System.currentTimeMillis()
+                        if (isRecordingFromWatch) {
+                            isRecordingFromWatch = false
+                            lastVoiceStopSentMs = now
+                            enqueueCommand(IdoPacketEncoder.buildVoiceStopReceive())
+
+                            val audioBytes: ByteArray
+                            synchronized(watchAudioBuffer) {
+                                audioBytes = watchAudioBuffer.toByteArray()
+                            }
+                            val elapsed = if (captureStartTimeMs > 0L) (now - captureStartTimeMs).coerceAtLeast(0L) else 0L
+                            val debugOnly = _audioDebugState.value.debugOnlyMode
+                            val hint = AudioUtils.detectFormatHint(audioBytes)
+                            Log.i(TAG, "WATCH MIC STOP (0x11 0x03): captured ${audioBytes.size} B | $hint")
+                            _audioDebugState.value = _audioDebugState.value.copy(
+                                streamState = if (audioBytes.isNotEmpty()) AudioStreamState.COMPLETE else AudioStreamState.IDLE,
+                                isManualCapture = false,
+                                totalCapturedBytes = audioBytes.size,
+                                captureDurationMs = elapsed,
+                                liveLevel = 0f,
+                                formatHint = hint,
+                                lastStatusNote = if (debugOnly) {
+                                    "Captured ${audioBytes.size} B — $hint (Debug mode)"
+                                } else {
+                                    "Captured ${audioBytes.size} B — decoding mSBC & asking Gemini..."
+                                },
+                                recentPackets = snapshotPacketLogs()
+                            )
+                            _watchInfo.value = current.copy(
+                                lastSyncStatus = if (debugOnly) "Watch Mic: ${audioBytes.size} B" else "Watch Mic: Thinking..."
+                            )
+                            onWatchVoiceStatus?.invoke(
+                                if (debugOnly) "Captured ${audioBytes.size} B (Debug Only)" else "Thinking... (Querying Gemini)"
+                            )
+                            onWatchAudioReceived?.invoke(audioBytes)
+                            onVoiceAssistantTriggered?.invoke(result.key, payload)
+                        } else if (now - lastVoiceStopSentMs > 1500L) {
+                            lastVoiceStopSentMs = now
+                            enqueueCommand(IdoPacketEncoder.buildVoiceStopReceive())
+                        }
+                    }
+                    else -> {
+                        val fullHex = AudioUtils.toHexPreview(payload, payload.size)
+                        Log.i(TAG, "Watch voice/Alexa 0x11 event: key=0x${"%02X".format(result.key)} hex=$fullHex")
+                        _audioDebugState.value = _audioDebugState.value.copy(
+                            lastStatusNote = "Voice 0x11 RX: $fullHex",
+                            recentPackets = snapshotPacketLogs()
+                        )
+                        onVoiceAssistantTriggered?.invoke(result.key, payload)
+                    }
                 }
-                onVoiceAssistantTriggered?.invoke(result.key, result.payload)
             }
             is IdoPacketDecoder.DecodeResult.AlexaConfigAck -> {
                 val fullHex = AudioUtils.toHexPreview(result.payload, result.payload.size)

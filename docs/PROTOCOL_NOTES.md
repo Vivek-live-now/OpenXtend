@@ -108,31 +108,36 @@ V3 0x001A (116 B frame, 102 B payload, crc=OK — full live capture from 91f0e46
 (Note: `READ 0x2A00` returns `"XTEND"`; `READ 0x0AF6` confirmed `02 09` was the last write before the `isWriting` deadlock in `91f0e46`.)
 
 ### Watch Face Hardware Results
-- **V3 `0x0006`** succeeded and listed installed faces (`local_1`, `local_2`, …, `7264watch51.iwf`).
-- **V3 `0x0008` `operate=3`** succeeded (`crc=OK`, `err_code=0x00`): `00 03 "7264watch51.iwf\0..."`.
+- **V3 `0x0006` (full 121 B capture, `crc=OK`)** succeeded and listed all **7 installed faces**:
+  `01 07 00 00 00 58 02` (`fileMaxSize = 0x0258 = 600` at offset `5..6`, fallback added in `IdoV3Protocol.kt`):
+  `local_1`, `local_2`, `local_3`, `local_4`, `Mechanical revolution.iwf`, `7264watch51.iwf`, `wallpaper.z`.
+- **V3 `0x0008` `operate=3`** succeeded (`crc=OK`, `err_code=0x00`) for both `7264watch51.iwf` and `wallpaper.z`.
 - **`03 35` conn-param prelude** replied `03 35 02 07` and `03 35 02 00` (matches official VeryFit capture).
-- **`D1 01` rejected cleanly with `D1 01 0E`** (`ERROR • 0%`, `0/115548 B` and `0/115553 B`) — ACK verification worked instead of faking `100%`.
+- **`D1 01` rejected cleanly with `D1 01 0E`** (`TX D1 01 FF 5C C3 01 00 02 "cyber_oled.iwf"` → `RX D1 01 0E`).
   - Per official `idoosmart/Flutter_GitBook` `IDODeviceErrorCode.md`, `0x0E` (14) = `ERROR_CODE_NULL` (or firmware-specific reject for non-native `IWF1`, filename/extension, or compression flag).
   - Because `V3 0x001A` bytes `18..101` are all zero on `fw 15`, `D1 08` (`table17.support_send_original_size_D1_08`) is likely NOT required on this firmware.
-  - Note: in `91f0e46`, `Failed writing V3 0x0006 / D1 08 / D1 01` was caused by a dropped `onCharacteristicWrite` callback leaving `isWriting = true` permanently (fixed with a `2500 ms` stale-lock watchdog + reset in `refreshGattDump()`).
 
-### Alexa / Voice Status — **`11 10` SOLVED (`VBUS_EVT_VOICE_BLE_GET_PHONE_LOGIN_STATE` = 7630)**
-- **Hardware-proven 5/5 times on boAt Xtend:** Tapping **Alexa** on the watch emits **`[0AF7] 11 10`**. With no reply, ~6–25 s later the watch shows **`Connection lost — Check the connection between the device and the App`** (with the speech-bubble `...` icon) and emits **`[0AF7] 07 40 05 00 00 00`**.
-- **Verified against official `idoosmart` SDK** (`ios_sdk/.../vbus_evt_app.h`, `Flutter_Demo/.../voice_impl.dart`, `Flutter_GitBook/.../IDOAlexaDeviceGetLoginState.md`):
-  - **`11 10`** = `VBUS_EVT_VOICE_BLE_GET_PHONE_LOGIN_STATE` (event `7630`) — watch asks whether companion app is logged into Alexa.
-  - Reply **`11 10 <log_state>`**: `0` = normal / logged in, `1` = not logged in, `2` = network disconnected, `3` = state not obtained.
-  - **`11 08`** = `stopReceiveVoiceDataFromBle()` (stop voice recording from watch).
-  - **`11 02`** = `alexa_time_new_0x11_0x02`.
-  - **`11 30`** = `VBUS_EVT_VOICE_SET_ON_OFF_FUNCTION` (event `7625`).
-  - Official `voice_impl.dart` status codes: `0` idle, `1` start, `2` end, `3` timeout, `4` disconnect, `5` login state, `6` app start, `7` app start failed, `8` app end, `9` app stop failed, `10` back to home, `11` alarm changed.
-  - **`0x12` / `0x13` exist in iDO's func-table schema, with different meanings than prior comments**:
-    - `12 01` = `alexa_set_jump_sport_ui_12_01` (NOT watch mic start)
-    - `12 21` = `alexa_set_easy_operate_12_21`
-    - `12 22` = `alexa_set_jump_ui_12_22`
-    - `12 23` = `support_get_alexa_default_language_12_23`
-    - `12 24` = `alexa_set_set_on_off_type_12_24`
-    - `13` = `support_app_send_voice_to_ble_13` (compressed SBC audio phone→watch, NOT text display)
-- OpenXtend now **immediately replies `11 10 00`** (logged in) on `0x0AF6` when `11 10` arrives, logs all `0x11` TX/RX and `0x0AF2` bulk traffic in full hex, and fixes the `isWriting` deadlock.
+### Alexa / Voice Status — **FULL `0x11` mSBC MIC STREAMING SOLVED & HARDWARE-VERIFIED! ✅**
+- **Camera-confirmed on real boAt Xtend (`84afc71`):**
+  1. Watch sends **`[0AF7] 11 10`** (`VBUS_EVT_VOICE_BLE_GET_PHONE_LOGIN_STATE` = `7630`).
+  2. Phone replies **`[0AF6] 11 10 00`** (`log_state = 0` = logged in).
+  3. Watch displays **`Listening...`** (blue Alexa wave) and streams **live microphone audio** on **`0x0AF7`** as **`11 02`** notifications!
+  4. **`11 02` packet format (119 B each):**
+     - `[0..1]`: `11 02`
+     - `[2]`: `seq:u8` (observed `0x88..0xD5`, `0x54..0x55`, `0x6A..0x6C`, `0x76..0x79`)
+     - `[3..4]`: `payloadLen:u16 LE` (`72 00` = `114` B = **`2 × 57 B` frames**)
+     - `[5..118]`: **Standard Bluetooth HFP wideband `mSBC` frames** (`AD 00 00 <crc8> <4B scf> <49B subband>`):
+       - **16 kHz, mono, 8 subbands, 15 blocks, Loudness allocation, bitpool = 26**
+       - **CRC-8 (poly `0x1D`, init `0x0F`) verified 6/6 exact matches** on real captured frames (`88-f1/f2`, `CD-f1/f2`, `D5-f1/f2`)!
+       - **120 PCM16 samples (240 B, 7.5 ms) per frame** → decoded in pure Kotlin by `util/MsbcDecoder.kt`.
+  5. When speaking ends, watch displays **`Thinking...`** and emits **`[0AF7] 11 03 <lastSeq:u8> 01`** (retried every ~500 ms until phone sends **`11 08`** = `stopReceiveVoiceDataFromBle()`).
+- **`0x12` / `0x13` exist in iDO's func-table schema, with different meanings than prior comments**:
+  - `12 01` = `alexa_set_jump_sport_ui_12_01` (NOT watch mic start)
+  - `12 21` = `alexa_set_easy_operate_12_21`
+  - `12 22` = `alexa_set_jump_ui_12_22`
+  - `12 23` = `support_get_alexa_default_language_12_23`
+  - `12 24` = `alexa_set_set_on_off_type_12_24`
+  - `13` = `support_app_send_voice_to_ble_13` (compressed SBC audio phone→watch, NOT text display)
 
 ---
 
