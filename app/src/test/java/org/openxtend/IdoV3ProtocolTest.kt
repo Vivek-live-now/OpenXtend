@@ -293,4 +293,100 @@ class IdoV3ProtocolTest {
             list.dials.map { it.name }
         )
     }
+
+    @Test
+    fun parseV3HealthSyncHrAndStressRealCapturesWithoutCrc() {
+        // Real HR (type=0x03) capture from VeryFit btsnoop healthdata_toggles.json pkt#1362 (63 B, len=0x3E, NO CRC)
+        val hrWire = hex(
+            "33 DA AD DA AD 01 3E 00 04 00 66 00 " +
+                "00 03 01 01 01 04 00 1D 00 08 00 00 00 00 " +
+                "EA 07 03 07 4B 1F 01 00 01 40 " +
+                "64 00 00 78 00 00 8C 00 00 A0 00 00 B4 00 00 " +
+                "08 00 00 00 " +
+                "FF 00 E9 55 FF 00 3C 4E"
+        )
+        val hrFrame = IdoV3Protocol.parseFrame(hrWire)
+        assertNotNull(hrFrame)
+        assertEquals(IdoV3Protocol.CMD_HEALTH_SYNC, hrFrame!!.cmd)
+        assertTrue(hrFrame.crcValid)
+        val hrParsed = IdoV3Protocol.parseHealthSyncPayload(hrFrame.payload)
+        assertNotNull(hrParsed)
+        assertEquals(IdoV3Protocol.HEALTH_TYPE_HR, hrParsed!!.dataType)
+        assertEquals(2026, hrParsed.year)
+        assertEquals(3, hrParsed.month)
+        assertEquals(7, hrParsed.day)
+        assertEquals(2, hrParsed.sampleCount) // skips bpm=0 overflow spacers
+        assertEquals(78, hrParsed.latestValue) // 0x4E = 78
+
+        // Real Stress (type=0x02) capture from sync_pressure_d7_2026-06-22.txt (41 B, len=0x28, NO CRC)
+        val stressWire = hex(
+            "33 DA AD DA AD 01 28 00 04 00 D7 00 " +
+                "00 02 01 04 00 01 00 0D 00 02 00 00 00 00 " +
+                "EA 07 06 16 A9 03 00 00 00 02 00 00 00 " +
+                "0A 10"
+        )
+        val stressFrame = IdoV3Protocol.parseFrame(stressWire)
+        assertNotNull(stressFrame)
+        val stressParsed = IdoV3Protocol.parseHealthSyncPayload(stressFrame!!.payload)
+        assertNotNull(stressParsed)
+        assertEquals(IdoV3Protocol.HEALTH_TYPE_STRESS, stressParsed!!.dataType)
+        assertEquals(16, stressParsed.latestValue) // 0x10 = 16 (Relax)
+
+        // Verify TX START frame CRC16 matches verified sync_example.txt SpO2 START
+        val spo2Start = IdoV3Protocol.buildHealthSyncRequest(0x0030, IdoV3Protocol.HEALTH_OPERATE_START, IdoV3Protocol.HEALTH_TYPE_SPO2)
+        assertEquals(
+            hex("33 DA AD DA AD 01 10 00 04 00 30 00 00 01 01 00 00 D5 E1").toList(),
+            spo2Start.toList()
+        )
+    }
+
+    @Test
+    fun validateFastLzPrefixedIwfContainer() {
+        // Real A200 wire prefix: 00 00 01 8D (397 B BE) + FastLZ lvl-2 byte 0x27 + "iwf\0" v1, 26 files
+        val lz = hex("00 00 01 8D 27 69 77 66 00 01 00 1A 00 00 00 00")
+        val res = IdoBulkTransferManager.validateIwfContainer(lz)
+        assertEquals(IwfFormatKind.NATIVE_IWF_FASTLZ, res.kind)
+        assertTrue(res.kind.isHardwareSafe)
+        assertEquals(1, res.headerVersion)
+        assertEquals(26, res.fileCount)
+    }
+
+    @Test
+    fun flashFileFailsOnBatchChecksumMismatch() = runBlocking {
+        val manager = IdoBulkTransferManager()
+        val payload = ByteArray(1340) { 0x05 }
+        var dataSent = 0
+        val ok = manager.flashFile(
+            data = payload,
+            fileName = "badsum.iwf",
+            targetSlot = "local_1",
+            chunkSize = 134,
+            batchSize = 10,
+            paceDelayMs = 0L,
+            ackTimeoutMs = 1000L,
+            writeNormalSuspended = { frame ->
+                if (frame[0] == 0xD1.toByte()) {
+                    when (frame[1].toInt() and 0xFF) {
+                        0x01 -> launch { manager.onIncomingD1Ack(byteArrayOf(0xD1.toByte(), 0x01, 0x00)) }
+                        0x05 -> launch { manager.onIncomingD1Ack(byteArrayOf(0xD1.toByte(), 0x05, 0x00)) }
+                        0x02 -> {
+                            dataSent++
+                            if (dataSent == 10) {
+                                // Send wrong running sum (0xDEADBEEF) & matching offset 1340
+                                launch {
+                                    manager.onIncomingD1Ack(
+                                        hex("D1 02 00 EF BE AD DE 3C 05 00 00")
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                true
+            }
+        )
+        assertFalse(ok)
+        assertEquals(TransferState.ERROR, manager.transferState.value.state)
+        assertTrue(manager.transferState.value.statusMessage.contains("mismatch"))
+    }
 }

@@ -19,11 +19,14 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.provider.MediaStore
+import android.speech.tts.TextToSpeech
 import android.view.KeyEvent
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -64,8 +67,11 @@ class WatchSyncService : Service() {
     private var findPhoneRingtone: Ringtone? = null
     private var findPhoneAutoStopJob: Job? = null
 
-    private val serviceScope = CoroutineScope(Dispatchers.Main + Job())
+    private val serviceScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private lateinit var geminiService: org.openxtend.ai.GeminiService
+    private var tts: TextToSpeech? = null
+    @Volatile
+    private var ttsReady = false
 
     inner class LocalBinder : Binder() {
         fun getService(): WatchSyncService = this@WatchSyncService
@@ -77,6 +83,21 @@ class WatchSyncService : Service() {
         settingsRepository = WatchSettingsRepository(applicationContext)
         bleManager = IdoBleManager(applicationContext)
         geminiService = org.openxtend.ai.GeminiService(applicationContext)
+
+        // Restore persisted voice assistant preferences
+        bleManager.updateAudioDebugSettings(
+            liveMonitorEnabled = settingsRepository.voiceLiveMonitor,
+            debugOnlyMode = settingsRepository.voiceDebugOnly,
+            speakReplyEnabled = settingsRepository.speakReplyEnabled,
+            mirrorReplyToWatch = settingsRepository.mirrorReplyToWatch
+        )
+
+        tts = TextToSpeech(applicationContext) { status ->
+            ttsReady = (status == TextToSpeech.SUCCESS)
+            if (ttsReady) {
+                tts?.language = Locale.getDefault()
+            }
+        }
 
         // Hook NotificationCollectorService filtering to persisted settings & DND window
         NotificationCollectorService.isAppAllowed = { app ->
@@ -102,6 +123,10 @@ class WatchSyncService : Service() {
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, buildForegroundNotification("Disconnected"))
 
+        bleManager.onWatchConnected = {
+            pushPersistedSettingsToWatch()
+        }
+
         serviceScope.launch {
             bleManager.connectionStatus.collectLatest { status ->
                 val statusText = when (status) {
@@ -118,12 +143,12 @@ class WatchSyncService : Service() {
                     serviceScope.launch {
                         try {
                             val weatherService = org.openxtend.weather.WeatherService(applicationContext)
-                            if (weatherService.isWeatherEnabled()) {
-                                kotlinx.coroutines.delay(1500)
+                            if (settingsRepository.weatherEnabled) {
+                                kotlinx.coroutines.delay(1800)
                                 weatherService.syncWeatherToWatch(bleManager)
                             }
                         } catch (e: Exception) {
-                            // Non-fatal
+                            android.util.Log.w("WatchSyncService", "Auto weather sync skipped: ${e.message}")
                         }
                     }
                 }
@@ -158,7 +183,12 @@ class WatchSyncService : Service() {
             if (dbg.debugOnlyMode) {
                 android.util.Log.i("WatchSyncService", "Debug-only mode ON: captured ${audioBytes.size} B (${dbg.decodeMode.label}), skipping Gemini auto-send.")
             } else {
-                val rawPcm = AudioUtils.decodeToPcm16Le(audioBytes, dbg.decodeMode)
+                val payload = if (dbg.headerSkipPerPacket > 0) {
+                    bleManager.getCapturedRawBytes(dbg.headerSkipPerPacket)
+                } else {
+                    audioBytes
+                }
+                val rawPcm = AudioUtils.decodeToPcm16Le(payload, dbg.decodeMode)
                 sendAudioToGemini(rawPcm, sampleRate = dbg.sampleRate)
             }
         }
@@ -236,17 +266,24 @@ class WatchSyncService : Service() {
                     val src = geminiService.lastCallSourceNote
                     val statusSuffix = if (src.isNotBlank()) " • $src" else ""
                     android.util.Log.i("WatchSyncService", "Gemini answered for watch ($src): $answer")
-                    bleManager.setLastGeminiReply(answer)
-                    bleManager.setAudioStatusNote("Gemini replied (${answer.length} chars)$statusSuffix")
-                    bleManager.pushVoiceResponse(answer)
-                    bleManager.enqueueCommand(org.openxtend.ble.IdoPacketEncoder.buildAlexaState(0x00)) // Idle / Display answer
+                    bleManager.setLastGeminiReply(answer, src)
+                    val dbg = bleManager.audioDebugState.value
+                    val extra = buildList {
+                        if (dbg.mirrorReplyToWatch) add("sent banner")
+                        if (dbg.speakReplyEnabled) add("speaking")
+                    }.joinToString(", ")
+                    val extraNote = if (extra.isNotEmpty()) " • $extra" else ""
+                    bleManager.setAudioStatusNote("Gemini replied (${answer.length} chars)$statusSuffix$extraNote")
+                    if (dbg.mirrorReplyToWatch) {
+                        bleManager.pushVoiceResponse(answer)
+                    }
+                    if (dbg.speakReplyEnabled) {
+                        speakReplyAloud(answer)
+                    }
                 }.onFailure { err ->
                     val errMsg = err.message ?: "Unknown error"
                     android.util.Log.e("WatchSyncService", "Gemini error: $errMsg")
-                    bleManager.setLastGeminiReply("")
                     bleManager.setAudioStatusNote("Gemini error: $errMsg")
-                    bleManager.pushVoiceResponse("AI Error: ${errMsg.take(28)}")
-                    bleManager.enqueueCommand(org.openxtend.ble.IdoPacketEncoder.buildAlexaState(0x03)) // Error state
                 }
             } catch (e: Exception) {
                 android.util.Log.e("WatchSyncService", "Exception in watch voice processing", e)
@@ -286,7 +323,8 @@ class WatchSyncService : Service() {
                     ?: return Result.failure(IllegalStateException("Could not open output stream."))
                 "Downloads/OpenXtend/$fileName"
             } else {
-                val dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir
+                val dir = File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir, "OpenXtend")
+                if (!dir.exists()) dir.mkdirs()
                 val outFile = File(dir, fileName)
                 outFile.writeBytes(payload)
                 outFile.absolutePath
@@ -350,14 +388,57 @@ class WatchSyncService : Service() {
         bleManager.stopFindPhone()
     }
 
+    private fun pushPersistedSettingsToWatch() {
+        val saved = settingsRepository.load()
+        bleManager.setRaiseToWake(saved.raiseToWake)
+        bleManager.setMusicControl(saved.musicControl)
+        bleManager.setDisplayBrightness(saved.brightnessPercent)
+        bleManager.setUnits(saved.isMetric, saved.is24Hour)
+        bleManager.setWristHand(saved.isLeftWrist)
+        bleManager.setStepGoal(saved.stepGoal)
+        bleManager.setContinuousHeartRate(saved.continuousHr)
+        bleManager.setContinuousSpo2(saved.continuousSpo2)
+        bleManager.setStressMonitoring(saved.stressMonitoring)
+        bleManager.setSedentaryReminder(saved.sedentaryEnabled, saved.sedentaryIntervalMin)
+        bleManager.setDrinkWaterReminder(saved.drinkWaterEnabled, saved.drinkWaterIntervalMin)
+        bleManager.setDoNotDisturb(saved.doNotDisturb, saved.dndStartHour, saved.dndStartMin, saved.dndEndHour, saved.dndEndMin)
+        saved.alarms.forEach { alarm ->
+            bleManager.setAlarm(alarm.index, alarm.enabled, alarm.hour, alarm.minute, alarm.repeatMask)
+        }
+    }
+
+    private fun speakReplyAloud(answer: String) {
+        if (!ttsReady) return
+        val spoken = answer
+            .lineSequence()
+            .filterNot { it.trimStart().startsWith("Heard:", ignoreCase = true) }
+            .joinToString(" ")
+            .trim()
+            .ifEmpty { answer }
+        tts?.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "openxtend_gemini_reply")
+    }
+
+    /**
+     * Verified iDO music control mapping from `orangebrush/angelfit` `protocol_val.h` / `protocol_exec.c`:
+     * - `0x00`, `0x01` = MUSIC_START (Play)
+     * - `0x02` = MUSIC_PAUSE (Pause)
+     * - `0x03` = MUSIC_STOP (Stop)
+     * - `0x04` = MUSIC_LAST (Previous track)
+     * - `0x05` = MUSIC_NEXT (Next track)
+     * - `0x08` = VOLUME_UP
+     * - `0x09` = VOLUME_DOWN
+     */
     private fun handleWatchMusicControl(action: Int) {
+        if (!settingsRepository.musicControl) return
         val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
         when (action) {
-            0x01, 0x00 -> dispatchMediaKey(audioManager, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
-            0x02 -> dispatchMediaKey(audioManager, KeyEvent.KEYCODE_MEDIA_NEXT)
-            0x03 -> dispatchMediaKey(audioManager, KeyEvent.KEYCODE_MEDIA_PREVIOUS)
-            0x04 -> audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
-            0x05 -> audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
+            0x00, 0x01 -> dispatchMediaKey(audioManager, KeyEvent.KEYCODE_MEDIA_PLAY)
+            0x02 -> dispatchMediaKey(audioManager, KeyEvent.KEYCODE_MEDIA_PAUSE)
+            0x03 -> dispatchMediaKey(audioManager, KeyEvent.KEYCODE_MEDIA_STOP)
+            0x04 -> dispatchMediaKey(audioManager, KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+            0x05 -> dispatchMediaKey(audioManager, KeyEvent.KEYCODE_MEDIA_NEXT)
+            0x08 -> audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
+            0x09 -> audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
         }
     }
 
@@ -373,7 +454,7 @@ class WatchSyncService : Service() {
         val text = if (currentStatus == ConnectionStatus.CONNECTED) {
             "Connected • ${info.batteryPercent}% (${info.batteryMv} mV)"
         } else {
-            "Status: $currentStatus"
+            currentStatus.name.lowercase().replaceFirstChar { it.uppercase() }
         }
         startForeground(NOTIFICATION_ID, buildForegroundNotification(text))
         return START_STICKY
@@ -387,8 +468,12 @@ class WatchSyncService : Service() {
         stopFindPhoneAlarm()
         NotificationCollectorService.isAppAllowed = null
         NotificationCollectorService.isDndActive = null
+        tts?.stop()
+        tts?.shutdown()
+        tts = null
         audioPlayer.release()
-        bleManager.disconnect()
+        bleManager.release()
+        serviceScope.cancel()
     }
 
     private fun createNotificationChannel() {

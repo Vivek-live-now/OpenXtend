@@ -273,4 +273,34 @@ class IdoPacketDecoderTest {
         assertTrue(resMicStop is IdoPacketDecoder.DecodeResult.VoiceAssistantTriggered)
         assertEquals(0x03, (resMicStop as IdoPacketDecoder.DecodeResult.VoiceAssistantTriggered).key)
     }
+
+    @Test
+    fun testBindFailureAndFindPhoneStopGuard() {
+        val bindFail = byteArrayOf(0x04, 0x01, 0x01, 0x00)
+        val bindRes = IdoPacketDecoder.decodePacket(bindFail, WatchInfo()) as IdoPacketDecoder.DecodeResult.BindResult
+        assertEquals(false, bindRes.success)
+
+        // 03 26 00 is stop/ACK, NOT FindPhoneTriggered
+        assertTrue(IdoPacketDecoder.decodePacket(byteArrayOf(0x03, 0x26, 0x00, 0x00), WatchInfo()) is IdoPacketDecoder.DecodeResult.Unknown)
+        assertTrue(IdoPacketDecoder.decodePacket(byteArrayOf(0x03, 0x26, 0x01, 0x00), WatchInfo()) is IdoPacketDecoder.DecodeResult.FindPhoneTriggered)
+    }
+
+    @Test
+    fun testMusicAndCameraOpcodeFixes() {
+        // 06 01 = Music, 06 02 = Camera
+        assertTrue(IdoPacketDecoder.decodePacket(byteArrayOf(0x06, 0x01, 0x00), WatchInfo()) is IdoPacketDecoder.DecodeResult.MusicControlEvent)
+        assertTrue(IdoPacketDecoder.decodePacket(byteArrayOf(0x06, 0x02, 0x01), WatchInfo()) is IdoPacketDecoder.DecodeResult.CameraShutterTriggered)
+
+        // 07 01 exact iDO protocol_val.h enum (1..5 music, 6/7 camera, 8/9 vol+/-, 12/13 call)
+        val nextEvt = IdoPacketDecoder.decodePacket(byteArrayOf(0x07, 0x01, 0x05, 0x00), WatchInfo()) as IdoPacketDecoder.DecodeResult.MusicControlEvent
+        assertEquals(5, nextEvt.action)
+        val volDownEvt = IdoPacketDecoder.decodePacket(byteArrayOf(0x07, 0x01, 0x09, 0x00), WatchInfo()) as IdoPacketDecoder.DecodeResult.MusicControlEvent
+        assertEquals(9, volDownEvt.action)
+        assertTrue(IdoPacketDecoder.decodePacket(byteArrayOf(0x07, 0x01, 0x06, 0x00), WatchInfo()) is IdoPacketDecoder.DecodeResult.CameraShutterTriggered)
+        val answerEvt = IdoPacketDecoder.decodePacket(byteArrayOf(0x07, 0x01, 0x0C, 0x00), WatchInfo()) as IdoPacketDecoder.DecodeResult.CallControlEvent
+        assertEquals(true, answerEvt.answer)
+
+        // 16-bit value > 255 whose low byte is 0x01 must NOT trigger music play!
+        assertTrue(IdoPacketDecoder.decodePacket(byteArrayOf(0x07, 0x01, 0x01, 0x02), WatchInfo()) is IdoPacketDecoder.DecodeResult.Unknown)
+    }
 }

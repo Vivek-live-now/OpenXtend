@@ -71,14 +71,15 @@ class WeatherService(private val context: Context) {
                 val locRequest = Request.Builder()
                     .url("https://get.geojs.io/v1/ip/geo.json")
                     .build()
-                val locResponse = client.newCall(locRequest).execute()
-                if (locResponse.isSuccessful) {
-                    val locJson = JSONObject(locResponse.body?.string() ?: "")
-                    lat = locJson.optDouble("latitude", lat)
-                    lon = locJson.optDouble("longitude", lon)
-                    val fetchedCity = locJson.optString("city", "")
-                    if (fetchedCity.isNotBlank()) {
-                        city = fetchedCity
+                client.newCall(locRequest).execute().use { locResponse ->
+                    if (locResponse.isSuccessful) {
+                        val locJson = JSONObject(locResponse.body?.string() ?: "")
+                        lat = locJson.optDouble("latitude", lat)
+                        lon = locJson.optDouble("longitude", lon)
+                        val fetchedCity = locJson.optString("city", "")
+                        if (fetchedCity.isNotBlank()) {
+                            city = fetchedCity
+                        }
                     }
                 }
             } catch (e: Exception) {
@@ -87,12 +88,14 @@ class WeatherService(private val context: Context) {
 
             val weatherUrl = "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&current=temperature_2m,relative_humidity_2m,weather_code&daily=temperature_2m_max,temperature_2m_min,weather_code&timezone=auto"
             val weatherRequest = Request.Builder().url(weatherUrl).build()
-            val response = client.newCall(weatherRequest).execute()
-            if (!response.isSuccessful) {
-                return@withContext Result.failure(Exception("Weather API returned HTTP ${response.code}"))
+            val responseBody = client.newCall(weatherRequest).execute().use { response ->
+                if (!response.isSuccessful) {
+                    return@withContext Result.failure(Exception("Weather API returned HTTP ${response.code}"))
+                }
+                response.body?.string() ?: ""
             }
 
-            val json = JSONObject(response.body?.string() ?: "")
+            val json = JSONObject(responseBody)
             val current = json.getJSONObject("current")
             val daily = json.optJSONObject("daily")
 
@@ -157,17 +160,8 @@ class WeatherService(private val context: Context) {
 
             Result.success(data)
         } catch (e: Exception) {
-            Log.e(TAG, "Error fetching weather, using fallback values", e)
-            val fallback = WeatherData(
-                currentTempC = 26,
-                minTempC = 20,
-                maxTempC = 30,
-                weatherType = 1,
-                conditionName = "Sunny / Clear",
-                humidity = 55,
-                cityName = "Delhi"
-            )
-            Result.success(fallback)
+            Log.e(TAG, "Error fetching weather: ${e.message}", e)
+            Result.failure(e)
         }
     }
 

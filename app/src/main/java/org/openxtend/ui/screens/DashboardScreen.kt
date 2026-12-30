@@ -39,13 +39,14 @@ fun DashboardScreen(
     onDisconnect: () -> Unit,
     onPairWatch: () -> Unit,
     onSyncNow: () -> Unit,
-    onFindWatch: () -> Unit
+    onFindWatch: () -> Unit,
+    onStopFindWatch: () -> Unit = {}
 ) {
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(DarkBackground)
-            .padding(16.dp),
+            .background(DarkBackground),
+        contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         // Top App Header
@@ -171,6 +172,14 @@ fun DashboardScreen(
                                     fontSize = 12.sp,
                                     fontFamily = FontFamily.Monospace
                                 )
+                                if (watchInfo.deviceAddress.isNotBlank()) {
+                                    Text(
+                                        text = watchInfo.deviceAddress,
+                                        color = TextSecondary,
+                                        fontSize = 10.sp,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                }
                             }
 
                             Button(
@@ -215,7 +224,33 @@ fun DashboardScreen(
                                     }
                                 }
                             }
-                        } else {
+                        } else if (connectionStatus == ConnectionStatus.CONNECTING) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                color = AccentCyan,
+                                strokeWidth = 2.dp
+                            )
+                            Text(
+                                text = "Connecting to ${watchInfo.deviceName}...",
+                                color = TextPrimary,
+                                fontSize = 14.sp
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = onDisconnect,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, AccentRed.copy(alpha = 0.5f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = AccentRed),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Cancel Connection", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    } else {
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
                                 color = AccentGreen.copy(alpha = 0.12f),
@@ -233,6 +268,32 @@ fun DashboardScreen(
                             }
                         }
 
+                    } else if (connectionStatus == ConnectionStatus.CONNECTING) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                color = AccentCyan,
+                                strokeWidth = 2.dp
+                            )
+                            Text(
+                                text = "Connecting to ${watchInfo.deviceName}...",
+                                color = TextPrimary,
+                                fontSize = 14.sp
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = onDisconnect,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, AccentRed.copy(alpha = 0.5f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = AccentRed),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Cancel Connection", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
                     } else {
                         Text(
                             text = "No watch connected. Turn on Bluetooth and scan.",
@@ -257,7 +318,33 @@ fun DashboardScreen(
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text("Stop Scanning", color = DarkBackground, fontWeight = FontWeight.Bold)
                             }
-                        } else {
+                        } else if (connectionStatus == ConnectionStatus.CONNECTING) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                color = AccentCyan,
+                                strokeWidth = 2.dp
+                            )
+                            Text(
+                                text = "Connecting to ${watchInfo.deviceName}...",
+                                color = TextPrimary,
+                                fontSize = 14.sp
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = onDisconnect,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, AccentRed.copy(alpha = 0.5f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = AccentRed),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Cancel Connection", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    } else {
                             Button(
                                 onClick = onStartScan,
                                 colors = ButtonDefaults.buttonColors(containerColor = AccentCyan),
@@ -421,7 +508,7 @@ fun DashboardScreen(
                                 Icon(Icons.Default.DirectionsWalk, contentDescription = null, tint = AccentGreen, modifier = Modifier.size(28.dp))
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = "${watchInfo.liveSteps}",
+                                    text = if (watchInfo.liveSteps > 0 || watchInfo.lastSyncEpoch > 0L) "${watchInfo.liveSteps}" else "--",
                                     color = TextPrimary,
                                     fontSize = 22.sp,
                                     fontWeight = FontWeight.Bold,
@@ -541,6 +628,16 @@ fun DashboardScreen(
                             Icon(Icons.Default.RingVolume, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Find Watch", fontSize = 13.sp)
+                        }
+
+                        OutlinedButton(
+                            onClick = onStopFindWatch,
+                            shape = RoundedCornerShape(8.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = AccentRed),
+                            border = BorderStroke(1.dp, AccentRed.copy(alpha = 0.45f)),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Text("Stop", fontSize = 12.sp)
                         }
                     }
 

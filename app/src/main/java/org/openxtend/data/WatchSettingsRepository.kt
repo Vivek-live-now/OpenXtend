@@ -178,12 +178,31 @@ class WatchSettingsRepository(context: Context) {
             alarmsJson = serializeAlarmsJson(value)
         }
 
+    var speakReplyEnabled: Boolean
+        get() = prefs.getBoolean(KEY_SPEAK_REPLY, false)
+        set(value) = prefs.edit().putBoolean(KEY_SPEAK_REPLY, value).apply()
+
+    var mirrorReplyToWatch: Boolean
+        get() = prefs.getBoolean(KEY_MIRROR_REPLY_TO_WATCH, true)
+        set(value) = prefs.edit().putBoolean(KEY_MIRROR_REPLY_TO_WATCH, value).apply()
+
+    var voiceDebugOnly: Boolean
+        get() = prefs.getBoolean(KEY_VOICE_DEBUG_ONLY, false)
+        set(value) = prefs.edit().putBoolean(KEY_VOICE_DEBUG_ONLY, value).apply()
+
+    var voiceLiveMonitor: Boolean
+        get() = prefs.getBoolean(KEY_VOICE_LIVE_MONITOR, true)
+        set(value) = prefs.edit().putBoolean(KEY_VOICE_LIVE_MONITOR, value).apply()
+
     var enabledNotificationAppNames: Set<String>
-        get() = prefs.getStringSet(
-            KEY_ENABLED_NOTIFICATION_APPS,
-            StoredWatchPreferences.DEFAULT_NOTIFICATION_APPS
-        )?.toSet() ?: StoredWatchPreferences.DEFAULT_NOTIFICATION_APPS
+        get() {
+            if (!prefs.getBoolean(KEY_NOTIF_PREFS_INITIALIZED, false)) {
+                return StoredWatchPreferences.DEFAULT_NOTIFICATION_APPS
+            }
+            return prefs.getStringSet(KEY_ENABLED_NOTIFICATION_APPS, emptySet())?.toSet() ?: emptySet()
+        }
         set(value) = prefs.edit()
+            .putBoolean(KEY_NOTIF_PREFS_INITIALIZED, true)
             .putStringSet(KEY_ENABLED_NOTIFICATION_APPS, HashSet(value))
             .apply()
 
@@ -245,6 +264,7 @@ class WatchSettingsRepository(context: Context) {
             .putBoolean(KEY_IS_LEFT_WRIST, preferences.isLeftWrist)
             .putBoolean(KEY_ANTI_LOST_ENABLED, preferences.antiLostEnabled)
             .putString(KEY_ALARMS_JSON, serializeAlarmsJson(preferences.alarms))
+            .putBoolean(KEY_NOTIF_PREFS_INITIALIZED, true)
             .putStringSet(KEY_ENABLED_NOTIFICATION_APPS, HashSet(preferences.enabledNotificationAppNames))
             .apply()
     }
@@ -329,6 +349,11 @@ class WatchSettingsRepository(context: Context) {
         private const val KEY_ANTI_LOST_ENABLED = "anti_lost_enabled"
         private const val KEY_ALARMS_JSON = "alarms_json"
         private const val KEY_ENABLED_NOTIFICATION_APPS = "enabled_notification_app_names"
+        private const val KEY_NOTIF_PREFS_INITIALIZED = "notif_prefs_initialized"
+        private const val KEY_SPEAK_REPLY = "voice_speak_reply"
+        private const val KEY_MIRROR_REPLY_TO_WATCH = "voice_mirror_reply_to_watch"
+        private const val KEY_VOICE_DEBUG_ONLY = "voice_debug_only"
+        private const val KEY_VOICE_LIVE_MONITOR = "voice_live_monitor"
 
         private val _notificationHistory =
             MutableStateFlow<List<NotificationHistoryEntry>>(emptyList())

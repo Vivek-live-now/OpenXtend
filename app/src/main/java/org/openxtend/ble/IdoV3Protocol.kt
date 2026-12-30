@@ -51,6 +51,30 @@ data class V3Frame(
 )
 
 /**
+ * Parsed payload of iDO V3 `0x0004` health sync response (`START` or `STOP`).
+ * Note: live VeryFit captures confirm `0x0004` RX frames carry NO trailing 2-byte CRC16
+ * and use `len = total_wire_len - 1`.
+ */
+data class HealthSyncReply(
+    val operate: Int,
+    val dataType: Int,
+    val flag1: Int,
+    val saveOffset: Int,
+    val itemCount: Int,
+    val headSize: Int,
+    val dataSize: Int,
+    val latestValue: Int = 0,
+    val averageValue: Int = 0,
+    val sampleCount: Int = 0,
+    val year: Int = 0,
+    val month: Int = 0,
+    val day: Int = 0
+) {
+    val isStart: Boolean get() = operate == IdoV3Protocol.HEALTH_OPERATE_START
+    val isStop: Boolean get() = operate == IdoV3Protocol.HEALTH_OPERATE_STOP
+}
+
+/**
  * Verified iDO / VeryFit V3 (`0x33 DA AD DA AD`) framing, CRC16-CCITT, and dial-list helpers.
  *
  * Wire layout:
@@ -88,6 +112,165 @@ object IdoV3Protocol {
     const val DIAL_OPERATE_QUERY = 0x00
     const val DIAL_OPERATE_SET = 0x01
     const val DIAL_OPERATE_REPLACE_PREPARE = 0x03
+
+    const val HEALTH_OPERATE_START = 0x00
+    const val HEALTH_OPERATE_STOP = 0x01
+
+    const val HEALTH_TYPE_SPO2 = 0x01
+    const val HEALTH_TYPE_STRESS = 0x02
+    const val HEALTH_TYPE_HR = 0x03
+    const val HEALTH_TYPE_SLEEP = 0x07
+
+    /**
+     * Build V3 `0x0004` health sync request (19 B on wire, sent over `0x0AF6`).
+     * Verified against official VeryFit Android btsnoop captures:
+     * `33 DA AD DA AD 01 10 00 04 00 [seq LE] [operate] [dataType] [isDayData] [saveOffset16 LE] [CRC16 LE]`
+     *
+     * - `dataType`: `0x01` SpO2, `0x02` Stress/pressure, `0x03` HR (`isDayData = true` / `0x01`);
+     *   `0x07` Sleep (`isDayData = false` / `0x00`).
+     */
+    fun buildHealthSyncRequest(
+        seq: Int,
+        operate: Int,
+        dataType: Int,
+        saveOffset: Int = 0
+    ): ByteArray {
+        val isDayData = dataType == HEALTH_TYPE_SPO2 ||
+            dataType == HEALTH_TYPE_STRESS ||
+            dataType == HEALTH_TYPE_HR
+        val payload = ByteArray(5)
+        payload[0] = (operate and 0xFF).toByte()
+        payload[1] = (dataType and 0xFF).toByte()
+        payload[2] = if (isDayData) 0x01 else 0x00
+        val offsetToSend = if (operate == HEALTH_OPERATE_STOP) 0 else saveOffset
+        writeU16LE(payload, 3, offsetToSend)
+        return buildFrame(CMD_HEALTH_SYNC, seq, payload)
+    }
+
+    /**
+     * Parse payload of V3 `0x0004` health sync RX (no trailing CRC16).
+     * Common header (14 B): `[operate:1] [dataType:1] [flag1:1] [saveOffset:2 LE] [itemCount:2 LE] [headSize:2 LE] [dataSize:4 LE] [reserved:1]`
+     * Type-specific header starts at `payload[14]` (wire offset 26).
+     */
+    fun parseHealthSyncPayload(payload: ByteArray): HealthSyncReply? {
+        if (payload.size < 14) return null
+        val operate = payload[0].toInt() and 0xFF
+        val dataType = payload[1].toInt() and 0xFF
+        val flag1 = payload[2].toInt() and 0xFF
+        val saveOffset = readU16LE(payload, 3)
+        val itemCount = readU16LE(payload, 5)
+        val headSize = readU16LE(payload, 7)
+        val dataSize = readU32LE(payload, 9).toInt().coerceAtLeast(0)
+
+        var latest = 0
+        var avg = 0
+        var validCount = 0
+        var year = 0
+        var month = 0
+        var day = 0
+
+        val typeHeaderOffset = 14
+        val itemsOffset = typeHeaderOffset + headSize
+        if (operate == HEALTH_OPERATE_START && payload.size >= typeHeaderOffset + headSize) {
+            when (dataType) {
+                HEALTH_TYPE_HR -> {
+                    // Verified 29-byte header: year(2), month(1), day(1), startSec(4), ..., itemsLen(4)
+                    if (headSize >= 4) {
+                        year = readU16LE(payload, typeHeaderOffset)
+                        month = payload[typeHeaderOffset + 2].toInt() and 0xFF
+                        day = payload[typeHeaderOffset + 3].toInt() and 0xFF
+                    }
+                    // Samples: (delta_sec u8, bpm u8); bpm == 0 is a delta-overflow spacer!
+                    var sum = 0
+                    var i = itemsOffset
+                    val end = (itemsOffset + dataSize).coerceAtMost(payload.size)
+                    while (i + 1 < end) {
+                        val bpm = payload[i + 1].toInt() and 0xFF
+                        if (bpm in 30..220) {
+                            latest = bpm
+                            sum += bpm
+                            validCount++
+                        }
+                        i += 2
+                    }
+                    if (validCount > 0) avg = sum / validCount
+                }
+                HEALTH_TYPE_STRESS -> {
+                    // Verified 13-byte header: year(2), month(1), day(1), startMin(4), flag(1), itemsLen(4)
+                    if (headSize >= 4) {
+                        year = readU16LE(payload, typeHeaderOffset)
+                        month = payload[typeHeaderOffset + 2].toInt() and 0xFF
+                        day = payload[typeHeaderOffset + 3].toInt() and 0xFF
+                    }
+                    // Samples: (delta_min u8, score 1..99 u8)
+                    var sum = 0
+                    var i = itemsOffset
+                    val end = (itemsOffset + dataSize).coerceAtMost(payload.size)
+                    while (i + 1 < end) {
+                        val score = payload[i + 1].toInt() and 0xFF
+                        if (score in 1..99) {
+                            latest = score
+                            sum += score
+                            validCount++
+                        }
+                        i += 2
+                    }
+                    if (validCount > 0) avg = sum / validCount
+                }
+                HEALTH_TYPE_SPO2 -> {
+                    // 13-byte header matches stress; sample pairs parsed defensively (50..100%)
+                    if (headSize >= 4) {
+                        year = readU16LE(payload, typeHeaderOffset)
+                        month = payload[typeHeaderOffset + 2].toInt() and 0xFF
+                        day = payload[typeHeaderOffset + 3].toInt() and 0xFF
+                    }
+                    var sum = 0
+                    var i = itemsOffset
+                    val end = (itemsOffset + dataSize).coerceAtMost(payload.size)
+                    while (i + 1 < end) {
+                        val spo2 = payload[i + 1].toInt() and 0xFF
+                        if (spo2 in 50..100) {
+                            latest = spo2
+                            sum += spo2
+                            validCount++
+                        }
+                        i += 2
+                    }
+                    if (validCount > 0) avg = sum / validCount
+                }
+                HEALTH_TYPE_SLEEP -> {
+                    // V3 sleep 40-byte header: getUp(6) @8, totalMinute u16 LE @14..15
+                    if (headSize >= 16) {
+                        year = readU16LE(payload, typeHeaderOffset + 2)
+                        month = payload[typeHeaderOffset + 4].toInt() and 0xFF
+                        day = payload[typeHeaderOffset + 5].toInt() and 0xFF
+                        val totalMin = readU16LE(payload, typeHeaderOffset + 14)
+                        if (totalMin in 1..1440) {
+                            latest = totalMin
+                            avg = totalMin
+                            validCount = 1
+                        }
+                    }
+                }
+            }
+        }
+
+        return HealthSyncReply(
+            operate = operate,
+            dataType = dataType,
+            flag1 = flag1,
+            saveOffset = saveOffset,
+            itemCount = itemCount,
+            headSize = headSize,
+            dataSize = dataSize,
+            latestValue = latest,
+            averageValue = avg,
+            sampleCount = validCount,
+            year = year,
+            month = month,
+            day = day
+        )
+    }
 
     /**
      * Maximum payload bytes before switching from normal pipe (`0x0AF6`/`0x0AF7`)
@@ -180,16 +363,35 @@ object IdoV3Protocol {
 
     /**
      * Parse a complete, reassembled V3 frame.
+     *
+     * Important verified quirk (`d3nd3/toobur-veryfit-research` btsnoop captures):
+     * - `0x0004` (`CMD_HEALTH_SYNC`) RX frames have **NO trailing 2-byte CRC16** and use
+     *   `len = total_wire_len - 1`.
+     * - All other V3 frames (and all TX frames) use `len = total_wire_len - 3` with trailing CRC16.
      */
     fun parseFrame(raw: ByteArray): V3Frame? {
-        if (raw.size < 14 || !isV3Header(raw)) return null
+        if (raw.size < 12 || !isV3Header(raw)) return null
         val lenField = readU16LE(raw, 6)
+        val cmd = readU16LE(raw, 8)
+        val seq = readU16LE(raw, 10)
+
+        if (cmd == CMD_HEALTH_SYNC) {
+            val expectedTotal = lenField + 1
+            if (raw.size < expectedTotal) return null
+            val payload = if (expectedTotal > 12) raw.copyOfRange(12, expectedTotal) else ByteArray(0)
+            return V3Frame(
+                cmd = cmd,
+                seq = seq,
+                payload = payload,
+                crcValid = true // 0x0004 RX omits CRC16 on iDO firmware
+            )
+        }
+
+        if (raw.size < 14) return null
         val expectedTotal = lenField + 3
         if (raw.size < expectedTotal) return null
 
         val frame = if (raw.size == expectedTotal) raw else raw.copyOf(expectedTotal)
-        val cmd = readU16LE(frame, 8)
-        val seq = readU16LE(frame, 10)
         val payloadEnd = expectedTotal - 2
         val payload = if (payloadEnd > 12) frame.copyOfRange(12, payloadEnd) else ByteArray(0)
         val receivedCrc = readU16LE(frame, expectedTotal - 2)
@@ -297,8 +499,11 @@ object IdoV3Protocol {
 
             if (isV3Header(packet)) {
                 buffer.reset()
-                expectedTotal = readU16LE(packet, 6) + 3
-                if (expectedTotal < 14 || expectedTotal > 4096) {
+                val cmd = readU16LE(packet, 8)
+                val lenField = readU16LE(packet, 6)
+                expectedTotal = if (cmd == CMD_HEALTH_SYNC) lenField + 1 else lenField + 3
+                val minLen = if (cmd == CMD_HEALTH_SYNC) 12 else 14
+                if (expectedTotal < minLen || expectedTotal > 8192) {
                     reset()
                     return null
                 }

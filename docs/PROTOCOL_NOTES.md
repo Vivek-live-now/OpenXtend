@@ -133,7 +133,8 @@ V3 0x001A (116 B frame, 102 B payload, crc=OK — full live capture from 91f0e46
   5. When speaking ends, watch displays **`Thinking...`** and emits **`[0AF7] 11 03 <lastSeq:u8> 01`** (retried every ~500 ms until phone sends **`[TX 0AF6] 11 08`** = `stopReceiveVoiceDataFromBle()`).
   6. **Confirmed live (`623a8fe`):** watch ACKs `11 08` with **`[0AF7] 11 08 01`**, retries `11 03` ~4–5× more before stopping (handled cleanly via debounce), and emits `[0AF7] 07 40 05 00 00 00` on exit/timeout.
   7. **End-to-end verified captures:** `96,786 B` (`1,698 × 57 B` pure mSBC frames, `12.735 s`, zero dropped bytes, clearly audible `"hello..."`, `Peak=2773 / 32767` ≈ 8.5% FS — OpenXtend now applies peak normalization up to `6×`) and `62,472 B` (`548 pkts`, `1,096` mSBC frames, `8.220 s`, `CRC-8 OK`, accurately transcribed by Gemini as `"What time it is?"`).
-  8. **Open item — watch-screen reply text:** `IDOV3SetVoiceReplyTxt` is referenced in `idoosmart` docs (not present in `Flutter_GitBook`'s `IDOAlexaEvt/` markdown directory), and its raw V3 command ID is not yet confirmed; `0x13 0x01` / `0x13 0x02` remain unverified on ID206.
+  8. **Open item — watch-screen reply text:** Native `IDOV3SetVoiceReplyTxt` (evt `5025`) raw wire bytes live inside closed-source `protocol_c` / `libVeryFitMulti.so` and are NOT publicly documented (`event_type_ext.dart` uses `"00 00"` placeholder). **`0x13`** (`support_app_send_voice_to_ble_13`) is strictly compressed **SBC audio file transfer**, NOT text display — OpenXtend no longer emits `0x13 0x01`/`0x13 0x02`. Instead, replies mirror cleanly via verified **`0x05 0x03`** notification banners (`typeId = 0x18` Other, UTF-8 `[type, msgLen, phoneLen, senderLen]`, 1-based serial ACKs) plus optional Android TTS readout.
+  9. **`0x07 0x40 05 00 00 00` confirmed:** Per `IDODeviceControlDataUpdate.md`, `data_type = 5` means **"Exited Alexa recognition process"** (`07 40` ACK echoes the incoming frame).
 - **`0x12` / `0x13` exist in iDO's func-table schema, with different meanings than prior comments**:
   - `12 01` = `alexa_set_jump_sport_ui_12_01` (NOT watch mic start)
   - `12 21` = `alexa_set_easy_operate_12_21`
@@ -144,14 +145,29 @@ V3 0x001A (116 B frame, 102 B payload, crc=OK — full live capture from 91f0e46
 
 ---
 
-## 5. Opcode Audit & Fixes Applied vs `A200-PROTOCOL.md`
+## 5. Opcode Audit & Fixes Applied vs `A200-PROTOCOL.md` & `angelfit`
 
 - **🚨 Safety fix — `0x03 0x27`:** Previously mapped to `buildSetScreenTimeout`, which is **`FACTORY DEFAULT` (`VBUS 115`)** on A200! Disabled in `IdoPacketEncoder`, `IdoBleManager`, and `ControlsScreen`.
-- **Fake `36 BPM` fixed:** `02 07` is Extended Function Table, NOT heart rate (`data[3] = 0x24 = 36`). Removed `02 07` polling and HR decoding; real HR comes from `02 A0` byte 18 (and `02 69` if emitted). `02 A0` offset 6 is now parsed as calories.
+- **Fake `36 BPM` fixed:** `02 07` is Extended Function Table, NOT heart rate (`data[3] = 0x24 = 36`). Removed `02 07` polling and HR decoding; real HR comes from `02 A0` byte 18 and **V3 `0x0004` (`dataType = 0x03`)**.
+- **V3 `0x0004` Health Sync (HR / SpO2 / Stress / Sleep) implemented:**
+  - Verified against all 4 official VeryFit Android btsnoop captures: **100%** of `0x0004` (and `0x0005`) traffic runs on **`0x0AF6`/`0x0AF7`**, NOT `0x0AF1`/`0x0AF2`.
+  - **CRITICAL quirk:** `0x0004` **RX** frames have **NO trailing 2-byte CRC16** and use **`len = total_wire_len - 1`** (whereas TX and all other V3 commands use `len = total_wire_len - 3` + CRC16).
+  - **HR (`0x03`, `headSize = 29`)**: samples `(delta_sec u8, bpm u8)`, skip `bpm == 0` overflow spacers.
+  - **Stress/Pressure (`0x02`, `headSize = 13`)**: `start_min` is **minutes** from midnight; samples `(delta_min u8, score 1..99 u8)`.
+  - **SpO2 (`0x01`, `headSize = 13`)** & **Sleep (`0x07`, `headSize = 40`)**: defensive parsing + raw RX logging (no non-empty reference captures existed in `toobur-veryfit-research`).
+  - Previously polled V2 `02 08`/`02 09`/`02 0A`/`02 0B` do not exist on iDO/ID206 firmware.
+- **`0x07 0x01` Exact Music / Camera / Call Mapping (`orangebrush/angelfit` `protocol_val.h`):**
+  - `0x01` = `MUSIC_START` (Play), `0x02` = `MUSIC_PAUSE` (Pause — was Next!), `0x03` = `MUSIC_STOP` (Stop — was Prev!), `0x04` = `MUSIC_LAST` (Prev — was Vol+!), `0x05` = `MUSIC_NEXT` (Next — was Vol-!), `0x06`/`0x07` = Camera shot/burst, `0x08` = `VOLUME_UP`, `0x09` = `VOLUME_DOWN`, `0x0C`/`0x0D` = Answer/Reject call. Also read as `u16 LE` so >255 values cannot alias into `1..9`.
+- **`0x06 0x01` / `0x06 0x02` decoder swap fixed:** `06 01` = music (`00`=play, `01`=pause), `06 02` = camera shutter.
+- **`0x05 0x03` Notification header bug fixed:** `fullPayload[1]` is `messageBytes.size` ONLY (not `sender + message`), UTF-8 boundary truncation, `TELEGRAM = 0x17`, `GENERIC = 0x18`, 1-based serial ACKs; `0x05 0x02 0x01` for call end.
+- **Native `.iwf` (`CloudDialMake`) & FastLZ `.iwf.lz` format solved (`coolsteel712/VeryLoad`):**
+  - The 5-byte A200 wire prefix **`00 00 01 8D 27`** is **4-byte BE compressed chunk length (`397 B`) + FastLZ level-2 control byte (`0x27` = 8 literal bytes)** wrapping `"iwf\0"`.
+  - Flat `.iwf` container: `iwf\0` + `version:u16 LE` + `file_count:u16 LE` + `file_count × 40 B` TOC (`name[30] + 2B align pad + offset:u32 LE + length:u32 LE`), blobs concatenated with no gaps (`iwf.json`, optional `iwf1.json`/`font.json`, `RAW\0` 16 B header + **RGB565 BE** pixels, `format = 0x85`).
+  - `D1 01 0E` = `ERROR_CODE_NULL`; `VeryLoad` explicitly reports **boAt Xtend (ID207/V15, 240×280)** failing `D1 08` (`SET_FILE_INFO`) — requires an HCI snoop capture from the official app before attempting real face flashes.
+  - Hard boot-loop safety rules (`recovery_incident.md`): never use `IWFmake`, never leave `D1` session open, hard-stop on first error (`0x09`/`0x0B`/`0x0E`/mismatch), never auto-retry `D1 01`, keep watch charged & safe dial installed.
 - **`0x03 0x30`:** Confirmed live (`[0AF7] 03 30 55 01 00`) as `protocol_set_notice` (20 B struct + 15 B zero pad), NOT HR warning. Disabled `buildSetHeartRateWarning`; added `buildSetNoticeAlert`.
 - **`0x03 0x35`:** Confirmed live (`03 35 02 07` / `03 35 02 00`) as conn-param (`VBUS 157`), NOT drink water. Drink water moved to `0x03 0x60` (16 B).
 - **`0x03 0x22`:** Wrist L/R (`00`/`01`); `buildSetWristHand` moved from `0x03 0x12` (legacy dial) to `0x03 0x22`; `buildSetAntiLost` disabled.
 - **`0x03 0x32`:** Brightness / auto-brightness (12 B), replacing `0x03 0x2B` (screen orientation).
 - **`0x03 0x44` (10 B) / `0x03 0x45` (16 B):** SpO2 / Stress continuous toggles, replacing `0x03 0x36` / `0x03 0x37`.
-- **`0x06 0x01` / `0x06 0x02` / `0x06 0x04`:** Fixed swapped music (`06 01`) vs camera (`06 02`), and find device (`06 04 00`/`01`, replacing legacy `03 21`).
-- Watch → phone control events: `0x07 0x01` (music `cmd1` 1–5, camera 556–561, call answer/reject 12/13), `0x07 0x02` (find phone), and `0x07 0x40` (`00 00 04` brightness, `00 00 08` raise-wrist, `00 00 10` DND; also observed `07 40 05 00 00 00` live).
+- **`0x06 0x04`:** Find device (`06 04 00`/`01`, replacing legacy `03 21`).

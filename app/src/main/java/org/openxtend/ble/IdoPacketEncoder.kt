@@ -162,36 +162,61 @@ object IdoPacketEncoder {
     }
 
     /**
-     * MSG 0x05 0x02: Dismiss / End Call on Watch
+     * MSG 0x05 0x02: Dismiss / End Call on Watch (`ID115Support.sendStopCallNotification()`).
      */
     fun buildCallEnd(): ByteArray {
-        return byteArrayOf(0x05, 0x02, 0x00)
+        return byteArrayOf(0x05, 0x02, 0x01)
     }
 
     /**
-     * MSG 0x05 0x03: App Notification (WhatsApp, SMS, Telegram, etc.)
-     * Returns a list of 20-byte BLE frames (4 bytes header + 16 bytes chunk).
+     * Truncate [text] cleanly on a UTF-8 character boundary without exceeding [maxBytes].
+     */
+    private fun truncateUtf8(text: String, maxBytes: Int): ByteArray {
+        if (maxBytes <= 0 || text.isEmpty()) return ByteArray(0)
+        val sb = StringBuilder()
+        var used = 0
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            val charStr = String(Character.toChars(cp))
+            val bytes = charStr.toByteArray(StandardCharsets.UTF_8)
+            if (used + bytes.size > maxBytes) break
+            sb.append(charStr)
+            used += bytes.size
+            i += Character.charCount(cp)
+        }
+        return sb.toString().toByteArray(StandardCharsets.UTF_8)
+    }
+
+    /**
+     * MSG 0x05 0x03: App Notification (WhatsApp, SMS, Telegram, Gemini mirror, etc.)
+     * Verified against `orangebrush/angelfit` `protocol_send_notice.c` and Gadgetbridge `SendNotificationOperation.java`:
+     * Payload header: `[typeId, messageLen, phoneLen, contactLen]` followed by `[phoneBytes, senderBytes, messageBytes]`.
+     * Returns 20-byte BLE frames with 1-based `serial = 1..totalChunks` (ACKed on `0x0AF7` with `05 03 .. serial`).
      */
     fun buildNotificationPackets(
         typeId: Int,
         sender: String,
         message: String
     ): List<ByteArray> {
-        val senderBytes = sender.toByteArray(StandardCharsets.UTF_8).take(32).toByteArray()
-        val messageBytes = message.toByteArray(StandardCharsets.UTF_8).take(200).toByteArray()
+        val senderBytes = truncateUtf8(sender, 32)
+        val messageBytes = truncateUtf8(message, 200)
 
-        // Construct contiguous payload:
-        // [type (1B), total_data_len (1B), phone_len (1B), contact_len (1B), sender..., message...]
+        // Contiguous payload: [type(1B), data_length(1B = messageBytes.size), phone_len(1B), contact_len(1B), sender..., message...]
         val totalDataLen = (4 + senderBytes.size + messageBytes.size).coerceAtMost(255)
         val fullPayload = ByteArray(totalDataLen)
 
         fullPayload[0] = typeId.toByte()
-        fullPayload[1] = (senderBytes.size + messageBytes.size).toByte()
+        fullPayload[1] = messageBytes.size.coerceAtMost(255).toByte()
         fullPayload[2] = 0x00 // No phone number
-        fullPayload[3] = senderBytes.size.toByte()
+        fullPayload[3] = senderBytes.size.coerceAtMost(255).toByte()
 
-        System.arraycopy(senderBytes, 0, fullPayload, 4, senderBytes.size)
-        System.arraycopy(messageBytes, 0, fullPayload, 4 + senderBytes.size, messageBytes.size)
+        val senderCopy = senderBytes.size.coerceAtMost(totalDataLen - 4)
+        System.arraycopy(senderBytes, 0, fullPayload, 4, senderCopy)
+        val msgCopy = messageBytes.size.coerceAtMost((totalDataLen - 4 - senderCopy).coerceAtLeast(0))
+        if (msgCopy > 0) {
+            System.arraycopy(messageBytes, 0, fullPayload, 4 + senderCopy, msgCopy)
+        }
 
         // Split fullPayload into 16-byte chunks
         val chunkSize = 16
@@ -380,10 +405,11 @@ object IdoPacketEncoder {
     }
 
     /**
-     * UNVERIFIED ON ID206 — per `func-tables/function_table.json`:
-     * `0x13` is `support_app_send_voice_to_ble_13` (compressed SBC audio phone -> watch),
-     * NOT a verified text-answer display protocol.
+     * DO NOT USE FOR TEXT — `0x13` is strictly `support_app_send_voice_to_ble_13`
+     * (compressed SBC audio file transfer phone -> watch). Sending text here is ignored
+     * or misinterpreted. Use `buildNotificationPackets()` (`0x05 0x03`) to mirror replies.
      */
+    @Deprecated("0x13 is SBC audio transfer, not text reply; use buildNotificationPackets(0x18, ...).")
     fun buildVoiceAssistantResponse(replyText: String): List<ByteArray> {
         val textBytes = replyText.toByteArray(StandardCharsets.UTF_8).take(180).toByteArray()
         val chunkSize = 16
@@ -408,8 +434,9 @@ object IdoPacketEncoder {
     }
 
     /**
-     * UNVERIFIED ON ID206 — `0x13 0x02` UI state frame (0x13 is SBC voice audio on func tables).
+     * DEPRECATED / UNVERIFIED — `0x13` is SBC audio transfer; no generic Alexa UI state opcode exists publicly.
      */
+    @Deprecated("0x13 is SBC audio transfer; do not emit unverified Alexa UI state frames.")
     fun buildAlexaState(state: Int): ByteArray {
         return byteArrayOf(0x13, 0x02, state.toByte(), 0x00)
     }

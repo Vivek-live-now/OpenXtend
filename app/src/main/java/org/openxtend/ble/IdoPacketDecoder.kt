@@ -17,6 +17,7 @@ object IdoPacketDecoder {
         data class StressUpdate(val level: Int) : DecodeResult()
         data class SleepUpdate(val totalMinutes: Int) : DecodeResult()
         data class MusicControlEvent(val action: Int) : DecodeResult()
+        data class CallControlEvent(val answer: Boolean) : DecodeResult()
         object CameraShutterTriggered : DecodeResult()
         data class BindResult(val success: Boolean) : DecodeResult()
         data class TimeSyncAck(val success: Boolean) : DecodeResult()
@@ -158,32 +159,40 @@ object IdoPacketDecoder {
                 if (key == 0x01) {
                     return DecodeResult.TimeSyncAck(true)
                 }
-                if (key == 0x26 && data.size >= 3) {
+                // Only 0x01 triggers Find Phone; 0x00 is stop/ACK
+                if (key == 0x26 && data.size >= 3 && (data[2].toInt() and 0xFF) == 0x01) {
                     return DecodeResult.FindPhoneTriggered
                 }
             }
-            0x04 -> { // BIND reply
+            0x04 -> { // BIND reply: err_code == 0 indicates success
                 if (key == 0x01) {
-                    val success = (data.size >= 3 && data[2].toInt() == 0) || data.size >= 2
+                    val success = data.size >= 3 && (data[2].toInt() and 0xFF) == 0
                     return DecodeResult.BindResult(success)
                 }
             }
-            0x06 -> { // Watch control events (camera shutter & music control)
+            0x06 -> { // Control events (verified A200-PROTOCOL.md: 06 01 = music, 06 02 = camera)
                 when (key) {
-                    0x01 -> return DecodeResult.CameraShutterTriggered
-                    0x02 -> {
+                    0x01 -> {
                         val action = if (data.size >= 3) data[2].toInt() and 0xFF else 0
                         return DecodeResult.MusicControlEvent(action)
                     }
+                    0x02 -> return DecodeResult.CameraShutterTriggered
                 }
             }
-            0x07 -> { // Watch initiated BLE event (per A200-PROTOCOL.md)
+            0x07 -> { // Watch initiated BLE event (verified from orangebrush/angelfit protocol_val.h)
                 when (key) {
                     0x40 -> return DecodeResult.DataUpdateNotify(data)
-                    0x01 -> { // Control event: cmd1 at byte 2 (1-5 music, 556-561 camera, 12/13 call)
-                        val cmd1 = if (data.size >= 3) data[2].toInt() and 0xFF else 0
+                    0x01 -> {
+                        val cmd1 = when {
+                            data.size >= 4 -> (data[2].toInt() and 0xFF) or ((data[3].toInt() and 0xFF) shl 8)
+                            data.size >= 3 -> data[2].toInt() and 0xFF
+                            else -> 0
+                        }
                         return when (cmd1) {
-                            in 1..5 -> DecodeResult.MusicControlEvent(cmd1)
+                            1, 2, 3, 4, 5, 8, 9 -> DecodeResult.MusicControlEvent(cmd1)
+                            6, 7 -> DecodeResult.CameraShutterTriggered
+                            12 -> DecodeResult.CallControlEvent(answer = true)
+                            13 -> DecodeResult.CallControlEvent(answer = false)
                             else -> DecodeResult.Unknown
                         }
                     }

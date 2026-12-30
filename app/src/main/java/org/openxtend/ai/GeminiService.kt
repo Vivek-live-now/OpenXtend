@@ -156,6 +156,11 @@ class GeminiService(private val context: Context) {
         if (apiKey.isBlank()) {
             return@withContext Result.failure(Exception("Gemini API key is not configured."))
         }
+        if (apiKey.startsWith("gen-lang-client", ignoreCase = true)) {
+            return@withContext Result.failure(
+                Exception("'$apiKey' is a Google Cloud Project ID, NOT an API key!\n\nPlease open https://aistudio.google.com/apikey and copy your Gemini API key.")
+            )
+        }
 
         val base64Audio = Base64.encodeToString(audioBytes, Base64.NO_WRAP)
         val nowText = currentLocalDateTime()

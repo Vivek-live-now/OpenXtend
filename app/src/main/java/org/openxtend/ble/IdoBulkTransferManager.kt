@@ -21,6 +21,7 @@ enum class TransferState {
 
 enum class IwfFormatKind(val label: String, val isHardwareSafe: Boolean) {
     NATIVE_IWF("Native iwf\\0 container", true),
+    NATIVE_IWF_FASTLZ("FastLZ .iwf.lz container (4B BE + level-2)", true),
     NATIVE_IWF_PREFIXED("Prefixed iwf\\0 container (+5B hdr)", true),
     SYNTHETIC_IWF1("Experimental IWF1 preview (NOT firmware-native)", false),
     UNKNOWN("Unknown binary (missing iwf\\0 magic)", false)
@@ -94,24 +95,43 @@ class IdoBulkTransferManager {
             if (matchesAt(data, 0, NATIVE_MAGIC)) {
                 val ver = readU16LE(data, 4)
                 val count = readU16LE(data, 6)
+                val tocEnd = 8L + count.toLong() * 40L
+                val tocNote = if (tocEnd > data.size) " (TRUNCATED TOC!)" else ""
                 return IwfValidationResult(
                     kind = IwfFormatKind.NATIVE_IWF,
                     headerVersion = ver,
                     fileCount = count,
                     magicOffset = 0,
-                    summary = "Native iwf\\0 v$ver • $count assets • ${data.size} B"
+                    summary = "Native iwf\\0 v$ver • $count assets • ${data.size} B$tocNote"
                 )
             }
             if (data.size >= 13 && matchesAt(data, 5, NATIVE_MAGIC)) {
                 val ver = readU16LE(data, 9)
                 val count = readU16LE(data, 11)
-                return IwfValidationResult(
-                    kind = IwfFormatKind.NATIVE_IWF_PREFIXED,
-                    headerVersion = ver,
-                    fileCount = count,
-                    magicOffset = 5,
-                    summary = "Prefixed native iwf\\0 v$ver • $count assets • ${data.size} B"
-                )
+                val b4 = data[4].toInt() and 0xFF
+                val beChunkLen = ((data[0].toLong() and 0xFFL) shl 24) or
+                    ((data[1].toLong() and 0xFFL) shl 16) or
+                    ((data[2].toLong() and 0xFFL) shl 8) or
+                    (data[3].toLong() and 0xFFL)
+                // FastLZ level-2 block: 4B BE chunk length + control byte (0x20..0x3F) + literal "iwf\0"
+                val isFastLz = beChunkLen in 12L..65536L && (b4 in 0x20..0x3F)
+                return if (isFastLz) {
+                    IwfValidationResult(
+                        kind = IwfFormatKind.NATIVE_IWF_FASTLZ,
+                        headerVersion = ver,
+                        fileCount = count,
+                        magicOffset = 5,
+                        summary = "FastLZ .iwf.lz (blk=${beChunkLen}B) v$ver • $count assets • ${data.size} B"
+                    )
+                } else {
+                    IwfValidationResult(
+                        kind = IwfFormatKind.NATIVE_IWF_PREFIXED,
+                        headerVersion = ver,
+                        fileCount = count,
+                        magicOffset = 5,
+                        summary = "Prefixed native iwf\\0 v$ver • $count assets • ${data.size} B"
+                    )
+                }
             }
             val headHex = data.take(8).joinToString(" ") { "%02X".format(it) }
             return IwfValidationResult(
@@ -317,8 +337,13 @@ class IdoBulkTransferManager {
         batchSize: Int = DEFAULT_BATCH_SIZE,
         paceDelayMs: Long = 10L,
         ackTimeoutMs: Long = 4000L,
-        sendSetFileInfo: Boolean = false
+        sendSetFileInfo: Boolean = false,
+        compression: Int = 0x02
     ): Boolean {
+        if (ackChannel != null) {
+            fail("Another D1 transfer is already in progress", fileName, targetSlot, 0, data.size)
+            return false
+        }
         cancelled = false
         lastAckHex = ""
 
@@ -332,7 +357,7 @@ class IdoBulkTransferManager {
             payload = data,
             chunkSize = chunkSize,
             fileName = fileName,
-            compression = 0x02
+            compression = compression
         )
         val dataFrameCount = (frames.size - 3).coerceAtLeast(0)
         val checksum = computeAdditiveChecksum(data)
@@ -364,7 +389,7 @@ class IdoBulkTransferManager {
             // 1b. Optional D1 08 SET_FILE_INFO (when watch advertises support_send_original_size_D1_08)
             if (sendSetFileInfo) {
                 checkCancelled()
-                val infoFrame = buildSetFileInfoFrame(data.size, fileName, compression = 0x02)
+                val infoFrame = buildSetFileInfoFrame(data.size, fileName, compression = compression)
                 if (!writeNormalSuspended(infoFrame)) {
                     fail("Failed writing D1 08 file info on 0x0AF6", fileName, targetSlot, 0, data.size)
                     return false
@@ -463,8 +488,17 @@ class IdoBulkTransferManager {
                     if (dataAck.size >= 11) {
                         val ackSum = readU32LE(dataAck, 3)
                         val ackOffset = readU32LE(dataAck, 7)
-                        if (ackSum == runningSum && ackOffset == bytesSent.toLong()) {
-                            // Exact verified match
+                        if (ackSum != runningSum || ackOffset != bytesSent.toLong()) {
+                            fail(
+                                "Batch checksum/offset mismatch at chunk ${i + 1}: " +
+                                    "watch(sum=0x${ackSum.toString(16)}, off=$ackOffset) != " +
+                                    "local(sum=0x${runningSum.toString(16)}, off=$bytesSent) [$lastAckHex]",
+                                fileName,
+                                targetSlot,
+                                bytesSent,
+                                data.size
+                            )
+                            return false
                         }
                     }
                     ackedBatches++

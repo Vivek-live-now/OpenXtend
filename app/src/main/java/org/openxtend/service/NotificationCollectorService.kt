@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import org.openxtend.model.ConnectionStatus
 import org.openxtend.model.NotificationApp
 
 class NotificationCollectorService : NotificationListenerService() {
@@ -49,6 +50,10 @@ class NotificationCollectorService : NotificationListenerService() {
             }
         }
 
+        fun clearRecentNotifications() {
+            _recentNotifications.value = emptyList()
+        }
+
         private fun isDuplicateAndRecord(pkg: String, title: String, text: String, nowMs: Long): Boolean {
             val key = "$pkg\u0000$title\u0000$text"
             synchronized(dedupLock) {
@@ -78,12 +83,21 @@ class NotificationCollectorService : NotificationListenerService() {
 
         val extras = sbn.notification?.extras ?: return
 
-        // Skip ongoing/foreground service notifications
-        val isOngoing = (sbn.notification.flags and Notification.FLAG_ONGOING_EVENT) != 0
-        if (isOngoing) return
+        // Skip ongoing/foreground service and group-summary notifications
+        val flags = sbn.notification.flags
+        if ((flags and Notification.FLAG_ONGOING_EVENT) != 0 ||
+            (flags and Notification.FLAG_GROUP_SUMMARY) != 0
+        ) return
 
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim() ?: ""
-        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim() ?: ""
+        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim()
+        val linesText = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+            ?.mapNotNull { it?.toString()?.trim()?.takeIf { line -> line.isNotEmpty() } }
+            ?.joinToString(" • ")
+        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: bigText?.takeIf { it.isNotEmpty() }
+            ?: linesText.orEmpty()
 
         if (title.isBlank() && text.isBlank()) return
 
@@ -107,6 +121,10 @@ class NotificationCollectorService : NotificationListenerService() {
         Log.d(TAG, "Forwarding notification: [$packageName -> ${app.title}] $title: $text (type=${app.typeId})")
 
         val bleManager = WatchSyncService.instance?.bleManager ?: return
+        if (bleManager.connectionStatus.value != ConnectionStatus.CONNECTED) {
+            Log.d(TAG, "Watch disconnected; skipping notification [$packageName] $title")
+            return
+        }
         bleManager.pushNotification(app.typeId, title, text)
         recordForwardedNotification(
             appName = app.title,
@@ -129,10 +147,10 @@ class NotificationCollectorService : NotificationListenerService() {
             lower.contains("linkedin") -> NotificationApp.LINKEDIN
             lower.contains("skype") -> NotificationApp.SKYPE
             lower.contains("calendar") || lower.contains(".ical") -> NotificationApp.CALENDAR
-            lower.contains("twitter") || lower == "com.x.android" || lower.contains(".x.android") || lower.contains("x.com") -> NotificationApp.TWITTER
+            lower.contains("twitter") || lower == "com.x.android" || lower.endsWith(".x.android") -> NotificationApp.TWITTER
             lower.contains("gmail") ||
-                lower.contains("email") ||
-                lower.contains("mail") ||
+                lower.contains(".email") ||
+                lower.contains(".mail") ||
                 lower.contains("outlook") ||
                 lower.contains("thunderbird") ||
                 lower.contains("protonmail") ||
@@ -141,9 +159,7 @@ class NotificationCollectorService : NotificationListenerService() {
                 lower.contains("mms") ||
                 lower.contains(".sms") ||
                 lower.startsWith("sms.") ||
-                lower.contains("google.android.apps.messaging") ||
-                lower.contains("dialer") ||
-                lower.contains("phone") -> NotificationApp.SMS
+                lower.contains("google.android.apps.messaging") -> NotificationApp.SMS
             else -> NotificationApp.GENERIC
         }
     }

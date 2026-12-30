@@ -20,8 +20,8 @@ enum class NotificationApp(val typeId: Int, val title: String) {
     LINKEDIN(11, "LinkedIn"),
     CALENDAR(12, "Calendar"),
     SKYPE(13, "Skype"),
-    TELEGRAM(8, "Telegram"), // Maps to instant messaging icon
-    GENERIC(1, "Notification")
+    TELEGRAM(0x17, "Telegram"),
+    GENERIC(0x18, "Notification")
 }
 
 data class WatchInfo(
@@ -42,8 +42,14 @@ data class WatchInfo(
     val liveStress: Int = 0,
     val sleepMinutes: Int = 0,
     val lastSyncEpoch: Long = 0L,
+    val lastHealthSyncEpoch: Long = 0L,
+    val lastHrUpdatedEpoch: Long = 0L,
+    val lastSpo2UpdatedEpoch: Long = 0L,
+    val lastStressUpdatedEpoch: Long = 0L,
+    val lastSleepUpdatedEpoch: Long = 0L,
     val lastSyncStatus: String = "",
-    val lastWeatherSummary: String = ""
+    val lastWeatherSummary: String = "",
+    val lastWeatherTempC: Int? = null
 )
 
 data class WatchSettings(
@@ -99,6 +105,12 @@ data class AudioPacketLogEntry(
     val hexPreview: String
 )
 
+data class VoiceQaEntry(
+    val timestampMs: Long,
+    val replyText: String,
+    val source: String = ""
+)
+
 data class WatchAudioDebugState(
     val streamState: AudioStreamState = AudioStreamState.IDLE,
     val isManualCapture: Boolean = false,
@@ -112,13 +124,16 @@ data class WatchAudioDebugState(
     val liveLevel: Float = 0f,
     val formatHint: String = "No audio captured yet",
     val liveMonitorEnabled: Boolean = true,
-    val debugOnlyMode: Boolean = true,
+    val debugOnlyMode: Boolean = false,
+    val speakReplyEnabled: Boolean = false,
+    val mirrorReplyToWatch: Boolean = true,
     val isPlayingBack: Boolean = false,
     val sampleRate: Int = 16000,
     val decodeMode: AudioDecodeMode = AudioDecodeMode.MSBC,
     val headerSkipPerPacket: Int = 0,
     val lastStatusNote: String = "",
     val lastGeminiReply: String = "",
+    val voiceHistory: List<VoiceQaEntry> = emptyList(),
     val recentPackets: List<AudioPacketLogEntry> = emptyList()
 )
 

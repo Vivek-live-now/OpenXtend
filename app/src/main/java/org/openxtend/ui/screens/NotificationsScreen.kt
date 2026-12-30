@@ -39,6 +39,7 @@ fun NotificationsScreen(
     onToggleApp: (NotificationApp, Boolean) -> Unit = { _, _ -> },
     onTestCallAlert: () -> Unit = {},
     onDismissCallAlert: () -> Unit = {},
+    onClearHistory: () -> Unit = {},
     recentNotifications: List<NotificationCollectorService.ForwardedNotification> = emptyList(),
     isDndActive: Boolean = false
 ) {
@@ -428,12 +429,25 @@ fun NotificationsScreen(
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace
                         )
-                        Text(
-                            text = "${recentNotifications.size}/25",
-                            color = TextSecondary,
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "${recentNotifications.size}/25",
+                                color = TextSecondary,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                            if (recentNotifications.isNotEmpty()) {
+                                TextButton(
+                                    onClick = onClearHistory,
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                ) {
+                                    Text("Clear", color = AccentRed, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(12.dp))

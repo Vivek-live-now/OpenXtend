@@ -70,13 +70,14 @@ fun ControlsScreen(
     onUpdateAlarm: (Int, Boolean, Int, Int) -> Unit = { _, _, _, _ -> },
     onToggleCameraMode: (Boolean) -> Unit = {},
     onFindWatch: () -> Unit = {},
+    onStopFindWatch: () -> Unit = {},
     onShutdownWatch: () -> Unit = {},
     onFactoryResetWatch: () -> Unit = {}
 ) {
     var showRebootDialog by remember { mutableStateOf(false) }
     var showShutdownDialog by remember { mutableStateOf(false) }
     var showFactoryResetDialog by remember { mutableStateOf(false) }
-    var cameraModeEnabled by remember { mutableStateOf(false) }
+    val cameraModeEnabled = settings.cameraModeEnabled
 
     var draftBrightness by remember(brightnessPercent) { mutableStateOf(brightnessPercent.coerceIn(10, 100).toFloat()) }
     var draftStepGoal by remember(stepGoal) { mutableStateOf(stepGoal.coerceIn(2000, 20000).toFloat()) }
@@ -433,14 +434,14 @@ fun ControlsScreen(
                     HourStepper(
                         label = "START",
                         hour = dndStartHour,
-                        enabled = isConnected,
+                        enabled = isConnected && dndEnabled,
                         onChangeHour = { newHour -> onUpdateDnd(dndEnabled, newHour, dndEndHour) },
                         modifier = Modifier.weight(1f)
                     )
                     HourStepper(
                         label = "END",
                         hour = dndEndHour,
-                        enabled = isConnected,
+                        enabled = isConnected && dndEnabled,
                         onChangeHour = { newHour -> onUpdateDnd(dndEnabled, dndStartHour, newHour) },
                         modifier = Modifier.weight(1f)
                     )
@@ -523,7 +524,6 @@ fun ControlsScreen(
                     checked = cameraModeEnabled,
                     enabled = isConnected,
                     onCheckedChange = { checked ->
-                        cameraModeEnabled = checked
                         onToggleCameraMode(checked)
                     }
                 )
@@ -541,25 +541,39 @@ fun ControlsScreen(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                Button(
-                    onClick = onFindWatch,
-                    enabled = isConnected,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = AccentCyan.copy(alpha = 0.16f),
-                        contentColor = AccentCyan,
-                        disabledContainerColor = SurfaceDark,
-                        disabledContentColor = TextSecondary
-                    ),
-                    border = BorderStroke(
-                        1.dp,
-                        if (isConnected) AccentCyan.copy(alpha = 0.4f) else SurfaceBorder
-                    ),
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.fillMaxWidth()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Default.Vibration, contentDescription = null)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Find Watch", fontWeight = FontWeight.Bold)
+                    Button(
+                        onClick = onFindWatch,
+                        enabled = isConnected,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = AccentCyan.copy(alpha = 0.16f),
+                            contentColor = AccentCyan,
+                            disabledContainerColor = SurfaceDark,
+                            disabledContentColor = TextSecondary
+                        ),
+                        border = BorderStroke(
+                            1.dp,
+                            if (isConnected) AccentCyan.copy(alpha = 0.4f) else SurfaceBorder
+                        ),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.Vibration, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Find Watch", fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = onStopFindWatch,
+                        enabled = isConnected,
+                        shape = RoundedCornerShape(8.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = AccentRed),
+                        border = BorderStroke(1.dp, if (isConnected) AccentRed.copy(alpha = 0.45f) else SurfaceBorder)
+                    ) {
+                        Text("Stop", fontWeight = FontWeight.Bold)
+                    }
                 }
 
                 SectionDivider()
@@ -753,7 +767,7 @@ private fun <T> OptionChipRow(
                 enabled = enabled,
                 color = when {
                     isSelected && enabled -> AccentCyan.copy(alpha = 0.2f)
-                    isSelected -> SurfaceDark
+                    isSelected -> SurfaceBorder.copy(alpha = 0.45f)
                     else -> SurfaceDark
                 },
                 border = BorderStroke(
@@ -847,6 +861,7 @@ private fun AlarmRow(
     var draftEnabled by remember(index, initialEnabled) { mutableStateOf(initialEnabled) }
     var draftHour by remember(index, initialHour) { mutableStateOf(initialHour.coerceIn(0, 23)) }
     var draftMinute by remember(index, initialMinute) { mutableStateOf(initialMinute.coerceIn(0, 59)) }
+    val isDirty = draftEnabled != initialEnabled || draftHour != initialHour || draftMinute != initialMinute
 
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -863,8 +878,8 @@ private fun AlarmRow(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Alarm ${index + 1}",
-                    color = if (enabled) TextPrimary else TextSecondary,
+                    text = "Alarm ${index + 1}" + if (isDirty) " • Unsaved" else "",
+                    color = if (isDirty) AccentGreen else if (enabled) TextPrimary else TextSecondary,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 14.sp
                 )

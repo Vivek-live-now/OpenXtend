@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.core.content.ContextCompat
@@ -112,7 +113,7 @@ class MainActivity : ComponentActivity() {
         checkAndRequestPermissions()
 
         val serviceIntent = Intent(this, WatchSyncService::class.java)
-        startService(serviceIntent)
+        ContextCompat.startForegroundService(this, serviceIntent)
         bindService(serviceIntent, serviceConnection, Context.BIND_AUTO_CREATE)
 
         setContent {
@@ -124,8 +125,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        syncService?.bleManager?.let { ble ->
+            ble.onFindPhoneRequested = { syncService?.startFindPhoneAlarm() }
+            ble.onCameraShutterTriggered = null
+            ble.onVoiceAssistantTriggered = null
+            ble.onStatusMessage = null
+        }
         if (isBoundState.value) {
             unbindService(serviceConnection)
+            isBoundState.value = false
         }
     }
 
@@ -152,6 +160,8 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun MainContent() {
+        val isBound by isBoundState
+        val stateHolder = rememberSaveableStateHolder()
         var currentTab by remember { mutableStateOf(MainTab.DASHBOARD) }
         val settingsRepo = remember { WatchSettingsRepository(applicationContext) }
         var settings by remember {
@@ -181,7 +191,7 @@ class MainActivity : ComponentActivity() {
                     isMetric = saved.isMetric,
                     isLeftWrist = saved.isLeftWrist,
                     antiLostEnabled = saved.antiLostEnabled,
-                    enabledNotificationApps = if (mappedApps.isEmpty()) NotificationApp.values().toSet() else mappedApps
+                    enabledNotificationApps = mappedApps
                 )
             )
         }
@@ -197,33 +207,46 @@ class MainActivity : ComponentActivity() {
         var weatherSummary by remember { mutableStateOf(weatherService.getLastWeatherSummary()) }
         val coroutineScope = rememberCoroutineScope()
 
-        val connectionStatus by (syncService?.bleManager?.connectionStatus?.collectAsState()
+        val boundService = if (isBound) syncService else null
+        val connectionStatus by (boundService?.bleManager?.connectionStatus?.collectAsState()
             ?: remember { mutableStateOf(ConnectionStatus.DISCONNECTED) })
-        val watchInfo by (syncService?.bleManager?.watchInfo?.collectAsState()
+        val watchInfo by (boundService?.bleManager?.watchInfo?.collectAsState()
             ?: remember { mutableStateOf(WatchInfo()) })
-        val discoveredDevices by (syncService?.bleManager?.discoveredDevices?.collectAsState()
+        val discoveredDevices by (boundService?.bleManager?.discoveredDevices?.collectAsState()
             ?: remember { mutableStateOf(emptyList()) })
-        val audioDebugState by (syncService?.bleManager?.audioDebugState?.collectAsState()
+        val audioDebugState by (boundService?.bleManager?.audioDebugState?.collectAsState()
             ?: remember { mutableStateOf(WatchAudioDebugState()) })
-        val gattSummary by (syncService?.bleManager?.gattSummary?.collectAsState()
+        val gattSummary by (boundService?.bleManager?.gattSummary?.collectAsState()
             ?: remember { mutableStateOf("Not discovered yet") })
-        val gattDump by (syncService?.bleManager?.gattDump?.collectAsState()
+        val gattDump by (boundService?.bleManager?.gattDump?.collectAsState()
             ?: remember { mutableStateOf("") })
-        val bulkTransferState by (syncService?.bleManager?.bulkTransferState?.collectAsState()
+        val bulkTransferState by (boundService?.bleManager?.bulkTransferState?.collectAsState()
             ?: remember { mutableStateOf(BulkTransferState()) })
-        val installedDials by (syncService?.bleManager?.installedDials?.collectAsState()
+        val installedDials by (boundService?.bleManager?.installedDials?.collectAsState()
             ?: remember { mutableStateOf(emptyList()) })
-        val dialListMaxSize by (syncService?.bleManager?.dialListMaxSize?.collectAsState()
+        val dialListMaxSize by (boundService?.bleManager?.dialListMaxSize?.collectAsState()
             ?: remember { mutableStateOf(0L) })
-        val dialListStatus by (syncService?.bleManager?.dialListStatus?.collectAsState()
+        val dialListStatus by (boundService?.bleManager?.dialListStatus?.collectAsState()
             ?: remember { mutableStateOf("Connect & tap Fetch Faces first") })
-        val isFetchingDials by (syncService?.bleManager?.isFetchingDials?.collectAsState()
+        val isFetchingDials by (boundService?.bleManager?.isFetchingDials?.collectAsState()
             ?: remember { mutableStateOf(false) })
-        val hasFetchedDials by (syncService?.bleManager?.hasFetchedDials?.collectAsState()
+        val hasFetchedDials by (boundService?.bleManager?.hasFetchedDials?.collectAsState()
             ?: remember { mutableStateOf(false) })
-        val isFindPhoneRinging by (syncService?.isFindPhoneRinging?.collectAsState()
+        val isFindPhoneRinging by (boundService?.isFindPhoneRinging?.collectAsState()
             ?: remember { mutableStateOf(false) })
         val recentNotifications by NotificationCollectorService.recentNotifications.collectAsState()
+
+        var dndNow by remember {
+            val cal = Calendar.getInstance()
+            mutableStateOf(settingsRepo.isCurrentlyInDnd(cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE)))
+        }
+        LaunchedEffect(settings.doNotDisturb, settings.dndStartHour, settings.dndEndHour) {
+            while (true) {
+                val cal = Calendar.getInstance()
+                dndNow = settingsRepo.isCurrentlyInDnd(cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE))
+                kotlinx.coroutines.delay(30_000L)
+            }
+        }
 
         Scaffold(
             bottomBar = {
@@ -251,20 +274,22 @@ class MainActivity : ComponentActivity() {
                     .fillMaxSize()
                     .padding(paddingValues)
             ) {
+                stateHolder.SaveableStateProvider(currentTab.name) {
                 when (currentTab) {
                     MainTab.DASHBOARD -> DashboardScreen(
                         connectionStatus = connectionStatus,
                         watchInfo = watchInfo,
                         discoveredDevices = discoveredDevices,
                         isFindPhoneRinging = isFindPhoneRinging,
-                        onStopFindPhone = { syncService?.stopFindPhoneAlarm() },
-                        onStartScan = { syncService?.bleManager?.startScan() },
-                        onStopScan = { syncService?.bleManager?.stopScan() },
-                        onConnectDevice = { device -> syncService?.bleManager?.connect(device) },
-                        onDisconnect = { syncService?.bleManager?.disconnect() },
-                        onPairWatch = { syncService?.bleManager?.pairWatch() },
-                        onSyncNow = { syncService?.bleManager?.syncWatch() },
-                        onFindWatch = { syncService?.bleManager?.findWatch() }
+                        onStopFindPhone = { boundService?.stopFindPhoneAlarm() },
+                        onStartScan = { boundService?.bleManager?.startScan() },
+                        onStopScan = { boundService?.bleManager?.stopScan() },
+                        onConnectDevice = { device -> boundService?.bleManager?.connect(device) },
+                        onDisconnect = { boundService?.bleManager?.disconnect() },
+                        onPairWatch = { boundService?.bleManager?.pairWatch() },
+                        onSyncNow = { boundService?.bleManager?.syncWatch(settings.continuousHr, settings.weatherEnabled) },
+                        onFindWatch = { boundService?.bleManager?.findWatch() },
+                        onStopFindWatch = { boundService?.bleManager?.stopFindWatch() }
                     )
                     MainTab.GEMINI -> GeminiScreen(
                         isConnected = (connectionStatus == ConnectionStatus.CONNECTED),
@@ -287,11 +312,24 @@ class MainActivity : ComponentActivity() {
                             syncService?.bleManager?.pushVoiceResponse(replyText)
                         },
                         onToggleLiveMonitor = { enabled ->
-                            syncService?.bleManager?.updateAudioDebugSettings(liveMonitorEnabled = enabled)
-                            if (!enabled) syncService?.audioPlayer?.stopLiveStream()
+                            settingsRepo.voiceLiveMonitor = enabled
+                            boundService?.bleManager?.updateAudioDebugSettings(liveMonitorEnabled = enabled)
+                            if (!enabled) boundService?.audioPlayer?.stopLiveStream()
                         },
                         onToggleDebugOnly = { enabled ->
-                            syncService?.bleManager?.updateAudioDebugSettings(debugOnlyMode = enabled)
+                            settingsRepo.voiceDebugOnly = enabled
+                            boundService?.bleManager?.updateAudioDebugSettings(debugOnlyMode = enabled)
+                        },
+                        onToggleSpeakReply = { enabled ->
+                            settingsRepo.speakReplyEnabled = enabled
+                            boundService?.bleManager?.updateAudioDebugSettings(speakReplyEnabled = enabled)
+                        },
+                        onToggleMirrorReply = { enabled ->
+                            settingsRepo.mirrorReplyToWatch = enabled
+                            boundService?.bleManager?.updateAudioDebugSettings(mirrorReplyToWatch = enabled)
+                        },
+                        onClearVoiceHistory = {
+                            boundService?.bleManager?.clearVoiceHistory()
                         },
                         onChangeSampleRate = { rate ->
                             syncService?.bleManager?.updateAudioDebugSettings(sampleRate = rate)
@@ -483,22 +521,23 @@ class MainActivity : ComponentActivity() {
                             syncService?.bleManager?.setCameraMode(enabled)
                         },
                         onFindWatch = {
-                            syncService?.bleManager?.findWatch()
+                            boundService?.bleManager?.findWatch()
+                        },
+                        onStopFindWatch = {
+                            boundService?.bleManager?.stopFindWatch()
                         },
                         onShutdownWatch = {
-                            syncService?.bleManager?.shutdownWatch()
+                            boundService?.bleManager?.shutdownWatch()
                         },
                         onFactoryResetWatch = {
-                            syncService?.bleManager?.factoryResetWatch()
+                            boundService?.bleManager?.factoryResetWatch()
                         }
                     )
                     MainTab.ALERTS -> {
-                        val cal = Calendar.getInstance()
-                        val dndNow = settingsRepo.isCurrentlyInDnd(cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE))
                         NotificationsScreen(
                             isConnected = (connectionStatus == ConnectionStatus.CONNECTED),
                             onSendTestNotification = { app ->
-                                syncService?.bleManager?.pushNotification(
+                                boundService?.bleManager?.pushNotification(
                                     typeId = app.typeId,
                                     sender = "OpenXtend",
                                     message = "Test ${app.title} alert on boAt Xtend!"
@@ -515,10 +554,13 @@ class MainActivity : ComponentActivity() {
                                 settingsRepo.enabledNotificationAppNames = updated.map { it.name }.toSet()
                             },
                             onTestCallAlert = {
-                                syncService?.bleManager?.pushCallAlert("OpenXtend Call")
+                                boundService?.bleManager?.pushCallAlert("OpenXtend Call")
                             },
                             onDismissCallAlert = {
-                                syncService?.bleManager?.dismissCall()
+                                boundService?.bleManager?.dismissCall()
+                            },
+                            onClearHistory = {
+                                NotificationCollectorService.clearRecentNotifications()
                             },
                             recentNotifications = recentNotifications,
                             isDndActive = dndNow
@@ -529,6 +571,7 @@ class MainActivity : ComponentActivity() {
                         watchSteps = watchInfo.liveSteps,
                         watchHeartRate = watchInfo.liveHeartRate,
                         watchBattery = watchInfo.batteryPercent,
+                        watchTempC = watchInfo.lastWeatherTempC,
                         transferState = bulkTransferState,
                         installedDials = installedDials,
                         dialListStatus = dialListStatus,
@@ -536,23 +579,28 @@ class MainActivity : ComponentActivity() {
                         isFetchingDials = isFetchingDials,
                         hasFetchedDials = hasFetchedDials,
                         onFetchDials = {
-                            syncService?.bleManager?.fetchWatchFaces()
+                            boundService?.bleManager?.fetchWatchFaces()
                         },
                         onSwitchDial = { name ->
-                            syncService?.bleManager?.switchWatchFace(name)
+                            boundService?.bleManager?.switchWatchFace(name)
                         },
-                        onFlashBytes = { fileName, data, targetSlot, sendSetFileInfo ->
-                            syncService?.bleManager?.flashWatchFace(
+                        onFlashBytes = { fileName, data, targetSlot, sendSetFileInfo, compression ->
+                            boundService?.bleManager?.flashWatchFace(
                                 fileName = fileName,
                                 data = data,
                                 targetSlot = targetSlot,
-                                sendSetFileInfo = sendSetFileInfo
+                                sendSetFileInfo = sendSetFileInfo,
+                                compression = compression
                             )
                         },
                         onCancelFlash = {
-                            syncService?.bleManager?.cancelWatchFaceTransfer()
+                            boundService?.bleManager?.cancelWatchFaceTransfer()
+                        },
+                        onDismissTransfer = {
+                            boundService?.bleManager?.bulkTransferManager?.reset()
                         }
                     )
+                }
                 }
             }
         }

@@ -94,8 +94,16 @@ class IdoPacketEncoderTest {
             assertEquals((idx + 1).toByte(), frame[3])
         }
 
-        // First frame payload check
+        // First frame payload check: [type, message_len, phone_len, sender_len]
+        val expectedMsgLen = "Hello from OpenXtend on boAt Xtend!".toByteArray(Charsets.UTF_8).size
+        val expectedSenderLen = "Alice".toByteArray(Charsets.UTF_8).size
         assertEquals(8.toByte(), frames[0][4]) // type WhatsApp
+        assertEquals(expectedMsgLen.toByte(), frames[0][5]) // message_len ONLY (NOT sender + message)
+        assertEquals(0.toByte(), frames[0][6]) // phone_len
+        assertEquals(expectedSenderLen.toByte(), frames[0][7]) // sender_len
+
+        // Call end uses 0x05 0x02 0x01 per ID115Support
+        assertArrayEquals(byteArrayOf(0x05, 0x02, 0x01), IdoPacketEncoder.buildCallEnd())
     }
 
     @Test

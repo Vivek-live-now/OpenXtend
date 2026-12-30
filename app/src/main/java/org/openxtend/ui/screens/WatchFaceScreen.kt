@@ -66,6 +66,7 @@ fun WatchFaceScreen(
     watchSteps: Int = 0,
     watchHeartRate: Int = 0,
     watchBattery: Int = 0,
+    watchTempC: Int? = null,
     transferState: BulkTransferState = BulkTransferState(),
     installedDials: List<WatchDialEntry> = emptyList(),
     dialListStatus: String = "Connect & tap Fetch Faces first",
@@ -74,8 +75,9 @@ fun WatchFaceScreen(
     dialListMaxSize: Long = 0L,
     onFetchDials: (() -> Unit)? = null,
     onSwitchDial: ((String) -> Unit)? = null,
-    onFlashBytes: ((fileName: String, data: ByteArray, targetSlot: String, sendSetFileInfo: Boolean) -> Unit)? = null,
-    onCancelFlash: (() -> Unit)? = null
+    onFlashBytes: ((fileName: String, data: ByteArray, targetSlot: String, sendSetFileInfo: Boolean, compression: Int) -> Unit)? = null,
+    onCancelFlash: (() -> Unit)? = null,
+    onDismissTransfer: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -87,6 +89,7 @@ fun WatchFaceScreen(
     var isWorking by remember { mutableStateOf(false) }
     var selectedTargetSlot by remember { mutableStateOf("") }
     var sendD1SetFileInfo by remember { mutableStateOf(false) }
+    var d1Compression by remember { mutableIntStateOf(0x02) }
     var pendingUnsafeFile by remember { mutableStateOf<Triple<String, ByteArray, String>?>(null) }
 
     LaunchedEffect(installedDials) {
@@ -96,11 +99,12 @@ fun WatchFaceScreen(
         }
     }
 
-    val hasLiveTelemetry = watchSteps > 0 || watchHeartRate > 0 || watchBattery > 0
+    val allLiveTelemetry = watchSteps > 0 && watchHeartRate > 0 && watchBattery > 0 && watchTempC != null
+    val anyLiveTelemetry = watchSteps > 0 || watchHeartRate > 0 || watchBattery > 0 || watchTempC != null
     val displaySteps = if (watchSteps > 0) watchSteps else 6842
     val displayHr = if (watchHeartRate > 0) watchHeartRate else 74
     val displayBattery = if (watchBattery > 0) watchBattery else 86
-    val displayTempC = 27
+    val displayTempC = watchTempC ?: 27
 
     val isTransferring = transferState.state in setOf(
         TransferState.PREPARING,
@@ -117,7 +121,7 @@ fun WatchFaceScreen(
         }
     }
 
-    val previewBitmap = remember(config, clockTick, displaySteps, displayHr, displayBattery) {
+    val previewBitmap = remember(config, clockTick, displaySteps, displayHr, displayBattery, displayTempC) {
         WatchFaceGenerator.renderPreviewBitmap(
             config = config,
             steps = displaySteps,
@@ -153,8 +157,12 @@ fun WatchFaceScreen(
                     pendingUnsafeFile = Triple(fileName, bytes, validation.summary)
                 } else {
                     val slot = selectedTargetSlot.ifBlank { installedDials.lastOrNull()?.name.orEmpty() }
-                    actionMessage = "Verified ${validation.summary}. Uploading to replace ${slot.ifBlank { "default slot" }}..." to false
-                    onFlashBytes(fileName, bytes, slot, sendD1SetFileInfo)
+                    val sizeKb = (bytes.size + 1023) / 1024
+                    val sizeNote = if (dialListMaxSize > 0L && sizeKb > dialListMaxSize) {
+                        " (WARNING: ${sizeKb}KB > max=${dialListMaxSize}KB!)"
+                    } else ""
+                    actionMessage = "Verified ${validation.summary}$sizeNote. Uploading to replace ${slot.ifBlank { "default slot" }}..." to false
+                    onFlashBytes(fileName, bytes, slot, sendD1SetFileInfo, d1Compression)
                 }
             } catch (e: Exception) {
                 actionMessage = "File read failed: ${e.message}" to true
@@ -187,7 +195,7 @@ fun WatchFaceScreen(
                     fontFamily = FontFamily.Monospace
                 )
                 Text(
-                    text = "240×240 OLED • .IWF SIDELOADER",
+                    text = "240×280 (ID206) • .IWF / .IWF.LZ SIDELOADER",
                     color = TextSecondary,
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace
@@ -240,7 +248,11 @@ fun WatchFaceScreen(
                 )
                 Text(
                     text = "${config.name.uppercase()} • ${config.style.displayName.uppercase()} • " +
-                        if (hasLiveTelemetry) "LIVE WATCH DATA" else "PREVIEW DATA",
+                        when {
+                            allLiveTelemetry -> "LIVE WATCH DATA"
+                            anyLiveTelemetry -> "LIVE + PREVIEW FALLBACKS"
+                            else -> "PREVIEW DATA"
+                        },
                     color = TextSecondary,
                     fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace,
@@ -255,7 +267,8 @@ fun WatchFaceScreen(
             TransferProgressCard(
                 transferState = transferState,
                 isTransferring = isTransferring,
-                onCancel = onCancelFlash
+                onCancel = onCancelFlash,
+                onDismiss = onDismissTransfer
             )
         }
 
@@ -394,6 +407,32 @@ fun WatchFaceScreen(
                         uncheckedTrackColor = SurfaceDark,
                         uncheckedBorderColor = SurfaceBorder
                     )
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "D1 type:",
+                    color = TextSecondary,
+                    fontSize = 10.5.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+                StudioToggleChip(
+                    label = "0x02 FastLZ (.iwf.lz)",
+                    selected = d1Compression == 0x02,
+                    accent = AccentCyan,
+                    modifier = Modifier.weight(1f),
+                    onClick = { d1Compression = 0x02 }
+                )
+                StudioToggleChip(
+                    label = "0x00 Raw (.iwf)",
+                    selected = d1Compression == 0x00,
+                    accent = AccentCyan,
+                    modifier = Modifier.weight(1f),
+                    onClick = { d1Compression = 0x00 }
                 )
             }
         }
@@ -774,7 +813,7 @@ fun WatchFaceScreen(
                                     } else {
                                         val slot = selectedTargetSlot.ifBlank { installedDials.lastOrNull()?.name.orEmpty() }
                                         actionMessage = "Flashing experimental $fileName (${bytes.size} B) on 0x0AF6..." to false
-                                        onFlashBytes(fileName, bytes, slot, sendD1SetFileInfo)
+                                        onFlashBytes(fileName, bytes, slot, sendD1SetFileInfo, d1Compression)
                                     }
                                 }
                             }
@@ -804,11 +843,12 @@ fun WatchFaceScreen(
                     },
                     confirmButton = {
                         TextButton(
+                            enabled = isConnected && onFlashBytes != null,
                             onClick = {
                                 pendingUnsafeFile = null
                                 val slot = selectedTargetSlot.ifBlank { installedDials.lastOrNull()?.name.orEmpty() }
                                 actionMessage = "Sending unverified $fileName (${bytes.size} B)..." to false
-                                onFlashBytes?.invoke(fileName, bytes, slot, sendD1SetFileInfo)
+                                onFlashBytes?.invoke(fileName, bytes, slot, sendD1SetFileInfo, d1Compression)
                             }
                         ) {
                             Text("Force Send", color = AccentRed, fontWeight = FontWeight.Bold)
@@ -843,11 +883,12 @@ fun WatchFaceScreen(
             Spacer(modifier = Modifier.height(10.dp))
 
             Text(
-                text = "• Transport: Verified D1 on 0x0AF6 write / 0x0AF7 ACK-checked\n" +
-                    "• Slots: Fetch via V3 0x0006, switch/replace via V3 0x0008\n" +
-                    "• Checksum: Additive u32 LE byte sum (NOT CRC32) • Zero cloud",
+                text = "• Native format: CloudDialMake flat iwf\\0 + 40B TOC + RAW\\0 RGB565 BE\n" +
+                    "• FastLZ (.iwf.lz): 4B BE chunk len + level-2 block (D1 type=0x02)\n" +
+                    "• Safety: boAt Xtend V15 (ID206/207) returned D1 01 0E (ERROR_NULL) without HCI capture; keep watch charged & do NOT retry failed D1 sessions\n" +
+                    "• Checksum: Additive u32 LE byte sum (NOT CRC32) • Batch ACK verified",
                 color = TextSecondary,
-                fontSize = 10.5.sp,
+                fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace
             )
         }
@@ -910,7 +951,8 @@ private fun WatchBezelPreview(
 private fun TransferProgressCard(
     transferState: BulkTransferState,
     isTransferring: Boolean,
-    onCancel: (() -> Unit)?
+    onCancel: (() -> Unit)?,
+    onDismiss: (() -> Unit)? = null
 ) {
     val accent = when (transferState.state) {
         TransferState.COMPLETE -> AccentGreen
@@ -982,6 +1024,22 @@ private fun TransferProgressCard(
                         Text(
                             text = "CANCEL",
                             color = AccentRed,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                } else if (!isTransferring && onDismiss != null &&
+                    (transferState.state == TransferState.COMPLETE || transferState.state == TransferState.ERROR)
+                ) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    TextButton(
+                        onClick = onDismiss,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "DISMISS",
+                            color = TextSecondary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace
