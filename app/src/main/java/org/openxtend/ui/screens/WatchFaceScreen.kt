@@ -998,10 +998,10 @@ fun WatchFaceScreen(
                             else -> selectedTargetSlot.ifBlank { "custom1$ext" }
                         }
                         Text(
-                            "Builds a CloudDialMake-exact 240×280 native `iwf\\0` analog face (RAW\\0 RGB565 BE + 4bpp hands) and uploads with:\n" +
+                            "Builds a native 240×280 `iwf\\0` watch face for \"${config.style.displayName}\" (CloudDialMake + 1024 B FastLZ) and uploads with:\n" +
                                 "• fileType=0x${"%02X".format(d1FileType)}, comp=0x${"%02X".format(d1Compression)}, name=$pName, blk=${fastLzBlockSize}B\n" +
                                 "• targetSlot=${selectedTargetSlot.ifBlank { "(none)" }}\n\n" +
-                                "Ensure a watch-face slot is free (D1 01 0E = full storage!) and D1 08 stays OFF on fw 15. Keep watch charged & close to phone.",
+                                "Ensure a watch-face slot is free (use the trash icon if D1 01 0E appears) and keep D1 08 OFF on fw 15.",
                             color = TextPrimary,
                             fontSize = 12.5.sp
                         )
@@ -1078,7 +1078,7 @@ fun WatchFaceScreen(
             }
 
             Text(
-                text = "Note: \"Flash Native\" compiles the verified 240×280 analog template with your chosen colors & label. (Experimental IWF1 flashing was removed because firmware rejects it with D1 02 09.)",
+                text = "All 4 styles (Digital Stacked, Digital Center, HUD Tactical, Analog Classic) compile to native 240×280 iwf\\0 layouts with live watch time, date, weekday & steps!",
                 color = TextSecondary,
                 fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace,

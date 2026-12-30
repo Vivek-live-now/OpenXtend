@@ -137,6 +137,39 @@ class NativeIwfBuilderTest {
     }
 
     @Test
+    fun buildDigitalBundleProducesValidNativeIwfWithFontAndWeekEntries() {
+        val w = 24
+        val h = 28
+        val bg = IntArray(w * h) { 0xFF000000.toInt() }
+        val prev = IntArray(16 * 18) { 0xFF00E5FF.toInt() }
+        val glyph = NativeIwfBuilder.encodeRawImage(
+            width = 4,
+            height = 6,
+            argbPixels = IntArray(24) { idx -> if (idx % 2 == 0) 0xFFFFFFFF.toInt() else 0x00FFFFFF }
+        )
+        val iwfJson = """{"version":1,"clouddialversion":3,"preview":"preview.png","name":"digtest","bkground":"bg.png","item":[{"widget":"custom","type":"hour","x":0,"y":0,"w":8,"h":6,"fgcolor":"0xFF00E5FF","font":"num_big","fontnum":10}]}"""
+        val fontJson = """{"item":[{"name":"num_big","bpp":16,"format":"png"}]}"""
+
+        val bundle = NativeIwfBuilder.buildDigitalBundle(
+            baseName = "digtest",
+            iwfJson = iwfJson,
+            fontJson = fontJson,
+            width = w,
+            height = h,
+            bgArgb = bg,
+            previewWidth = 16,
+            previewHeight = 18,
+            previewArgb = prev,
+            extraRawEntries = (0..9).map { "num_big_$it" to glyph }
+        )
+
+        assertEquals(14, bundle.fileCount) // iwf.json, font.json, bg, preview + 10 digits
+        assertEquals(IwfFormatKind.NATIVE_IWF, IdoBulkTransferManager.validateIwfContainer(bundle.rawIwf).kind)
+        assertEquals(IwfFormatKind.NATIVE_IWF_FASTLZ, IdoBulkTransferManager.validateIwfContainer(bundle.compressedIwfLz).kind)
+        assertArrayEquals(bundle.rawIwf, FastLz.decompressBlocks(bundle.compressedIwfLz))
+    }
+
+    @Test
     fun describeD1ErrorReportsStorageFullAndChunkBlockHints() {
         val e0e = IdoBulkTransferManager.describeD1Error(0x01, 0x0E)
         assertTrue(e0e.contains("0x0E") && e0e.contains("FULL", ignoreCase = true))
