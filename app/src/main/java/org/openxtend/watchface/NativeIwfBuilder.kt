@@ -54,6 +54,7 @@ object NativeIwfBuilder {
     const val TOC_NAME_MAX = 30
     const val RAW_HEADER_SIZE = 16
     const val FORMAT_ARGB565 = 0x85
+    const val FORMAT_MONO4 = 102
     const val ALPHA_NONE = 0x00
     const val ALPHA_MONO4 = 0x66
 
@@ -121,6 +122,56 @@ object NativeIwfBuilder {
     }
 
     /**
+     * Pure-Kotlin `MONO4` (`format = 102`, 4bpp grayscale) encoder matching
+     * `CloudDialMake/bitmap_tool.c`'s `get_mono4_pixel_buff`:
+     * - 16 B LE header: `"RAW\0"`, `w:u16`, `h:u16`, `format:u8 (102)`, `alpha_format:u8 (0)`,
+     *   2 B pad, `alpha_data_start_offset:u32 (0)`
+     * - High nibble = even x, low nibble = odd x.
+     */
+    fun encodeMono4Image(
+        width: Int,
+        height: Int,
+        argbPixels: IntArray
+    ): ByteArray {
+        require(width > 0 && height > 0) { "Invalid MONO4 image dimensions ${width}x$height" }
+        require(argbPixels.size == width * height) { "Pixel buffer size mismatch" }
+        val rowBytes = (width + 1) / 2
+        val out = ByteArray(RAW_HEADER_SIZE + rowBytes * height)
+        out[0] = 'R'.code.toByte()
+        out[1] = 'A'.code.toByte()
+        out[2] = 'W'.code.toByte()
+        out[3] = 0x00
+        writeU16LE(out, 4, width)
+        writeU16LE(out, 6, height)
+        out[8] = FORMAT_MONO4.toByte()
+        out[9] = ALPHA_NONE.toByte()
+        out[10] = 0x00
+        out[11] = 0x00
+        writeU32LE(out, 12, 0)
+
+        fun luma(px: Int): Int {
+            val a = (px ushr 24) and 0xFF
+            val r = (((px ushr 16) and 0xFF) * a) / 255
+            val g = (((px ushr 8) and 0xFF) * a) / 255
+            val b = ((px and 0xFF) * a) / 255
+            return ((r * 30 + g * 59 + b * 11) / 100).coerceIn(0, 255)
+        }
+
+        var off = RAW_HEADER_SIZE
+        for (y in 0 until height) {
+            val rowBase = y * width
+            var x = 0
+            while (x < width) {
+                val g0 = luma(argbPixels[rowBase + x])
+                val g1 = if (x + 1 < width) luma(argbPixels[rowBase + x + 1]) else 0
+                out[off++] = ((g0 and 0xF0) or ((g1 ushr 4) and 0x0F)).toByte()
+                x += 2
+            }
+        }
+        return out
+    }
+
+    /**
      * Pure-Kotlin flat `iwf\0` container packer matching `CloudDialMake/make_watch_face.cpp`.
      */
     fun packIwfContainer(entries: List<Pair<String, ByteArray>>): ByteArray {
@@ -149,6 +200,56 @@ object NativeIwfBuilder {
             System.arraycopy(blob, 0, out, dataOff, blob.size)
             tocOff += TOC_ENTRY_SIZE
             dataOff += blob.size
+        }
+        return out
+    }
+
+    /**
+     * Pure-Kotlin `MONO4` (`format = 102`, 4bpp grayscale) encoder matching
+     * `CloudDialMake/bitmap_tool.c`'s `get_mono4_pixel_buff`:
+     * - 16 B LE header: `"RAW\0"`, `w:u16`, `h:u16`, `format:u8 (102)`, `alpha_format:u8 (0)`,
+     *   2 B pad, `alpha_data_start_offset:u32 (0)`
+     * - High nibble = even x, low nibble = odd x.
+     */
+    fun encodeMono4Image(
+        width: Int,
+        height: Int,
+        argbPixels: IntArray
+    ): ByteArray {
+        require(width > 0 && height > 0) { "Invalid MONO4 image dimensions ${width}x$height" }
+        require(argbPixels.size == width * height) { "Pixel buffer size mismatch" }
+        val rowBytes = (width + 1) / 2
+        val out = ByteArray(RAW_HEADER_SIZE + rowBytes * height)
+        out[0] = 'R'.code.toByte()
+        out[1] = 'A'.code.toByte()
+        out[2] = 'W'.code.toByte()
+        out[3] = 0x00
+        writeU16LE(out, 4, width)
+        writeU16LE(out, 6, height)
+        out[8] = FORMAT_MONO4.toByte()
+        out[9] = ALPHA_NONE.toByte()
+        out[10] = 0x00
+        out[11] = 0x00
+        writeU32LE(out, 12, 0)
+
+        fun luma(px: Int): Int {
+            val a = (px ushr 24) and 0xFF
+            val r = (((px ushr 16) and 0xFF) * a) / 255
+            val g = (((px ushr 8) and 0xFF) * a) / 255
+            val b = ((px and 0xFF) * a) / 255
+            return ((r * 30 + g * 59 + b * 11) / 100).coerceIn(0, 255)
+        }
+
+        var off = RAW_HEADER_SIZE
+        for (y in 0 until height) {
+            val rowBase = y * width
+            var x = 0
+            while (x < width) {
+                val g0 = luma(argbPixels[rowBase + x])
+                val g1 = if (x + 1 < width) luma(argbPixels[rowBase + x + 1]) else 0
+                out[off++] = ((g0 and 0xF0) or ((g1 ushr 4) and 0x0F)).toByte()
+                x += 2
+            }
         }
         return out
     }
@@ -888,7 +989,10 @@ object NativeIwfBuilder {
             for (d in 0..9) {
                 extraEntries.add("num_wx_$d" to renderColoredGlyphRaw(d.toString(), smW, smH, 13.5f, boldMono, statWxTop, statWxBot, shadow, 0))
             }
-            items.add("""{"widget":"custom","type":"weather","x":$wxX,"y":$wxY,"w":36,"h":$smH,"fgcolor":"0xFFFFFFFF","fgrender":"0x0","align":"left","font":"num_wx","fontnum":10}""")
+            extraEntries.add("num_wx_10" to renderColoredGlyphRaw("-", 8, smH, 13.5f, boldMono, statWxTop, statWxBot, shadow, 0))
+            extraEntries.add("num_wx_11" to renderColoredGlyphRaw("°C", 18, smH, 12f, boldMono, statWxTop, statWxBot, shadow, 0))
+            extraEntries.add("num_wx_12" to renderColoredGlyphRaw("°F", 18, smH, 12f, boldMono, statWxTop, statWxBot, shadow, 0))
+            items.add("""{"widget":"custom","type":"weather","x":$wxX,"y":$wxY,"w":46,"h":$smH,"fgcolor":"0xFFFFFFFF","fgrender":"0x0","align":"left","style":2,"font":"num_wx","fontnum":13}""")
         }
 
         // Native firmware progressbar (verified in witch2.iwf)
@@ -993,26 +1097,36 @@ object NativeIwfBuilder {
         val h = ID206_HEIGHT
         val cx = w / 2f
         val cy = h / 2f
+        val safeName = WatchFaceGenerator.sanitizeFileName(config.name.ifBlank { "openxtend1" })
+            .take(16)
+            .ifBlank { "custom1" }
         val primary = parseColorSafe(config.primaryColorHex, Color.rgb(0, 229, 255))
         val secondary = parseColorSafe(config.secondaryColorHex, Color.rgb(240, 244, 248))
         val bgTop = parseColorSafe(config.bgTopHex, Color.rgb(6, 10, 16))
         val bgBottom = parseColorSafe(config.bgBottomHex, Color.BLACK)
+        val boldMono = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        val heartRed = Color.rgb(255, 88, 110)
+        val flameOrange = Color.rgb(255, 168, 76)
+        val distCyan = Color.rgb(100, 232, 255)
+
+        val showDate = WatchFaceWidget.DATE in config.enabledWidgets
+        val showSteps = WatchFaceWidget.STEPS in config.enabledWidgets
+        val showHr = WatchFaceWidget.HEART_RATE in config.enabledWidgets
+        val showBattery = WatchFaceWidget.BATTERY in config.enabledWidgets
+        val showWeather = WatchFaceWidget.WEATHER in config.enabledWidgets
+        val showCalories = WatchFaceWidget.CALORIES in config.enabledWidgets
+        val showDistance = WatchFaceWidget.DISTANCE in config.enabledWidgets
 
         val bgBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bgBmp)
-        canvas.drawRect(
-            0f, 0f, w.toFloat(), h.toFloat(),
-            Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = LinearGradient(0f, 0f, 0f, h.toFloat(), bgTop, bgBottom, Shader.TileMode.CLAMP)
-            }
-        )
+        drawBgGradient(canvas, w, h, bgTop, bgBottom)
 
         val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = 2f
-            color = Color.argb(120, Color.red(primary), Color.green(primary), Color.blue(primary))
+            color = withAlpha(primary, 120)
         }
-        canvas.drawCircle(cx, cy, 104f, ringPaint)
+        canvas.drawCircle(cx, cy, 102f, ringPaint)
 
         // 12 hour markers
         val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -1021,8 +1135,8 @@ object NativeIwfBuilder {
         for (i in 0 until 12) {
             val angle = Math.toRadians((i * 30 - 90).toDouble())
             val major = i % 3 == 0
-            val rOuter = 98f
-            val rInner = if (major) 82f else 89f
+            val rOuter = 96f
+            val rInner = if (major) 80f else 87f
             tickPaint.strokeWidth = if (major) 3.5f else 2f
             tickPaint.color = if (major) primary else secondary
             canvas.drawLine(
@@ -1035,35 +1149,148 @@ object NativeIwfBuilder {
         }
 
         val label = config.customLabel.trim().take(12).uppercase().ifBlank { "OPENXTEND" }
-        canvas.drawText(
-            label,
-            cx,
-            cy - 44f,
-            Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = primary
-                textSize = 14f
-                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-                textAlign = Paint.Align.CENTER
-                letterSpacing = 0.08f
+        canvas.drawText(label, cx, cy - 44f, labelPaint(13f, primary, boldMono, 0.08f))
+
+        // Subtle complication icons on analog canvas
+        if (showDate) {
+            val dateBox = RectF(146f, 129f, 204f, 151f)
+            canvas.drawRoundRect(dateBox, 5f, 5f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(160, 18, 24, 34) })
+            canvas.drawRoundRect(dateBox, 5f, 5f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE; strokeWidth = 1f; color = withAlpha(primary, 130)
+            })
+        }
+        if (showBattery) drawMiniBatteryFrame(canvas, 166f, 17f, secondary)
+        if (showSteps) drawFootprintIcon(canvas, 22f, 256f, primary)
+        if (showHr) drawHeartIcon(canvas, 102f, 256f, heartRed)
+        if (showCalories) drawFlameIcon(canvas, 174f, 256f, flameOrange)
+        else if (showWeather) drawSunIcon(canvas, 174f, 256f, secondary)
+        else if (showDistance) drawPinIcon(canvas, 174f, 256f, distCyan)
+
+        // Complication glyphs (same RGB565 BE baked style as digital faces)
+        val pTop = lightenColor(primary, 0.35f)
+        val pBot = darkenColor(primary, 0.14f)
+        val sTop = lightenColor(secondary, 0.25f)
+        val sBot = darkenColor(secondary, 0.10f)
+        val shadow = Color.argb(170, 0, 0, 0)
+        val smW = 10; val smH = 16
+
+        val fontItems = mutableListOf<String>()
+        val extraEntries = mutableListOf<Pair<String, ByteArray>>()
+        val items = mutableListOf<String>()
+
+        if (showDate) {
+            fontItems.add("""{"name":"num_date","bpp":16,"format":"png"}""")
+            for (d in 0..9) {
+                extraEntries.add("num_date_$d" to renderColoredGlyphRaw(d.toString(), smW, smH, 13f, boldMono, pTop, pBot, shadow, 0))
             }
-        )
+            extraEntries.add("num_date_10" to renderColoredGlyphRaw("/", 8, smH, 13f, boldMono, pTop, pBot, shadow, 0))
+            items.add("""{"widget":"custom","type":"date","x":150,"y":132,"w":50,"h":$smH,"fgcolor":"0xFFFFFFFF","fgrender":"0x0","align":"center","style":1,"font":"num_date","fontnum":11}""")
+
+            fontItems.add("""{"name":"week","bpp":16,"format":"png"}""")
+            listOf(
+                "week_en_sun" to "SUN", "week_en_mon" to "MON", "week_en_tue" to "TUE",
+                "week_en_wed" to "WED", "week_en_thur" to "THU", "week_en_fri" to "FRI",
+                "week_en_sat" to "SAT"
+            ).forEach { (k, txt) ->
+                extraEntries.add(k to renderColoredGlyphRaw(txt, 40, smH, 12.5f, boldMono, sTop, sBot, shadow, 0))
+            }
+            items.add("""{"widget":"custom","type":"week","x":16,"y":10,"w":40,"h":$smH,"fgcolor":"0xFFFFFFFF","fgrender":"0x0","align":"left","style":0,"font":"week","fontnum":7}""")
+        }
+        if (showBattery) {
+            fontItems.add("""{"name":"num_bat","bpp":16,"format":"png"}""")
+            for (d in 0..9) {
+                extraEntries.add("num_bat_$d" to renderColoredGlyphRaw(d.toString(), smW, smH, 13f, boldMono, sTop, sBot, shadow, 0))
+            }
+            extraEntries.add("num_bat_10" to renderColoredGlyphRaw("%", 12, smH, 12.5f, boldMono, sTop, sBot, shadow, 0))
+            items.add("""{"widget":"custom","type":"battery","x":184,"y":10,"w":46,"h":$smH,"fgcolor":"0xFFFFFFFF","fgrender":"0x0","align":"right","font":"num_bat","fontnum":11}""")
+        }
+        if (showSteps) {
+            fontItems.add("""{"name":"num_step","bpp":16,"format":"png"}""")
+            for (d in 0..9) {
+                extraEntries.add("num_step_$d" to renderColoredGlyphRaw(d.toString(), smW, smH, 13f, boldMono, pTop, pBot, shadow, 0))
+            }
+            items.add("""{"widget":"custom","type":"step","x":34,"y":248,"w":52,"h":$smH,"fgcolor":"0xFFFFFFFF","fgrender":"0x0","align":"left","font":"num_step","fontnum":10}""")
+        }
+        if (showHr) {
+            val hrTop = lightenColor(heartRed, 0.25f)
+            val hrBot = darkenColor(heartRed, 0.10f)
+            fontItems.add("""{"name":"num_hr","bpp":16,"format":"png"}""")
+            for (d in 0..9) {
+                extraEntries.add("num_hr_$d" to renderColoredGlyphRaw(d.toString(), smW, smH, 13f, boldMono, hrTop, hrBot, shadow, 0))
+            }
+            items.add("""{"widget":"custom","type":"heartrate","x":114,"y":248,"w":38,"h":$smH,"fgcolor":"0xFFFFFFFF","fgrender":"0x0","align":"left","font":"num_hr","fontnum":10}""")
+        }
+        if (showCalories) {
+            val cTop = lightenColor(flameOrange, 0.25f)
+            val cBot = darkenColor(flameOrange, 0.10f)
+            fontItems.add("""{"name":"num_cal","bpp":16,"format":"png"}""")
+            for (d in 0..9) {
+                extraEntries.add("num_cal_$d" to renderColoredGlyphRaw(d.toString(), smW, smH, 13f, boldMono, cTop, cBot, shadow, 0))
+            }
+            items.add("""{"widget":"custom","type":"calorie","x":186,"y":248,"w":42,"h":$smH,"fgcolor":"0xFFFFFFFF","fgrender":"0x0","align":"left","font":"num_cal","fontnum":10}""")
+        } else if (showWeather) {
+            fontItems.add("""{"name":"num_wx","bpp":16,"format":"png"}""")
+            for (d in 0..9) {
+                extraEntries.add("num_wx_$d" to renderColoredGlyphRaw(d.toString(), smW, smH, 13f, boldMono, sTop, sBot, shadow, 0))
+            }
+            extraEntries.add("num_wx_10" to renderColoredGlyphRaw("-", 8, smH, 13f, boldMono, sTop, sBot, shadow, 0))
+            extraEntries.add("num_wx_11" to renderColoredGlyphRaw("°C", 18, smH, 12f, boldMono, sTop, sBot, shadow, 0))
+            extraEntries.add("num_wx_12" to renderColoredGlyphRaw("°F", 18, smH, 12f, boldMono, sTop, sBot, shadow, 0))
+            items.add("""{"widget":"custom","type":"weather","x":186,"y":248,"w":46,"h":$smH,"fgcolor":"0xFFFFFFFF","fgrender":"0x0","align":"left","style":2,"font":"num_wx","fontnum":13}""")
+        } else if (showDistance) {
+            val dTop = lightenColor(distCyan, 0.20f)
+            val dBot = darkenColor(distCyan, 0.12f)
+            fontItems.add("""{"name":"num_dist","bpp":16,"format":"png"}""")
+            for (d in 0..9) {
+                extraEntries.add("num_dist_$d" to renderColoredGlyphRaw(d.toString(), smW, smH, 13f, boldMono, dTop, dBot, shadow, 0))
+            }
+            extraEntries.add("num_dist_10" to renderColoredGlyphRaw(".", 6, smH, 13f, boldMono, dTop, dBot, shadow, 0))
+            items.add("""{"widget":"custom","type":"distance","x":186,"y":248,"w":44,"h":$smH,"fgcolor":"0xFFFFFFFF","fgrender":"0x0","align":"left","metricinch":1,"font":"num_dist","fontnum":11}""")
+        }
 
         // Hand sprites (even widths for clean 4bpp alpha packing)
         val hourBmp = renderHandBitmap(16, 76, 8f, 62f, 7f, secondary, primary)
         val minBmp = renderHandBitmap(14, 102, 7f, 88f, 5f, primary, secondary)
-        val secBmp = renderSecondHandBitmap(10, 120, 5f, 96f, Color.rgb(255, 82, 82))
+        val secBmp = if (config.showSeconds) {
+            renderSecondHandBitmap(10, 120, 5f, 96f, Color.rgb(255, 82, 82))
+        } else {
+            renderSecondHandBitmap(2, 2, 1f, 1f, Color.TRANSPARENT)
+        }
 
-        // Preview thumbnail with sample 10:10 hands drawn
+        // Preview thumbnail with sample 10:10 hands + complication samples
         val previewFull = bgBmp.copy(Bitmap.Config.ARGB_8888, true)
         val pCanvas = Canvas(previewFull)
+        if (showDate) {
+            pCanvas.drawText("12/30", 175f, 145f, labelPaint(11f, pTop, boldMono, 0.02f))
+            pCanvas.drawText("WED", 34f, 23f, labelPaint(11f, sTop, boldMono, 0.02f))
+        }
+        if (showBattery) pCanvas.drawText("86%", 210f, 23f, labelPaint(11f, sTop, boldMono, 0.02f))
+        if (showSteps) pCanvas.drawText("6842", 56f, 261f, labelPaint(11f, pTop, boldMono, 0.02f))
+        if (showHr) pCanvas.drawText("74", 128f, 261f, labelPaint(11f, heartRed, boldMono, 0.02f))
+        if (showCalories) pCanvas.drawText("248", 204f, 261f, labelPaint(11f, flameOrange, boldMono, 0.02f))
+        else if (showWeather) pCanvas.drawText("27°C", 206f, 261f, labelPaint(11f, sTop, boldMono, 0.02f))
+        else if (showDistance) pCanvas.drawText("4.8", 204f, 261f, labelPaint(11f, distCyan, boldMono, 0.02f))
         drawRotatedHand(pCanvas, hourBmp, 8f, 62f, cx, cy, 305f)
         drawRotatedHand(pCanvas, minBmp, 7f, 88f, cx, cy, 60f)
-        drawRotatedHand(pCanvas, secBmp, 5f, 96f, cx, cy, 180f)
+        if (config.showSeconds) {
+            drawRotatedHand(pCanvas, secBmp, 5f, 96f, cx, cy, 180f)
+        }
         val previewBmp = Bitmap.createScaledBitmap(previewFull, previewWidth, previewHeight, true)
         previewFull.recycle()
 
-        val bundle = buildAnalogBundle(
-            baseName = config.name.ifBlank { "openxtend1" },
+        val watchWidget = """{"widget":"watch","type":"time","x":0,"y":0,"w":$w,"h":$h,"stepless_rotation":0,"second":"ss.png","fgcolor":"0xFFFFFFFF","seccenterx":5,"seccentery":96,"secanchorx":${w / 2},"secanchory":${h / 2},"minute":"m.png","mincenterx":7,"mincentery":88,"minanchorx":${w / 2},"minanchory":${h / 2},"hour":"h.png","hourcenterx":8,"hourcentery":62,"houranchorx":${w / 2},"houranchory":${h / 2}}"""
+        items.add(watchWidget)
+        val iwfJson = """{"version":1,"clouddialversion":3,"preview":"$previewFileName","name":"$safeName","author":"OpenXtend","description":"ID206","deviceId":"ID206","bluetooth":false,"disturb":false,"battery":$showBattery,"environment":"Production","bkground":"bg.png","item":[${items.joinToString(",")}]}"""
+        val fontJson = """{"item":[${fontItems.joinToString(",")}]}"""
+
+        extraEntries.add("h.png" to encodeRawImage(hourBmp.width, hourBmp.height, bitmapToArgb(hourBmp), forceOpaque = false))
+        extraEntries.add("m.png" to encodeRawImage(minBmp.width, minBmp.height, bitmapToArgb(minBmp), forceOpaque = false))
+        extraEntries.add("ss.png" to encodeRawImage(secBmp.width, secBmp.height, bitmapToArgb(secBmp), forceOpaque = false))
+
+        val bundle = buildDigitalBundle(
+            baseName = safeName,
+            iwfJson = iwfJson,
+            fontJson = fontJson,
             width = w,
             height = h,
             bgArgb = bitmapToArgb(bgBmp),
@@ -1071,9 +1298,7 @@ object NativeIwfBuilder {
             previewHeight = previewHeight,
             previewFileName = previewFileName,
             previewArgb = bitmapToArgb(previewBmp),
-            hourW = hourBmp.width, hourH = hourBmp.height, hourPivotX = 8, hourPivotY = 62, hourArgb = bitmapToArgb(hourBmp),
-            minW = minBmp.width, minH = minBmp.height, minPivotX = 7, minPivotY = 88, minArgb = bitmapToArgb(minBmp),
-            secW = secBmp.width, secH = secBmp.height, secPivotX = 5, secPivotY = 96, secArgb = bitmapToArgb(secBmp),
+            extraRawEntries = extraEntries,
             blockSize = blockSize
         )
 
@@ -1147,7 +1372,7 @@ object NativeIwfBuilder {
         }
     }
 
-    private fun writeDownloadFile(context: Context, fileName: String, bytes: ByteArray, mime: String): String {
+    internal fun writeDownloadFile(context: Context, fileName: String, bytes: ByteArray, mime: String): String {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, fileName)
@@ -1441,6 +1666,56 @@ object NativeIwfBuilder {
         val out = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
         val c = Canvas(out)
         c.drawBitmap(source, null, RectF(dx, dy, dx + drawW, dy + drawH), Paint(Paint.FILTER_BITMAP_FLAG))
+        return out
+    }
+
+    /**
+     * Pure-Kotlin `MONO4` (`format = 102`, 4bpp grayscale) encoder matching
+     * `CloudDialMake/bitmap_tool.c`'s `get_mono4_pixel_buff`:
+     * - 16 B LE header: `"RAW\0"`, `w:u16`, `h:u16`, `format:u8 (102)`, `alpha_format:u8 (0)`,
+     *   2 B pad, `alpha_data_start_offset:u32 (0)`
+     * - High nibble = even x, low nibble = odd x.
+     */
+    fun encodeMono4Image(
+        width: Int,
+        height: Int,
+        argbPixels: IntArray
+    ): ByteArray {
+        require(width > 0 && height > 0) { "Invalid MONO4 image dimensions ${width}x$height" }
+        require(argbPixels.size == width * height) { "Pixel buffer size mismatch" }
+        val rowBytes = (width + 1) / 2
+        val out = ByteArray(RAW_HEADER_SIZE + rowBytes * height)
+        out[0] = 'R'.code.toByte()
+        out[1] = 'A'.code.toByte()
+        out[2] = 'W'.code.toByte()
+        out[3] = 0x00
+        writeU16LE(out, 4, width)
+        writeU16LE(out, 6, height)
+        out[8] = FORMAT_MONO4.toByte()
+        out[9] = ALPHA_NONE.toByte()
+        out[10] = 0x00
+        out[11] = 0x00
+        writeU32LE(out, 12, 0)
+
+        fun luma(px: Int): Int {
+            val a = (px ushr 24) and 0xFF
+            val r = (((px ushr 16) and 0xFF) * a) / 255
+            val g = (((px ushr 8) and 0xFF) * a) / 255
+            val b = ((px and 0xFF) * a) / 255
+            return ((r * 30 + g * 59 + b * 11) / 100).coerceIn(0, 255)
+        }
+
+        var off = RAW_HEADER_SIZE
+        for (y in 0 until height) {
+            val rowBase = y * width
+            var x = 0
+            while (x < width) {
+                val g0 = luma(argbPixels[rowBase + x])
+                val g1 = if (x + 1 < width) luma(argbPixels[rowBase + x + 1]) else 0
+                out[off++] = ((g0 and 0xF0) or ((g1 ushr 4) and 0x0F)).toByte()
+                x += 2
+            }
+        }
         return out
     }
 
@@ -2131,7 +2406,7 @@ object NativeIwfBuilder {
         canvas.drawCircle(cx + 5f, cy - 3f, 2f, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color })
     }
 
-    private fun toIwfColor(color: Int): String =
+    internal fun toIwfColor(color: Int): String =
         "0xFF%06X".format(color and 0x00FFFFFF)
 
     private fun drawSunIcon(canvas: Canvas, cx: Float, cy: Float, color: Int) {
@@ -2161,7 +2436,7 @@ object NativeIwfBuilder {
      * and crisp 4bpp anti-aliased alpha mask.
      * Required on boAt Xtend `fw 15` because firmware ignores `fgcolor` tinting on `0x85` glyphs!
      */
-    private fun renderColoredGlyphRaw(
+    internal fun renderColoredGlyphRaw(
         text: String,
         width: Int,
         height: Int,
@@ -2235,7 +2510,7 @@ object NativeIwfBuilder {
         this.letterSpacing = letterSpacing
     }
 
-    private fun bitmapToArgb(bmp: Bitmap): IntArray {
+    internal fun bitmapToArgb(bmp: Bitmap): IntArray {
         val pixels = IntArray(bmp.width * bmp.height)
         bmp.getPixels(pixels, 0, bmp.width, 0, 0, bmp.width, bmp.height)
         return pixels
@@ -2245,12 +2520,12 @@ object NativeIwfBuilder {
         Color.parseColor(hex.trim().let { if (it.startsWith("#")) it else "#$it" })
     }.getOrDefault(fallback)
 
-    private fun writeU16LE(out: ByteArray, offset: Int, value: Int) {
+    internal fun writeU16LE(out: ByteArray, offset: Int, value: Int) {
         out[offset] = (value and 0xFF).toByte()
         out[offset + 1] = ((value ushr 8) and 0xFF).toByte()
     }
 
-    private fun writeU32LE(out: ByteArray, offset: Int, value: Int) {
+    internal fun writeU32LE(out: ByteArray, offset: Int, value: Int) {
         out[offset] = (value and 0xFF).toByte()
         out[offset + 1] = ((value ushr 8) and 0xFF).toByte()
         out[offset + 2] = ((value ushr 16) and 0xFF).toByte()

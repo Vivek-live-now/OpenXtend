@@ -112,6 +112,10 @@ fun WatchFaceScreen(
     var showNativeFlashDialog by remember { mutableStateOf(false) }
     var pendingDeleteDial by remember { mutableStateOf<String?>(null) }
     var pendingUnsafeFile by remember { mutableStateOf<Triple<String, ByteArray, String>?>(null) }
+    var pendingInspectedBinary by remember { mutableStateOf<Triple<String, ByteArray, InspectedIwfBinary>?>(null) }
+    var importedProject by remember { mutableStateOf<ImportedWatchProject?>(null) }
+    var adaptImportedToId206 by remember { mutableStateOf(true) }
+    var importedPreviewBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var customPhotoBitmap by remember { mutableStateOf<Bitmap?>(null) }
 
     LaunchedEffect(installedDials) {
@@ -241,25 +245,73 @@ fun WatchFaceScreen(
                 val validation = IdoBulkTransferManager.validateIwfContainer(bytes)
                 if (bytes.isEmpty()) {
                     actionMessage = "Selected file is empty." to true
-                } else if (!isConnected) {
-                    actionMessage = "Validated: ${validation.summary}. Connect watch to flash." to false
-                } else if (onFlashBytes == null) {
-                    actionMessage = "Loaded $fileName (${bytes.size} B), flash handler not attached." to true
-                } else if (!hasFetchedDials && installedDials.isEmpty()) {
-                    actionMessage = "Fetch installed watch faces first (limited watch storage — pick a slot to replace)." to true
                 } else if (!validation.kind.isHardwareSafe) {
-                    pendingUnsafeFile = Triple(fileName, bytes, validation.summary)
+                    if (!isConnected) {
+                        actionMessage = "Invalid/non-native: ${validation.summary}" to true
+                    } else {
+                        pendingUnsafeFile = Triple(fileName, bytes, validation.summary)
+                    }
                 } else {
-                    val slot = selectedTargetSlot.ifBlank { installedDials.lastOrNull()?.name.orEmpty() }
-                    val sizeKb = (bytes.size + 1023) / 1024
-                    val sizeNote = if (dialListMaxSize > 0L && sizeKb > dialListMaxSize) {
-                        " (WARNING: ${sizeKb}KB > max=${dialListMaxSize}KB!)"
-                    } else ""
-                    actionMessage = "Verified ${validation.summary}$sizeNote. Uploading to replace ${slot.ifBlank { "default slot" }}..." to false
-                    onFlashBytes(fileName, bytes, slot, sendD1SetFileInfo, d1Compression, d1FileType, effectivePrepareSlot, null, 0xFFFFFF)
+                    val inspected = withContext(Dispatchers.IO) {
+                        IwfContainerCodec.inspectIwfBinary(bytes)
+                    }
+                    if (inspected != null) {
+                        pendingInspectedBinary = Triple(fileName, bytes, inspected)
+                    } else if (!isConnected) {
+                        actionMessage = "Validated: ${validation.summary}. Connect watch to flash." to false
+                    } else if (onFlashBytes == null) {
+                        actionMessage = "Loaded $fileName (${bytes.size} B), flash handler not attached." to true
+                    } else if (!hasFetchedDials && installedDials.isEmpty()) {
+                        actionMessage = "Fetch installed watch faces first (limited watch storage — pick a slot to replace)." to true
+                    } else {
+                        val slot = selectedTargetSlot.ifBlank { installedDials.lastOrNull()?.name.orEmpty() }
+                        actionMessage = "Verified ${validation.summary}. Uploading to replace ${slot.ifBlank { "default slot" }}..." to false
+                        onFlashBytes(fileName, bytes, slot, sendD1SetFileInfo, d1Compression, d1FileType, effectivePrepareSlot, null, 0xFFFFFF)
+                    }
                 }
             } catch (e: Exception) {
                 actionMessage = "File read failed: ${e.message}" to true
+            } finally {
+                isWorking = false
+            }
+        }
+    }
+
+    LaunchedEffect(importedProject, adaptImportedToId206, displaySteps, displayHr, displayBattery, displayTempC) {
+        val proj = importedProject
+        if (proj == null) {
+            importedPreviewBitmap = null
+        } else {
+            importedPreviewBitmap = withContext(Dispatchers.IO) {
+                IwfContainerCodec.renderProjectPreviewBitmap(
+                    project = proj,
+                    adaptToId206 = adaptImportedToId206,
+                    steps = displaySteps,
+                    heartRate = displayHr,
+                    batteryPercent = displayBattery,
+                    tempC = displayTempC
+                )
+            }
+        }
+    }
+
+    val zipPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            isWorking = true
+            try {
+                val parsed = withContext(Dispatchers.IO) {
+                    val zipBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: throw IllegalStateException("Unable to read ZIP file")
+                    IwfContainerCodec.parseProjectZip(zipBytes)
+                }
+                importedProject = parsed
+                adaptImportedToId206 = true
+                actionMessage = "Loaded VeryWatchTool project '${parsed.projectName}' (${parsed.sourceDeviceId} ${parsed.sourceWidth}×${parsed.sourceHeight}, ${parsed.widgetSummaries.size} widgets)" to false
+            } catch (e: Exception) {
+                actionMessage = "Project ZIP load failed: ${e.message}" to true
             } finally {
                 isWorking = false
             }
@@ -1219,6 +1271,182 @@ fun WatchFaceScreen(
             }
         }
 
+        // Imported VeryWatchTool / CloudDialMake Project Card
+        importedProject?.let { proj ->
+            SectionCard(title = "IMPORTED PROJECT (CLOUDDIALMAKE)") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(108.dp)
+                            .height(126.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color.Black)
+                            .border(1.dp, AccentCyan.copy(alpha = 0.6f), RoundedCornerShape(14.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val bmp = importedPreviewBitmap
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = "Imported project preview",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            CircularProgressIndicator(modifier = Modifier.size(22.dp), color = AccentCyan)
+                        }
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = proj.projectName,
+                            color = AccentCyan,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Text(
+                            text = "Src: ${proj.sourceDeviceId} (${proj.sourceWidth}×${proj.sourceHeight})\n" +
+                                "Widgets: ${proj.widgetSummaries.size} • Fonts: ${proj.subFolderImages.size} • Root imgs: ${proj.rootImages.size}",
+                            color = TextSecondary,
+                            fontSize = 10.5.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        if (proj.warnings.isNotEmpty()) {
+                            Text(
+                                text = proj.warnings.joinToString("\n• ", prefix = "• "),
+                                color = Color(0xFFFFD54F),
+                                fontSize = 9.5.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Adapt layout & assets to 240×280 (ID206)",
+                        color = TextPrimary,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Switch(
+                        checked = adaptImportedToId206,
+                        onCheckedChange = { adaptImportedToId206 = it },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = DarkBackground,
+                            checkedTrackColor = AccentCyan,
+                            uncheckedThumbColor = TextSecondary,
+                            uncheckedTrackColor = SurfaceDark,
+                            uncheckedBorderColor = SurfaceBorder
+                        )
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                isWorking = true
+                                val res = withContext(Dispatchers.IO) {
+                                    val bundle = IwfContainerCodec.compileProjectToNativeIwf(
+                                        project = proj,
+                                        adaptToId206 = adaptImportedToId206,
+                                        previewWidth = switcherPreviewSize.first,
+                                        previewHeight = switcherPreviewSize.second,
+                                        previewFileName = previewFileName,
+                                        blockSize = fastLzBlockSize
+                                    )
+                                    NativeIwfBuilder.saveBundleToDownloads(context, bundle)
+                                        .map { bundle to it }
+                                }
+                                isWorking = false
+                                actionMessage = res.fold(
+                                    onSuccess = { (bundle, paths) ->
+                                        "Compiled '${proj.projectName}' (-${bundle.compressionRatioPercent}%):\n• ${paths.first}\n• ${paths.second}" to false
+                                    },
+                                    onFailure = { "Compile failed: ${it.message}" to true }
+                                )
+                            }
+                        },
+                        enabled = !isWorking && !isTransferring,
+                        border = BorderStroke(1.dp, AccentGreen),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Save .iwf.lz", color = AccentGreen, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                if (!hasFetchedDials && installedDials.isEmpty()) {
+                                    actionMessage = "Fetch installed watch faces first before flashing." to true
+                                    return@launch
+                                }
+                                isWorking = true
+                                val compiled = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        IwfContainerCodec.compileProjectToNativeIwf(
+                                            project = proj,
+                                            adaptToId206 = adaptImportedToId206,
+                                            previewWidth = switcherPreviewSize.first,
+                                            previewHeight = switcherPreviewSize.second,
+                                            previewFileName = previewFileName,
+                                            blockSize = fastLzBlockSize
+                                        )
+                                    }
+                                }
+                                isWorking = false
+                                compiled.fold(
+                                    onSuccess = { bundle ->
+                                        val uploadName = NativeIwfBuilder.suggestUniqueDialName(
+                                            proj.projectName,
+                                            installedDials.map { it.name },
+                                            activeExt
+                                        )
+                                        val payload = if (d1Compression == 0x02) bundle.compressedIwfLz else bundle.rawIwf
+                                        val slot = if (effectivePrepareSlot) selectedTargetSlot.ifBlank { installedDials.lastOrNull()?.name.orEmpty() } else ""
+                                        actionMessage = "Flashing compiled '$uploadName' (${payload.size} B, ${bundle.fileCount} assets)..." to false
+                                        onFlashBytes?.invoke(uploadName, payload, slot, sendD1SetFileInfo, d1Compression, d1FileType, effectivePrepareSlot, null, 0xFFFFFF)
+                                    },
+                                    onFailure = { err ->
+                                        actionMessage = "Compile failed: ${err.message}" to true
+                                    }
+                                )
+                            }
+                        },
+                        enabled = isConnected && !isWorking && !isTransferring,
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = DarkBackground),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Flash Project", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = { importedProject = null },
+                        border = BorderStroke(1.dp, SurfaceBorder),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text("Close", color = TextSecondary, fontSize = 11.sp)
+                    }
+                }
+            }
+        }
+
         // Actions Card
         SectionCard(title = "EXPORT & SIDELOAD") {
             actionMessage?.let { (msg, isError) ->
@@ -1475,6 +1703,51 @@ fun WatchFaceScreen(
 
             OutlinedButton(
                 onClick = {
+                    scope.launch {
+                        isWorking = true
+                        val res = withContext(Dispatchers.IO) {
+                            val zipBytes = IwfContainerCodec.exportStudioConfigAsProjectZip(config, customPhotoBitmap)
+                            IwfContainerCodec.saveProjectZipToDownloads(context, config.name, zipBytes)
+                        }
+                        isWorking = false
+                        actionMessage = res.fold(
+                            onSuccess = { path -> "Exported VeryWatchTool/CloudDialMake project ZIP:\n• $path" to false },
+                            onFailure = { err -> "ZIP export failed: ${err.message}" to true }
+                        )
+                    }
+                },
+                enabled = !isWorking && !isTransferring,
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
+                border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.55f)),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Default.FolderZip, contentDescription = null, tint = AccentCyan)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Export Editable .zip (VeryWatchTool)", fontSize = 11.5.sp, color = AccentCyan, fontWeight = FontWeight.SemiBold)
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            OutlinedButton(
+                onClick = {
+                    zipPickerLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "*/*"))
+                },
+                enabled = !isWorking && !isTransferring,
+                border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.75f)),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Default.Archive, contentDescription = null, tint = AccentCyan)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Import Project .zip (CloudDialMake)", fontWeight = FontWeight.SemiBold, color = AccentCyan)
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            OutlinedButton(
+                onClick = {
                     filePickerLauncher.launch(arrayOf("*/*"))
                 },
                 enabled = !isWorking && !isTransferring,
@@ -1485,7 +1758,122 @@ fun WatchFaceScreen(
             ) {
                 Icon(Icons.Default.UploadFile, contentDescription = null, tint = AccentGreen)
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Pick Local .iwf / .iwf.lz", fontWeight = FontWeight.SemiBold)
+                Text("Inspect / Flash Local .iwf / .iwf.lz", fontWeight = FontWeight.SemiBold)
+            }
+
+            pendingInspectedBinary?.let { (fileName, origBytes, info) ->
+                val previewBmp = remember(info) { info.previewBitmap() ?: info.bgBitmap() }
+                AlertDialog(
+                    onDismissRequest = { pendingInspectedBinary = null },
+                    title = { Text("Inspected: ${info.name}", color = AccentCyan, fontSize = 16.sp) },
+                    text = {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.verticalScroll(rememberScrollState())
+                        ) {
+                            if (previewBmp != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.CenterHorizontally)
+                                        .width(120.dp)
+                                        .height(140.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(Color.Black)
+                                        .border(1.dp, AccentCyan.copy(alpha = 0.6f), RoundedCornerShape(14.dp)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Image(
+                                        bitmap = previewBmp.asImageBitmap(),
+                                        contentDescription = "Embedded watch face preview",
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "File: $fileName\n" +
+                                    "Device: ${info.deviceId} • Assets: ${info.fileCount} • v${info.version}\n" +
+                                    "Size: ${origBytes.size} B (raw ${info.rawSize} B)" +
+                                    (if (info.isSinglePhotoZ) " • Single RAW\\0 Photo" else ""),
+                                color = TextPrimary,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                            if (info.widgetSummaries.isNotEmpty()) {
+                                Text(
+                                    text = "Widgets (${info.widgetSummaries.size}): " +
+                                        info.widgetSummaries.take(8).joinToString(", "),
+                                    color = TextSecondary,
+                                    fontSize = 10.sp,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                            if (info.warnings.isNotEmpty()) {
+                                Text(
+                                    text = info.warnings.joinToString("\n• ", prefix = "⚠ "),
+                                    color = Color(0xFFFFD54F),
+                                    fontSize = 10.sp,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TextButton(
+                                onClick = {
+                                    pendingInspectedBinary = null
+                                    scope.launch {
+                                        isWorking = true
+                                        val res = withContext(Dispatchers.IO) {
+                                            val zipBytes = IwfContainerCodec.exportInspectedIwfToProjectZip(info)
+                                            IwfContainerCodec.saveProjectZipToDownloads(context, info.name, zipBytes)
+                                        }
+                                        isWorking = false
+                                        actionMessage = res.fold(
+                                            onSuccess = { path -> "Unpacked .iwf to editable ZIP:\n• $path" to false },
+                                            onFailure = { err -> "Unpack failed: ${err.message}" to true }
+                                        )
+                                    }
+                                }
+                            ) {
+                                Text("Export .zip", color = AccentGreen, fontWeight = FontWeight.Bold)
+                            }
+                            TextButton(
+                                enabled = isConnected && onFlashBytes != null && !isTransferring,
+                                onClick = {
+                                    pendingInspectedBinary = null
+                                    if (!hasFetchedDials && installedDials.isEmpty()) {
+                                        actionMessage = "Fetch installed watch faces first (limited watch storage — pick a slot to replace)." to true
+                                        return@TextButton
+                                    }
+                                    val slot = if (effectivePrepareSlot) selectedTargetSlot.ifBlank { installedDials.lastOrNull()?.name.orEmpty() } else ""
+                                    val (sendName, sendBytes, sendComp) = if (d1Compression == 0x02 && !info.isCompressedLz && !info.isSinglePhotoZ) {
+                                        val lzBytes = FastLz.compressBlocks(origBytes, fastLzBlockSize)
+                                        val lzName = if (fileName.endsWith(".lz", ignoreCase = true)) fileName else "$fileName.lz"
+                                        Triple(lzName, lzBytes, 0x02)
+                                    } else {
+                                        Triple(fileName, origBytes, if (info.isCompressedLz || info.isSinglePhotoZ) 0x02 else 0x00)
+                                    }
+                                    val sizeKb = (sendBytes.size + 1023) / 1024
+                                    val sizeNote = if (dialListMaxSize > 0L && sizeKb > dialListMaxSize) {
+                                        " (WARNING: ${sizeKb}KB > max=${dialListMaxSize}KB!)"
+                                    } else ""
+                                    actionMessage = "Flashing inspected $sendName (${sendBytes.size} B)$sizeNote..." to false
+                                    onFlashBytes?.invoke(sendName, sendBytes, slot, sendD1SetFileInfo, sendComp, d1FileType, effectivePrepareSlot, null, 0xFFFFFF)
+                                }
+                            ) {
+                                Text("Flash", color = AccentCyan, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { pendingInspectedBinary = null }) {
+                            Text("Close", color = TextSecondary)
+                        }
+                    },
+                    containerColor = CardBackground
+                )
             }
 
             Spacer(modifier = Modifier.height(10.dp))

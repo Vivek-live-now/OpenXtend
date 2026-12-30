@@ -1,0 +1,1379 @@
+package org.openxtend.watchface
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.RectF
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.nio.charset.StandardCharsets
+import java.util.Calendar
+import java.util.Locale
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+data class IwfTocEntry(
+    val name: String,
+    val offset: Int,
+    val length: Int,
+    val data: ByteArray
+)
+
+data class DecodedRawImage(
+    val width: Int,
+    val height: Int,
+    val format: Int,
+    val alphaFormat: Int,
+    val argbPixels: IntArray
+) {
+    fun toBitmap(): Bitmap =
+        Bitmap.createBitmap(argbPixels, width, height, Bitmap.Config.ARGB_8888)
+}
+
+data class UnpackedIwf(
+    val rawBytes: ByteArray,
+    val isCompressedLz: Boolean,
+    val isSinglePhotoZ: Boolean,
+    val version: Int,
+    val entries: List<IwfTocEntry>
+)
+
+data class InspectedIwfBinary(
+    val isCompressedLz: Boolean,
+    val isSinglePhotoZ: Boolean,
+    val rawSize: Int,
+    val compressedSize: Int,
+    val version: Int,
+    val fileCount: Int,
+    val name: String,
+    val deviceId: String,
+    val author: String,
+    val previewFileName: String,
+    val bkgroundFileName: String,
+    val widgetSummaries: List<String>,
+    val entries: List<IwfTocEntry>,
+    val iwfJson: String?,
+    val fontJson: String?,
+    val warnings: List<String>,
+    val previewDecoded: DecodedRawImage?,
+    val bgDecoded: DecodedRawImage?
+) {
+    fun previewBitmap(): Bitmap? =
+        previewDecoded?.toBitmap()
+            ?: entries.firstOrNull { it.name.equals(previewFileName, ignoreCase = true) }
+                ?.let { IwfContainerCodec.decodeEntryToBitmap(it.data) }
+
+    fun bgBitmap(): Bitmap? =
+        bgDecoded?.toBitmap()
+            ?: entries.firstOrNull { it.name.equals(bkgroundFileName, ignoreCase = true) }
+                ?.let { IwfContainerCodec.decodeEntryToBitmap(it.data) }
+}
+
+data class ImportedWatchProject(
+    val projectName: String,
+    val sourceDeviceId: String,
+    val sourceWidth: Int,
+    val sourceHeight: Int,
+    val iwfJsonRaw: String,
+    val iwf1JsonRaw: String?,
+    val fontJsonRaw: String?,
+    val rootImages: Map<String, ByteArray>,
+    val subFolderImages: Map<String, Map<String, ByteArray>>,
+    val fontBppByName: Map<String, Int>,
+    val widgetSummaries: List<String>,
+    val warnings: List<String>
+)
+
+/**
+ * Pure-Kotlin + Android codec implementing the `CloudDialMake` `.iwf` / `.iwf.lz` unpacker,
+ * `RAW\0` image decoder, and `VeryWatchTool` / `CloudDialMake` `.zip` project importer,
+ * preview renderer, compiler, and exporter.
+ */
+object IwfContainerCodec {
+
+    private val NATIVE_MAGIC = byteArrayOf('i'.code.toByte(), 'w'.code.toByte(), 'f'.code.toByte(), 0x00)
+    private val RAW_MAGIC = byteArrayOf('R'.code.toByte(), 'A'.code.toByte(), 'W'.code.toByte(), 0x00)
+    private val JPG_MAGIC = byteArrayOf('J'.code.toByte(), 'P'.code.toByte(), 'G'.code.toByte(), 0x00)
+
+    /** Device canvas presets from `VeryWatchTool/mainwindow.cpp` + boAt Xtend `ID206`. */
+    val KNOWN_DEVICE_DIMS: Map<String, Pair<Int, Int>> = mapOf(
+        "ID206" to (240 to 280),
+        "ID208BT" to (240 to 280),
+        "IDW13" to (240 to 284),
+        "IDW17" to (240 to 296),
+        "IDW18" to (240 to 240),
+        "IDW20" to (320 to 385),
+        "GTX03" to (466 to 466),
+        "GTX10" to (390 to 450)
+    )
+
+    // -------------------------------------------------------------------------
+    // 1. .iwf / .iwf.lz / wallpaper.z Unpacker & RAW\0 Decoder (Pure JVM safe)
+    // -------------------------------------------------------------------------
+
+    fun unpackIwfContainer(bytes: ByteArray): UnpackedIwf? {
+        if (bytes.size < 8) return null
+
+        val rawBytes: ByteArray
+        val isLz: Boolean
+        if (matchesAt(bytes, 0, NATIVE_MAGIC)) {
+            rawBytes = bytes
+            isLz = false
+        } else if (bytes.size >= 13 && matchesAt(bytes, 5, NATIVE_MAGIC)) {
+            val b4 = bytes[4].toInt() and 0xFF
+            val beLen = readU32BE(bytes, 0)
+            if (beLen in 12..65536 && b4 in 0x20..0x3F) {
+                rawBytes = FastLz.decompressBlocks(bytes) ?: return null
+                isLz = true
+            } else {
+                rawBytes = bytes.copyOfRange(5, bytes.size)
+                isLz = false
+            }
+        } else if (bytes.size >= 13 && matchesAt(bytes, 5, RAW_MAGIC)) {
+            // Single-RAW wallpaper.z (makePhoto::makeFile)
+            val decoded = FastLz.decompressBlocks(bytes) ?: return null
+            if (!matchesAt(decoded, 0, RAW_MAGIC)) return null
+            return UnpackedIwf(
+                rawBytes = decoded,
+                isCompressedLz = true,
+                isSinglePhotoZ = true,
+                version = 1,
+                entries = listOf(IwfTocEntry("wallpaper.raw", 0, decoded.size, decoded))
+            )
+        } else {
+            return null
+        }
+
+        if (rawBytes.size < 8 || !matchesAt(rawBytes, 0, NATIVE_MAGIC)) return null
+        val version = readU16LE(rawBytes, 4)
+        val count = readU16LE(rawBytes, 6)
+        val tocEnd = 8 + count * NativeIwfBuilder.TOC_ENTRY_SIZE
+        if (count < 0 || tocEnd > rawBytes.size) return null
+
+        val entries = ArrayList<IwfTocEntry>(count)
+        for (i in 0 until count) {
+            val tocOff = 8 + i * NativeIwfBuilder.TOC_ENTRY_SIZE
+            val name = readNullTerminatedAscii(rawBytes, tocOff, NativeIwfBuilder.TOC_NAME_MAX)
+            val offset = readU32LE(rawBytes, tocOff + 32)
+            val length = readU32LE(rawBytes, tocOff + 36)
+            if (offset < 0 || length < 0 || offset.toLong() + length.toLong() > rawBytes.size) {
+                return null
+            }
+            entries.add(IwfTocEntry(name, offset, length, rawBytes.copyOfRange(offset, offset + length)))
+        }
+
+        return UnpackedIwf(
+            rawBytes = rawBytes,
+            isCompressedLz = isLz,
+            isSinglePhotoZ = false,
+            version = version,
+            entries = entries
+        )
+    }
+
+    fun inspectIwfBinary(bytes: ByteArray): InspectedIwfBinary? {
+        val unpacked = unpackIwfContainer(bytes) ?: return null
+        if (unpacked.isSinglePhotoZ) {
+            val photoRaw = unpacked.entries.firstOrNull()?.data
+            val decoded = photoRaw?.let { decodeRawImage(it) }
+            val warnings = buildList {
+                if (decoded != null && (decoded.width != NativeIwfBuilder.ID206_WIDTH || decoded.height != NativeIwfBuilder.ID206_HEIGHT)) {
+                    add("Photo size ${decoded.width}×${decoded.height} differs from boAt Xtend 240×280")
+                }
+            }
+            return InspectedIwfBinary(
+                isCompressedLz = unpacked.isCompressedLz,
+                isSinglePhotoZ = true,
+                rawSize = unpacked.rawBytes.size,
+                compressedSize = bytes.size,
+                version = unpacked.version,
+                fileCount = 1,
+                name = "wallpaper.z",
+                deviceId = "ID206",
+                author = "Photo",
+                previewFileName = "wallpaper.raw",
+                bkgroundFileName = "wallpaper.raw",
+                widgetSummaries = listOf("Single RAW\\0 Photo Wallpaper"),
+                entries = unpacked.entries,
+                iwfJson = null,
+                fontJson = null,
+                warnings = warnings,
+                previewDecoded = decoded,
+                bgDecoded = decoded
+            )
+        }
+
+        val iwfJson = unpacked.entries.firstOrNull { it.name.equals("iwf.json", ignoreCase = true) }
+            ?.data?.toString(StandardCharsets.UTF_8)
+        val fontJson = unpacked.entries.firstOrNull { it.name.equals("font.json", ignoreCase = true) }
+            ?.data?.toString(StandardCharsets.UTF_8)
+
+        val root = iwfJson?.let { runCatching { parseJson(it) as? Map<*, *> }.getOrNull() }
+        val name = (root?.get("name") as? String).orEmpty().ifBlank { "unknown" }
+        val deviceId = ((root?.get("deviceId") as? String) ?: (root?.get("description") as? String)).orEmpty()
+        val author = (root?.get("author") as? String).orEmpty()
+        val previewName = (root?.get("preview") as? String).orEmpty().ifBlank { "preview.png" }
+        val bgName = (root?.get("bkground") as? String).orEmpty().ifBlank { "bg.png" }
+
+        val items = (root?.get("item") as? List<*>)?.mapNotNull { it as? Map<*, *> }.orEmpty()
+        val widgetSummaries = items.map { item ->
+            val w = item["widget"]?.toString().orEmpty()
+            val t = item["type"]?.toString().orEmpty()
+            val x = (item["x"] as? Number)?.toInt() ?: 0
+            val y = (item["y"] as? Number)?.toInt() ?: 0
+            "$w/$t @ ($x,$y)"
+        }
+
+        val previewEntry = unpacked.entries.firstOrNull { it.name.equals(previewName, ignoreCase = true) }
+        val bgEntry = unpacked.entries.firstOrNull { it.name.equals(bgName, ignoreCase = true) }
+        val previewDecoded = previewEntry?.let { decodeRawImage(it.data) }
+        val bgDecoded = bgEntry?.let { decodeRawImage(it.data) }
+
+        val warnings = mutableListOf<String>()
+        if (iwfJson == null) warnings.add("Missing iwf.json inside container")
+        if (deviceId.isNotBlank() && !deviceId.equals("ID206", ignoreCase = true) && !deviceId.equals("ID208BT", ignoreCase = true)) {
+            warnings.add("Built for '$deviceId' (boAt Xtend is ID206 240×280)")
+        }
+        if (bgDecoded != null && (bgDecoded.width != NativeIwfBuilder.ID206_WIDTH || bgDecoded.height != NativeIwfBuilder.ID206_HEIGHT)) {
+            warnings.add("Background is ${bgDecoded.width}×${bgDecoded.height} (ID206 expects 240×280)")
+        }
+        val has24Bit = unpacked.entries.any { it.name.contains("_24bit", ignoreCase = true) }
+        if (has24Bit) {
+            warnings.add("Contains _24bit LVGL assets (may fail on ID206 fw 15; re-export via ZIP compiler)")
+        }
+
+        return InspectedIwfBinary(
+            isCompressedLz = unpacked.isCompressedLz,
+            isSinglePhotoZ = false,
+            rawSize = unpacked.rawBytes.size,
+            compressedSize = bytes.size,
+            version = unpacked.version,
+            fileCount = unpacked.entries.size,
+            name = name,
+            deviceId = deviceId.ifBlank { "unknown" },
+            author = author,
+            previewFileName = previewName,
+            bkgroundFileName = bgName,
+            widgetSummaries = widgetSummaries,
+            entries = unpacked.entries,
+            iwfJson = iwfJson,
+            fontJson = fontJson,
+            warnings = warnings,
+            previewDecoded = previewDecoded,
+            bgDecoded = bgDecoded
+        )
+    }
+
+    /**
+     * Decodes a `CloudDialMake` `RAW\0` binary entry back into ARGB8888 pixels.
+     * Supports `0x85`/`0x05` RGB565 BE (+ optional 4bpp `0x66` alpha), `0x45`/`0xC5` BGR565 BE,
+     * `102` `MONO4` grayscale, `0x88`/`0x08` ARGB8888, and `0x02`/`0x42` RGB222/BGR222.
+     */
+    fun decodeRawImage(bytes: ByteArray): DecodedRawImage? {
+        if (bytes.size < NativeIwfBuilder.RAW_HEADER_SIZE || !matchesAt(bytes, 0, RAW_MAGIC)) return null
+        val w = readU16LE(bytes, 4)
+        val h = readU16LE(bytes, 6)
+        if (w <= 0 || h <= 0 || w > 2048 || h > 2048) return null
+        val format = bytes[8].toInt() and 0xFF
+        val alphaFormat = bytes[9].toInt() and 0xFF
+        val alphaOffset = readU32LE(bytes, 12)
+        val payload = bytes.size - NativeIwfBuilder.RAW_HEADER_SIZE
+        val pixels = IntArray(w * h)
+
+        when (format) {
+            0x05, 0x85, 0x45, 0xC5 -> {
+                val rgbBytes = w * h * 2
+                if (payload < rgbBytes) return null
+                val swapRb = format == 0x45 || format == 0xC5
+                val has4bppAlpha = alphaFormat == NativeIwfBuilder.ALPHA_MONO4 &&
+                    alphaOffset >= rgbBytes &&
+                    payload >= rgbBytes + ((w + 1) / 2) * h
+                // Detect LVGL _24bit interleaved LE565+A8 (3 bytes/px)
+                val isLvgl24Bit = alphaFormat == NativeIwfBuilder.ALPHA_MONO4 &&
+                    alphaOffset == 0 && payload == w * h * 3
+
+                if (isLvgl24Bit) {
+                    var p = NativeIwfBuilder.RAW_HEADER_SIZE
+                    for (i in pixels.indices) {
+                        val lo = bytes[p++].toInt() and 0xFF
+                        val hi = bytes[p++].toInt() and 0xFF
+                        val a = bytes[p++].toInt() and 0xFF
+                        val v = (hi shl 8) or lo
+                        val r = ((v ushr 11) and 0x1F) * 255 / 31
+                        val g = ((v ushr 5) and 0x3F) * 255 / 63
+                        val b = (v and 0x1F) * 255 / 31
+                        pixels[i] = (a shl 24) or (r shl 16) or (g shl 8) or b
+                    }
+                } else {
+                    var p = NativeIwfBuilder.RAW_HEADER_SIZE
+                    val aBase = NativeIwfBuilder.RAW_HEADER_SIZE + alphaOffset
+                    val aRowBytes = (w + 1) / 2
+                    for (y in 0 until h) {
+                        val row = y * w
+                        for (x in 0 until w) {
+                            val hi = bytes[p++].toInt() and 0xFF
+                            val lo = bytes[p++].toInt() and 0xFF
+                            val v = (hi shl 8) or lo
+                            val c0 = ((v ushr 11) and 0x1F) * 255 / 31
+                            val g = ((v ushr 5) and 0x3F) * 255 / 63
+                            val c2 = (v and 0x1F) * 255 / 31
+                            val r = if (swapRb) c2 else c0
+                            val b = if (swapRb) c0 else c2
+                            val a = if (has4bppAlpha) {
+                                val ab = bytes[aBase + y * aRowBytes + (x ushr 1)].toInt() and 0xFF
+                                val nib = if ((x and 1) == 0) (ab ushr 4) and 0x0F else ab and 0x0F
+                                nib * 17
+                            } else 255
+                            pixels[row + x] = (a shl 24) or (r shl 16) or (g shl 8) or b
+                        }
+                    }
+                }
+            }
+
+            NativeIwfBuilder.FORMAT_MONO4 -> {
+                val stride = if (payload >= ((w + 1) / 2) * h) (w + 1) / 2 else w / 2
+                if (stride <= 0 || payload < stride * h) return null
+                val base = NativeIwfBuilder.RAW_HEADER_SIZE
+                for (y in 0 until h) {
+                    val row = y * w
+                    for (x in 0 until w) {
+                        val byteIdx = x ushr 1
+                        val lum = if (byteIdx < stride) {
+                            val b = bytes[base + y * stride + byteIdx].toInt() and 0xFF
+                            val nib = if ((x and 1) == 0) (b ushr 4) and 0x0F else b and 0x0F
+                            nib * 17
+                        } else 0
+                        pixels[row + x] = (0xFF shl 24) or (lum shl 16) or (lum shl 8) or lum
+                    }
+                }
+            }
+
+            0x08, 0x88, 0x48, 0xC8 -> {
+                if (payload < w * h * 4) return null
+                val swapRb = format == 0x48 || format == 0xC8
+                val hasAlpha = alphaFormat != 0
+                var p = NativeIwfBuilder.RAW_HEADER_SIZE
+                for (i in pixels.indices) {
+                    val b0 = bytes[p++].toInt() and 0xFF
+                    val b1 = bytes[p++].toInt() and 0xFF
+                    val b2 = bytes[p++].toInt() and 0xFF
+                    val b3 = bytes[p++].toInt() and 0xFF
+                    val (a, r, g, b) = if (!swapRb) {
+                        listOf(if (hasAlpha) b0 else 255, b1, b2, b3)
+                    } else {
+                        listOf(if (hasAlpha) b3 else 255, b2, b1, b0)
+                    }
+                    pixels[i] = (a shl 24) or (r shl 16) or (g shl 8) or b
+                }
+            }
+
+            0x02, 0x82, 0x42, 0xC2 -> {
+                if (payload < w * h) return null
+                val swapRb = format == 0x42 || format == 0xC2
+                val aBase = NativeIwfBuilder.RAW_HEADER_SIZE + alphaOffset
+                val aRow = (w + 7) / 8
+                val has1bppAlpha = alphaFormat == NativeIwfBuilder.ALPHA_MONO4 &&
+                    alphaOffset >= w * h && payload >= alphaOffset + aRow * h
+                var p = NativeIwfBuilder.RAW_HEADER_SIZE
+                for (y in 0 until h) {
+                    for (x in 0 until w) {
+                        val v = bytes[p++].toInt() and 0xFF
+                        val c0 = ((v ushr 4) and 0x03) * 85
+                        val g = ((v ushr 2) and 0x03) * 85
+                        val c2 = (v and 0x03) * 85
+                        val r = if (swapRb) c2 else c0
+                        val b = if (swapRb) c0 else c2
+                        val a = if (has1bppAlpha) {
+                            val ab = bytes[aBase + y * aRow + (x ushr 3)].toInt() and 0xFF
+                            if (((ab ushr (7 - (x and 7))) and 1) == 1) 255 else 0
+                        } else 255
+                        pixels[y * w + x] = (a shl 24) or (r shl 16) or (g shl 8) or b
+                    }
+                }
+            }
+
+            else -> return null
+        }
+
+        return DecodedRawImage(w, h, format, alphaFormat, pixels)
+    }
+
+    fun decodeEntryToBitmap(bytes: ByteArray): Bitmap? {
+        decodeRawImage(bytes)?.let { return it.toBitmap() }
+        if (bytes.size > 16 && matchesAt(bytes, 0, JPG_MAGIC)) {
+            return BitmapFactory.decodeByteArray(bytes, 16, bytes.size - 16)
+        }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. VeryWatchTool / CloudDialMake Project ZIP Importer & JSON Adapter
+    // -------------------------------------------------------------------------
+
+    fun parseProjectZip(zipBytes: ByteArray): ImportedWatchProject {
+        val rawFiles = linkedMapOf<String, ByteArray>()
+        ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
+            while (true) {
+                val entry: ZipEntry = zis.nextEntry ?: break
+                if (!entry.isDirectory) {
+                    val cleanName = entry.name.replace('\\', '/').trimStart('/')
+                    if (cleanName.isNotBlank() && !cleanName.contains("..")) {
+                        rawFiles[cleanName] = zis.readBytes()
+                    }
+                }
+                zis.closeEntry()
+            }
+        }
+        require(rawFiles.isNotEmpty()) { "ZIP archive is empty" }
+
+        // Strip single shared top-level wrapper folder if present (e.g., MyDial/iwf.json)
+        val iwfKey = rawFiles.keys.firstOrNull { it.equals("iwf.json", ignoreCase = true) }
+            ?: rawFiles.keys.firstOrNull { it.endsWith("/iwf.json", ignoreCase = true) }
+            ?: throw IllegalArgumentException("Missing mandatory 'iwf.json' in project ZIP")
+
+        val prefix = if ('/' in iwfKey) iwfKey.substringBeforeLast('/') + "/" else ""
+        val normalizedFiles = linkedMapOf<String, ByteArray>()
+        for ((k, v) in rawFiles) {
+            if (prefix.isEmpty() || k.startsWith(prefix)) {
+                val rel = k.removePrefix(prefix)
+                if (rel.isNotBlank()) normalizedFiles[rel] = v
+            }
+        }
+
+        val iwfJsonRaw = normalizedFiles.entries
+            .first { it.key.equals("iwf.json", ignoreCase = true) }
+            .value.toString(StandardCharsets.UTF_8)
+        val iwf1JsonRaw = normalizedFiles.entries
+            .firstOrNull { it.key.equals("iwf1.json", ignoreCase = true) }
+            ?.value?.toString(StandardCharsets.UTF_8)
+        val fontJsonRaw = normalizedFiles.entries
+            .firstOrNull { it.key.equals("font.json", ignoreCase = true) }
+            ?.value?.toString(StandardCharsets.UTF_8)
+
+        val rootObj = parseJson(iwfJsonRaw) as? Map<*, *>
+            ?: throw IllegalArgumentException("Invalid iwf.json object")
+        val projectName = (rootObj["name"] as? String).orEmpty().ifBlank { "imported" }
+        val rawDeviceId = ((rootObj["deviceId"] as? String) ?: (rootObj["description"] as? String)).orEmpty().trim()
+        val fontRoot = fontJsonRaw?.let { runCatching { parseJson(it) as? Map<*, *> }.getOrNull() }
+        val fontBppByName = linkedMapOf<String, Int>()
+        (fontRoot?.get("item") as? List<*>)?.forEach { item ->
+            val map = item as? Map<*, *> ?: return@forEach
+            val fname = map["name"]?.toString().orEmpty()
+            val bpp = (map["bpp"] as? Number)?.toInt() ?: 16
+            if (fname.isNotBlank()) fontBppByName[fname] = bpp
+        }
+
+        val rootImages = linkedMapOf<String, ByteArray>()
+        val subFolderImages = linkedMapOf<String, MutableMap<String, ByteArray>>()
+        val supportedExts = setOf("png", "bmp", "jpg", "jpeg")
+
+        for ((path, data) in normalizedFiles) {
+            val ext = path.substringAfterLast('.', "").lowercase(Locale.US)
+            if (ext !in supportedExts) continue
+            val slashIdx = path.indexOf('/')
+            if (slashIdx < 0) {
+                rootImages[path] = data
+            } else {
+                val folder = path.substring(0, slashIdx)
+                val fileName = path.substring(slashIdx + 1)
+                if ('/' in fileName) continue
+                val stem = fileName.substringBeforeLast('.')
+                val map = subFolderImages.getOrPut(folder) { linkedMapOf() }
+                map[stem] = data
+            }
+        }
+
+        val items = (rootObj["item"] as? List<*>)?.mapNotNull { it as? Map<*, *> }.orEmpty()
+        val (srcW, srcH) = inferSourceDimensions(rawDeviceId, items, rootImages, rootObj["bkground"] as? String)
+
+        val warnings = mutableListOf<String>()
+        if (srcW != NativeIwfBuilder.ID206_WIDTH || srcH != NativeIwfBuilder.ID206_HEIGHT) {
+            warnings.add("Source project is ${srcW}×${srcH} (${rawDeviceId.ifBlank { "custom" }}) — Adapt to 240×280 recommended")
+        }
+        val compressFlag = (rootObj["compress"] as? String).orEmpty()
+        if (compressFlag.equals("LZ4", ignoreCase = true)) {
+            warnings.add("iwf.json compress=\"LZ4\" will be compiled as ID206-safe RAW\\0 FastLZ")
+        }
+        if (rootImages.keys.any { it.contains("_24bit", ignoreCase = true) }) {
+            warnings.add("_24bit LVGL asset suffixes will be normalized to RGB565 BE")
+        }
+        val summaries = items.map { item ->
+            val w = item["widget"]?.toString().orEmpty()
+            val t = item["type"]?.toString().orEmpty()
+            val x = (item["x"] as? Number)?.toInt() ?: 0
+            val y = (item["y"] as? Number)?.toInt() ?: 0
+            "$w/$t @ ($x,$y)"
+        }
+
+        return ImportedWatchProject(
+            projectName = projectName,
+            sourceDeviceId = rawDeviceId.ifBlank { "ID206" },
+            sourceWidth = srcW,
+            sourceHeight = srcH,
+            iwfJsonRaw = iwfJsonRaw,
+            iwf1JsonRaw = iwf1JsonRaw,
+            fontJsonRaw = fontJsonRaw,
+            rootImages = rootImages,
+            subFolderImages = subFolderImages,
+            fontBppByName = fontBppByName,
+            widgetSummaries = summaries,
+            warnings = warnings
+        )
+    }
+
+    /**
+     * Rewrites `iwf.json` for `ID206` (`240×280`), normalizing `_24bit`/`_lz` asset suffixes,
+     * removing `"compress":"LZ4"`, updating `"preview"`, and optionally scaling widget bounds.
+     */
+    fun rewriteIwfJsonForTarget(
+        iwfJsonRaw: String,
+        sourceW: Int,
+        sourceH: Int,
+        targetW: Int,
+        targetH: Int,
+        previewFileName: String,
+        adaptCoords: Boolean
+    ): String {
+        val parsed = parseJson(iwfJsonRaw)
+        @Suppress("UNCHECKED_CAST")
+        val root = (parsed as? MutableMap<String, Any?>) ?: return iwfJsonRaw
+        root["deviceId"] = "ID206"
+        root["description"] = "ID206"
+        root["preview"] = previewFileName
+        root.remove("compress")
+
+        (root["bkground"] as? String)?.let { root["bkground"] = stripCloudDialSuffix(it) }
+
+        val sx = if (adaptCoords && sourceW > 0) targetW.toDouble() / sourceW else 1.0
+        val sy = if (adaptCoords && sourceH > 0) targetH.toDouble() / sourceH else 1.0
+        val handScale = min(sx, sy)
+
+        @Suppress("UNCHECKED_CAST")
+        val items = root["item"] as? MutableList<Any?>
+        items?.forEach { rawItem ->
+            @Suppress("UNCHECKED_CAST")
+            val item = rawItem as? MutableMap<String, Any?> ?: return@forEach
+            val widgetKind = item["widget"]?.toString().orEmpty()
+
+            if (adaptCoords && (sourceW != targetW || sourceH != targetH)) {
+                scaleIntField(item, "x", sx)
+                scaleIntField(item, "y", sy)
+                scaleIntField(item, "w", sx)
+                scaleIntField(item, "h", sy)
+                if (widgetKind == "watch") {
+                    scaleIntField(item, "houranchorx", sx)
+                    scaleIntField(item, "houranchory", sy)
+                    scaleIntField(item, "minanchorx", sx)
+                    scaleIntField(item, "minanchory", sy)
+                    scaleIntField(item, "secanchorx", sx)
+                    scaleIntField(item, "secanchory", sy)
+                    scaleIntField(item, "hourcenterx", handScale)
+                    scaleIntField(item, "hourcentery", handScale)
+                    scaleIntField(item, "mincenterx", handScale)
+                    scaleIntField(item, "mincentery", handScale)
+                    scaleIntField(item, "seccenterx", handScale)
+                    scaleIntField(item, "seccentery", handScale)
+                }
+            }
+
+            listOf("bg", "hour", "minute", "second").forEach { key ->
+                (item[key] as? String)?.let { item[key] = stripCloudDialSuffix(it) }
+            }
+        }
+        return stringifyJson(root)
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. Android WYSIWYG Preview Renderer & CloudDialMake Compiler
+    // -------------------------------------------------------------------------
+
+    fun renderProjectPreviewBitmap(
+        project: ImportedWatchProject,
+        adaptToId206: Boolean = true,
+        steps: Int = 6842,
+        heartRate: Int = 74,
+        batteryPercent: Int = 86,
+        tempC: Int = 27
+    ): Bitmap {
+        val outW = if (adaptToId206) NativeIwfBuilder.ID206_WIDTH else project.sourceWidth
+        val outH = if (adaptToId206) NativeIwfBuilder.ID206_HEIGHT else project.sourceHeight
+        val sx = if (adaptToId206) outW.toFloat() / project.sourceWidth else 1f
+        val sy = if (adaptToId206) outH.toFloat() / project.sourceHeight else 1f
+        val handScale = min(sx, sy)
+
+        val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        canvas.drawColor(Color.BLACK)
+
+        val root = runCatching { parseJson(project.iwfJsonRaw) as? Map<*, *> }.getOrNull() ?: return out
+        val bgName = root["bkground"] as? String
+        if (!bgName.isNullOrBlank()) {
+            findRootImage(project.rootImages, bgName)?.let { decodePngOrBmp(it) }?.let { bg ->
+                val scaled = if (bg.width != outW || bg.height != outH) {
+                    Bitmap.createScaledBitmap(bg, outW, outH, true)
+                } else bg
+                canvas.drawBitmap(scaled, 0f, 0f, null)
+                if (scaled !== bg) scaled.recycle()
+                bg.recycle()
+            }
+        }
+
+        val cal = Calendar.getInstance()
+        val hour24 = cal.get(Calendar.HOUR_OF_DAY)
+        val min = cal.get(Calendar.MINUTE)
+        val sec = cal.get(Calendar.SECOND)
+        val items = (root["item"] as? List<*>)?.mapNotNull { it as? Map<*, *> }.orEmpty()
+
+        for (item in items) {
+            val widget = item["widget"]?.toString().orEmpty()
+            val type = item["type"]?.toString().orEmpty()
+            val x = (((item["x"] as? Number)?.toFloat() ?: 0f) * sx).roundToInt()
+            val y = (((item["y"] as? Number)?.toFloat() ?: 0f) * sy).roundToInt()
+            val w = (((item["w"] as? Number)?.toFloat() ?: 40f) * sx).roundToInt().coerceAtLeast(1)
+            val h = (((item["h"] as? Number)?.toFloat() ?: 20f) * sy).roundToInt().coerceAtLeast(1)
+
+            when (widget) {
+                "custom" -> drawCustomWidgetPreview(
+                    canvas = canvas,
+                    project = project,
+                    item = item,
+                    type = type,
+                    x = x,
+                    y = y,
+                    w = w,
+                    h = h,
+                    sx = sx,
+                    sy = sy,
+                    hour24 = hour24,
+                    min = min,
+                    sec = sec,
+                    steps = steps,
+                    hr = heartRate,
+                    battery = batteryPercent,
+                    tempC = tempC
+                )
+
+                "progressbar" -> {
+                    val fg = parseColorHex(item["fgcolor"]?.toString(), Color.CYAN)
+                    val bg = parseColorHex(item["bgcolor"]?.toString(), Color.DKGRAY)
+                    val rect = RectF(x.toFloat(), y.toFloat(), (x + w).toFloat(), (y + h).toFloat())
+                    val r = h / 2f
+                    canvas.drawRoundRect(rect, r, r, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bg })
+                    val fillW = (w * (steps.coerceIn(0, 10000) / 10000f)).coerceAtLeast(h.toFloat())
+                    canvas.drawRoundRect(
+                        RectF(x.toFloat(), y.toFloat(), x + fillW, (y + h).toFloat()),
+                        r, r, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = fg }
+                    )
+                }
+
+                "ring" -> {
+                    val fg = parseColorHex(item["fgcolor"]?.toString(), Color.CYAN)
+                    val bg = parseColorHex(item["bgcolor"]?.toString(), Color.DKGRAY)
+                    val sw = (w * 0.1f).coerceIn(4f, 16f)
+                    val rect = RectF(x + sw, y + sw, x + w - sw, y + h - sw)
+                    val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        style = Paint.Style.STROKE
+                        strokeWidth = sw
+                        strokeCap = Paint.Cap.ROUND
+                    }
+                    canvas.drawArc(rect, 0f, 360f, false, p.apply { color = bg })
+                    canvas.drawArc(rect, -90f, 250f, false, p.apply { color = fg })
+                }
+
+                "watch" -> {
+                    val hAngle = ((hour24 % 12) + min / 60f) * 30f
+                    val mAngle = (min + sec / 60f) * 6f
+                    val sAngle = sec * 6f
+                    drawProjectHand(
+                        canvas, project, item["hour"]?.toString(),
+                        ((item["hourcenterx"] as? Number)?.toFloat() ?: 0f) * handScale,
+                        ((item["hourcentery"] as? Number)?.toFloat() ?: 0f) * handScale,
+                        x + ((item["houranchorx"] as? Number)?.toFloat() ?: 0f) * sx,
+                        y + ((item["houranchory"] as? Number)?.toFloat() ?: 0f) * sy,
+                        handScale, hAngle
+                    )
+                    drawProjectHand(
+                        canvas, project, item["minute"]?.toString(),
+                        ((item["mincenterx"] as? Number)?.toFloat() ?: 0f) * handScale,
+                        ((item["mincentery"] as? Number)?.toFloat() ?: 0f) * handScale,
+                        x + ((item["minanchorx"] as? Number)?.toFloat() ?: 0f) * sx,
+                        y + ((item["minanchory"] as? Number)?.toFloat() ?: 0f) * sy,
+                        handScale, mAngle
+                    )
+                    drawProjectHand(
+                        canvas, project, item["second"]?.toString(),
+                        ((item["seccenterx"] as? Number)?.toFloat() ?: 0f) * handScale,
+                        ((item["seccentery"] as? Number)?.toFloat() ?: 0f) * handScale,
+                        x + ((item["secanchorx"] as? Number)?.toFloat() ?: 0f) * sx,
+                        y + ((item["secanchory"] as? Number)?.toFloat() ?: 0f) * sy,
+                        handScale, sAngle
+                    )
+                }
+            }
+        }
+        return out
+    }
+
+    /**
+     * Compiles an imported VeryWatchTool / CloudDialMake project ZIP into a boAt Xtend-ready
+     * native `iwf\0` + `FastLz` `.iwf.lz` bundle (`RAW\0` `0x85` RGB565 BE or `102` `MONO4`).
+     */
+    fun compileProjectToNativeIwf(
+        project: ImportedWatchProject,
+        adaptToId206: Boolean = true,
+        previewWidth: Int = NativeIwfBuilder.PREVIEW_WIDTH,
+        previewHeight: Int = NativeIwfBuilder.PREVIEW_HEIGHT,
+        previewFileName: String = "preview.png",
+        blockSize: Int = FastLz.DEFAULT_BLOCK_SIZE
+    ): NativeIwfBundle {
+        val targetW = if (adaptToId206) NativeIwfBuilder.ID206_WIDTH else project.sourceWidth
+        val targetH = if (adaptToId206) NativeIwfBuilder.ID206_HEIGHT else project.sourceHeight
+        val sx = if (adaptToId206) targetW.toFloat() / project.sourceWidth else 1f
+        val sy = if (adaptToId206) targetH.toFloat() / project.sourceHeight else 1f
+        val handScale = min(sx, sy)
+
+        val rewrittenIwf = rewriteIwfJsonForTarget(
+            iwfJsonRaw = project.iwfJsonRaw,
+            sourceW = project.sourceWidth,
+            sourceH = project.sourceHeight,
+            targetW = targetW,
+            targetH = targetH,
+            previewFileName = previewFileName,
+            adaptCoords = adaptToId206
+        )
+        val rootObj = parseJson(rewrittenIwf) as? Map<*, *>
+        val bgName = (rootObj?.get("bkground") as? String).orEmpty()
+        val items = (rootObj?.get("item") as? List<*>)?.mapNotNull { it as? Map<*, *> }.orEmpty()
+        val handFileNames = items
+            .filter { it["widget"]?.toString() == "watch" }
+            .flatMap { listOfNotNull(it["hour"] as? String, it["minute"] as? String, it["second"] as? String) }
+            .map { it.lowercase(Locale.US) }
+            .toSet()
+
+        val entries = mutableListOf<Pair<String, ByteArray>>()
+        val seenNames = mutableSetOf<String>()
+        fun addUnique(name: String, blob: ByteArray) {
+            if (seenNames.add(name.lowercase(Locale.US))) {
+                entries.add(name to blob)
+            }
+        }
+
+        addUnique("iwf.json", rewrittenIwf.toByteArray(StandardCharsets.UTF_8))
+        project.iwf1JsonRaw?.let { addUnique("iwf1.json", it.toByteArray(StandardCharsets.UTF_8)) }
+        val fontJson = project.fontJsonRaw ?: """{"item":[]}"""
+        addUnique("font.json", fontJson.toByteArray(StandardCharsets.UTF_8))
+
+        // Always render a clean preview thumbnail sized for the watch switcher
+        val renderedPreviewFull = renderProjectPreviewBitmap(project, adaptToId206 = adaptToId206)
+        val previewScaled = Bitmap.createScaledBitmap(renderedPreviewFull, previewWidth, previewHeight, true)
+        renderedPreviewFull.recycle()
+        addUnique(
+            previewFileName,
+            NativeIwfBuilder.encodeRawImage(
+                previewWidth, previewHeight,
+                NativeIwfBuilder.bitmapToArgb(previewScaled),
+                forceOpaque = true
+            )
+        )
+        previewScaled.recycle()
+
+        // Encode root images (skip original preview since we generated exact previewFileName)
+        val originalPreviewName = ((parseJson(project.iwfJsonRaw) as? Map<*, *>)?.get("preview") as? String)
+            ?.let(::stripCloudDialSuffix)
+        for ((rawName, imgBytes) in project.rootImages) {
+            val cleanName = stripCloudDialSuffix(rawName)
+            if (cleanName.equals(previewFileName, ignoreCase = true) ||
+                (originalPreviewName != null && cleanName.equals(originalPreviewName, ignoreCase = true))
+            ) {
+                continue
+            }
+            val bmp = decodePngOrBmp(imgBytes) ?: continue
+            val isBg = bgName.isNotBlank() && cleanName.equals(bgName, ignoreCase = true)
+            val isHand = cleanName.lowercase(Locale.US) in handFileNames
+            val finalBmp = when {
+                isBg && (bmp.width != targetW || bmp.height != targetH) ->
+                    Bitmap.createScaledBitmap(bmp, targetW, targetH, true)
+                isHand && handScale != 1f ->
+                    Bitmap.createScaledBitmap(
+                        bmp,
+                        (bmp.width * handScale).roundToInt().coerceAtLeast(2),
+                        (bmp.height * handScale).roundToInt().coerceAtLeast(2),
+                        true
+                    )
+                else -> bmp
+            }
+            val rawBlob = if (rawName.contains("_4bit", ignoreCase = true)) {
+                NativeIwfBuilder.encodeMono4Image(finalBmp.width, finalBmp.height, NativeIwfBuilder.bitmapToArgb(finalBmp))
+            } else {
+                NativeIwfBuilder.encodeRawImage(
+                    finalBmp.width, finalBmp.height,
+                    NativeIwfBuilder.bitmapToArgb(finalBmp),
+                    forceOpaque = isBg
+                )
+            }
+            addUnique(cleanName, rawBlob)
+            if (finalBmp !== bmp) finalBmp.recycle()
+            bmp.recycle()
+        }
+
+        // Encode subfolder font/animation assets (<fontName>_<symbol>)
+        for ((folder, files) in project.subFolderImages) {
+            val bpp = project.fontBppByName[folder] ?: 16
+            for ((stem, imgBytes) in files) {
+                val cleanStem = stripCloudDialSuffix(stem)
+                val bmp = decodePngOrBmp(imgBytes) ?: continue
+                val rawBmp = if (adaptToId206 && (sx != 1f || sy != 1f)) {
+                    val nw = (bmp.width * sx).roundToInt().coerceAtLeast(2)
+                    val nh = (bmp.height * sy).roundToInt().coerceAtLeast(2)
+                    if (nw != bmp.width || nh != bmp.height) {
+                        Bitmap.createScaledBitmap(bmp, nw, nh, true)
+                    } else bmp
+                } else bmp
+                val finalBmp = rawBmp
+                val rawBlob = if (bpp == 4 || stem.contains("_4bit", ignoreCase = true)) {
+                    NativeIwfBuilder.encodeMono4Image(finalBmp.width, finalBmp.height, NativeIwfBuilder.bitmapToArgb(finalBmp))
+                } else {
+                    NativeIwfBuilder.encodeRawImage(
+                        finalBmp.width, finalBmp.height,
+                        NativeIwfBuilder.bitmapToArgb(finalBmp),
+                        forceOpaque = false
+                    )
+                }
+                addUnique("${folder}_$cleanStem", rawBlob)
+                if (finalBmp !== bmp) finalBmp.recycle()
+                bmp.recycle()
+            }
+        }
+
+        val safeName = WatchFaceGenerator.sanitizeFileName(project.projectName).take(16).ifBlank { "imported" }
+        val rawIwf = NativeIwfBuilder.packIwfContainer(entries)
+        val compressed = FastLz.compressBlocks(rawIwf, blockSize)
+        return NativeIwfBundle(
+            baseName = safeName,
+            rawIwf = rawIwf,
+            compressedIwfLz = compressed,
+            width = targetW,
+            height = targetH,
+            fileCount = entries.size
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. VeryWatchTool Project ZIP Exporter
+    // -------------------------------------------------------------------------
+
+    fun exportInspectedIwfToProjectZip(inspected: InspectedIwfBinary): ByteArray {
+        val fontNames = mutableListOf<String>()
+        inspected.fontJson?.let { fj ->
+            val root = runCatching { parseJson(fj) as? Map<*, *> }.getOrNull()
+            (root?.get("item") as? List<*>)?.forEach { item ->
+                val name = (item as? Map<*, *>)?.get("name")?.toString()
+                if (!name.isNullOrBlank()) fontNames.add(name)
+            }
+        }
+        // Sort longest-first so "num_step" matches before "num"
+        val sortedFonts = fontNames.sortedByDescending { it.length }
+
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zos ->
+            for (entry in inspected.entries) {
+                val lower = entry.name.lowercase(Locale.US)
+                if (lower.endsWith(".json")) {
+                    zos.putNextEntry(ZipEntry(entry.name))
+                    zos.write(entry.data)
+                    zos.closeEntry()
+                    continue
+                }
+                val bmp = decodeEntryToBitmap(entry.data)
+                if (bmp != null) {
+                    val pngBytes = ByteArrayOutputStream().also {
+                        bmp.compress(Bitmap.CompressFormat.PNG, 100, it)
+                    }.toByteArray()
+                    bmp.recycle()
+
+                    val matchedFont = sortedFonts.firstOrNull { fn ->
+                        entry.name.startsWith("${fn}_")
+                    }
+                    val zipPath = if (matchedFont != null) {
+                        val symbol = entry.name.removePrefix("${matchedFont}_")
+                        "$matchedFont/$symbol.png"
+                    } else if (entry.name.endsWith(".png", ignoreCase = true) ||
+                        entry.name.endsWith(".bmp", ignoreCase = true) ||
+                        entry.name.endsWith(".jpg", ignoreCase = true)
+                    ) {
+                        entry.name.substringBeforeLast('.') + ".png"
+                    } else {
+                        "${entry.name}.png"
+                    }
+                    zos.putNextEntry(ZipEntry(zipPath))
+                    zos.write(pngBytes)
+                    zos.closeEntry()
+                } else {
+                    zos.putNextEntry(ZipEntry(entry.name))
+                    zos.write(entry.data)
+                    zos.closeEntry()
+                }
+            }
+        }
+        return out.toByteArray()
+    }
+
+    fun exportStudioConfigAsProjectZip(
+        config: WatchFaceConfig,
+        customPhoto: Bitmap? = null
+    ): ByteArray {
+        val bundle = NativeIwfBuilder.buildFromWatchFaceConfig(config, customPhoto = customPhoto)
+        val inspected = inspectIwfBinary(bundle.rawIwf)
+            ?: throw IllegalStateException("Failed to inspect built bundle")
+        return exportInspectedIwfToProjectZip(inspected)
+    }
+
+    fun saveProjectZipToDownloads(
+        context: Context,
+        baseName: String,
+        zipBytes: ByteArray
+    ): Result<String> = runCatching {
+        val safe = WatchFaceGenerator.sanitizeFileName(baseName).take(20).ifBlank { "openxtend_project" }
+        NativeIwfBuilder.writeDownloadFile(context, "${safe}_project.zip", zipBytes, "application/zip")
+    }
+
+    // -------------------------------------------------------------------------
+    // Internal rendering & JSON helpers
+    // -------------------------------------------------------------------------
+
+    private fun drawCustomWidgetPreview(
+        canvas: Canvas,
+        project: ImportedWatchProject,
+        item: Map<*, *>,
+        type: String,
+        x: Int,
+        y: Int,
+        w: Int,
+        h: Int,
+        sx: Float,
+        sy: Float,
+        hour24: Int,
+        min: Int,
+        sec: Int,
+        steps: Int,
+        hr: Int,
+        battery: Int,
+        tempC: Int
+    ) {
+        if (type == "icon") {
+            val bgFile = item["bg"]?.toString() ?: return
+            val bytes = findRootImage(project.rootImages, bgFile) ?: return
+            val bmp = decodePngOrBmp(bytes) ?: return
+            val dst = RectF(x.toFloat(), y.toFloat(), (x + w).toFloat(), (y + h).toFloat())
+            canvas.drawBitmap(bmp, null, dst, Paint(Paint.FILTER_BITMAP_FLAG))
+            bmp.recycle()
+            return
+        }
+
+        if (type == "anima") {
+            val folder = item["animaicon"]?.toString() ?: return
+            val strip = findSubFolder(project.subFolderImages, folder) ?: return
+            val imgBytes = findStripGlyph(strip, "0") ?: strip.values.firstOrNull() ?: return
+            val bmp = decodePngOrBmp(imgBytes) ?: return
+            canvas.drawBitmap(bmp, null, RectF(x.toFloat(), y.toFloat(), (x + w).toFloat(), (y + h).toFloat()), Paint(Paint.FILTER_BITMAP_FLAG))
+            bmp.recycle()
+            return
+        }
+
+        val folder = item["font"]?.toString() ?: return
+        val strip = findSubFolder(project.subFolderImages, folder) ?: return
+
+        if (type == "week" || type == "month" || type == "apm" || type == "redpoint") {
+            val key = when (type) {
+                "week" -> "en_wed"
+                "month" -> "en_sept"
+                "apm" -> if (hour24 < 12) "en_am" else "en_pm"
+                else -> "0"
+            }
+            val imgBytes = findStripGlyph(strip, key)
+                ?: (if (type == "apm") findStripGlyph(strip, if (hour24 < 12) "am" else "pm") else null)
+                ?: strip.values.firstOrNull() ?: return
+            val bmp = decodePngOrBmp(imgBytes) ?: return
+            val gw = (bmp.width * sx).coerceAtLeast(1f)
+            val gh = (bmp.height * sy).coerceAtLeast(1f)
+            canvas.drawBitmap(bmp, null, RectF(x.toFloat(), y.toFloat(), x + gw, y + gh), Paint(Paint.FILTER_BITMAP_FLAG))
+            bmp.recycle()
+            return
+        }
+
+        val sample = when (type) {
+            "time" -> String.format(Locale.US, "%02d:%02d", hour24, min)
+            "hour" -> String.format(Locale.US, "%02d", hour24)
+            "hourhi" -> (hour24 / 10).toString()
+            "hourlo" -> (hour24 % 10).toString()
+            "min" -> String.format(Locale.US, "%02d", min)
+            "minhi" -> (min / 10).toString()
+            "minlo" -> (min % 10).toString()
+            "second" -> String.format(Locale.US, "%02d", sec)
+            "date" -> "12/30"
+            "day" -> "30"
+            "year" -> "2026"
+            "step" -> steps.toString()
+            "calorie" -> "248"
+            "heartrate" -> hr.toString()
+            "distance" -> "4.8"
+            "battery" -> if (((item["fontnum"] as? Number)?.toInt() ?: 11) <= 10) battery.toString() else "$battery%"
+            "weather" -> {
+                val style = (item["style"] as? Number)?.toInt() ?: 2
+                val unitChar = if (style == 3) '\uE002' else '\uE001'
+                val unitKey = if (style == 3) "12" else "11"
+                if (findStripGlyph(strip, unitKey) != null) "$tempC$unitChar" else "$tempC"
+            }
+            else -> "0"
+        }
+
+        val glyphs = mutableListOf<Bitmap>()
+        for (ch in sample) {
+            val gKey = when (ch) {
+                in '0'..'9' -> ch.toString()
+                ':', '/', '%', '.', '-', '°' -> "10"
+                '\uE001' -> "11"
+                '\uE002' -> "12"
+                else -> continue
+            }
+            val gBytes = findStripGlyph(strip, gKey) ?: continue
+            decodePngOrBmp(gBytes)?.let { glyphs.add(it) }
+        }
+        if (glyphs.isEmpty()) return
+
+        val totalW = glyphs.sumOf { (it.width * sx).roundToInt().coerceAtLeast(1) }
+        val align = item["align"]?.toString()?.lowercase(Locale.US) ?: "left"
+        var curX = when (align) {
+            "center" -> x + ((w - totalW) / 2f)
+            "right" -> x + (w - totalW).toFloat()
+            else -> x.toFloat()
+        }
+        val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+        for (g in glyphs) {
+            val gw = (g.width * sx).coerceAtLeast(1f)
+            val gh = (g.height * sy).coerceAtLeast(1f)
+            canvas.drawBitmap(g, null, RectF(curX, y.toFloat(), curX + gw, y + gh), paint)
+            curX += gw
+            g.recycle()
+        }
+    }
+
+    private fun drawProjectHand(
+        canvas: Canvas,
+        project: ImportedWatchProject,
+        fileName: String?,
+        pivotX: Float,
+        pivotY: Float,
+        anchorX: Float,
+        anchorY: Float,
+        scale: Float,
+        angleDeg: Float
+    ) {
+        if (fileName.isNullOrBlank()) return
+        val bytes = findRootImage(project.rootImages, fileName) ?: return
+        val bmp = decodePngOrBmp(bytes) ?: return
+        val m = Matrix()
+        m.postScale(scale, scale)
+        m.postTranslate(-pivotX, -pivotY)
+        m.postRotate(angleDeg)
+        m.postTranslate(anchorX, anchorY)
+        canvas.drawBitmap(bmp, m, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+        bmp.recycle()
+    }
+
+    private fun inferSourceDimensions(
+        deviceId: String,
+        items: List<Map<*, *>>,
+        rootImages: Map<String, ByteArray>,
+        bgName: String?
+    ): Pair<Int, Int> {
+        KNOWN_DEVICE_DIMS[deviceId.uppercase(Locale.US)]?.let { return it }
+        val watchItem = items.firstOrNull { it["widget"]?.toString() == "watch" }
+        val ww = (watchItem?.get("w") as? Number)?.toInt() ?: 0
+        val wh = (watchItem?.get("h") as? Number)?.toInt() ?: 0
+        if (ww >= 120 && wh >= 120) return ww to wh
+
+        if (!bgName.isNullOrBlank()) {
+            findRootImage(rootImages, bgName)?.let { pngOrBmpBounds(it) }?.let { return it }
+        }
+        return NativeIwfBuilder.ID206_WIDTH to NativeIwfBuilder.ID206_HEIGHT
+    }
+
+    private fun pngOrBmpBounds(bytes: ByteArray): Pair<Int, Int>? {
+        // PNG IHDR at offset 16..23 (BE)
+        if (bytes.size >= 24 && bytes[0] == 0x89.toByte() && bytes[1] == 'P'.code.toByte()) {
+            val w = readU32BE(bytes, 16)
+            val h = readU32BE(bytes, 20)
+            if (w > 0 && h > 0) return w to h
+        }
+        // BMP DIB header at offset 18..25 (LE)
+        if (bytes.size >= 26 && bytes[0] == 'B'.code.toByte() && bytes[1] == 'M'.code.toByte()) {
+            val w = readU32LE(bytes, 18)
+            val h = kotlin.math.abs(readU32LE(bytes, 22))
+            if (w > 0 && h > 0) return w to h
+        }
+        return null
+    }
+
+    private fun decodePngOrBmp(bytes: ByteArray): Bitmap? =
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+
+    private fun findRootImage(rootImages: Map<String, ByteArray>, name: String): ByteArray? {
+        val clean = stripCloudDialSuffix(name)
+        return rootImages.entries.firstOrNull {
+            it.key.equals(name, ignoreCase = true) || stripCloudDialSuffix(it.key).equals(clean, ignoreCase = true)
+        }?.value
+    }
+
+    private fun findSubFolder(
+        subFolders: Map<String, Map<String, ByteArray>>,
+        folder: String
+    ): Map<String, ByteArray>? =
+        subFolders.entries.firstOrNull { it.key.equals(folder, ignoreCase = true) }?.value
+
+    private fun findStripGlyph(strip: Map<String, ByteArray>, key: String): ByteArray? =
+        strip[key]
+            ?: strip.entries.firstOrNull { stripCloudDialSuffix(it.key).equals(key, ignoreCase = true) }?.value
+
+    fun stripCloudDialSuffix(fileName: String): String {
+        val dot = fileName.lastIndexOf('.')
+        val stem = if (dot >= 0) fileName.substring(0, dot) else fileName
+        val ext = if (dot >= 0) fileName.substring(dot) else ""
+        val cleanStem = stem
+            .removeSuffix("_24bit").removeSuffix("_24BIT")
+            .removeSuffix("_lz").removeSuffix("_LZ")
+            .removeSuffix("_4bit").removeSuffix("_4BIT")
+        return cleanStem + ext
+    }
+
+    private fun scaleIntField(map: MutableMap<String, Any?>, key: String, scale: Double) {
+        val num = map[key] as? Number ?: return
+        map[key] = (num.toDouble() * scale).roundToInt()
+    }
+
+    private fun parseColorHex(raw: String?, fallback: Int): Int {
+        if (raw.isNullOrBlank()) return fallback
+        val clean = raw.trim().removePrefix("0x").removePrefix("0X").removePrefix("#")
+        return runCatching {
+            val v = clean.toLong(16)
+            if (clean.length <= 6) (0xFF000000L or v).toInt() else v.toInt()
+        }.getOrDefault(fallback)
+    }
+
+    private fun matchesAt(data: ByteArray, offset: Int, magic: ByteArray): Boolean {
+        if (offset < 0 || offset + magic.size > data.size) return false
+        for (i in magic.indices) {
+            if (data[offset + i] != magic[i]) return false
+        }
+        return true
+    }
+
+    private fun readNullTerminatedAscii(data: ByteArray, offset: Int, maxLen: Int): String {
+        var end = offset
+        val limit = (offset + maxLen).coerceAtMost(data.size)
+        while (end < limit && data[end] != 0.toByte()) end++
+        return String(data, offset, end - offset, StandardCharsets.US_ASCII)
+    }
+
+    private fun readU16LE(data: ByteArray, offset: Int): Int =
+        (data[offset].toInt() and 0xFF) or ((data[offset + 1].toInt() and 0xFF) shl 8)
+
+    private fun readU32LE(data: ByteArray, offset: Int): Int =
+        (data[offset].toInt() and 0xFF) or
+            ((data[offset + 1].toInt() and 0xFF) shl 8) or
+            ((data[offset + 2].toInt() and 0xFF) shl 16) or
+            ((data[offset + 3].toInt() and 0xFF) shl 24)
+
+    private fun readU32BE(data: ByteArray, offset: Int): Int =
+        ((data[offset].toInt() and 0xFF) shl 24) or
+            ((data[offset + 1].toInt() and 0xFF) shl 16) or
+            ((data[offset + 2].toInt() and 0xFF) shl 8) or
+            (data[offset + 3].toInt() and 0xFF)
+
+    // -------------------------------------------------------------------------
+    // Minimal Pure-JVM JSON Parser & Serializer (avoids Android org.json stubs)
+    // -------------------------------------------------------------------------
+
+    internal fun parseJson(text: String): Any? = JsonParser(text).parseValue()
+
+    internal fun stringifyJson(value: Any?): String = buildString {
+        appendJson(value, this)
+    }
+
+    private fun appendJson(value: Any?, sb: StringBuilder) {
+        when (value) {
+            null -> sb.append("null")
+            is Boolean -> sb.append(value)
+            is Number -> {
+                if (value is Double && value % 1.0 == 0.0 && value >= Long.MIN_VALUE && value <= Long.MAX_VALUE) {
+                    sb.append(value.toLong())
+                } else {
+                    sb.append(value)
+                }
+            }
+            is String -> {
+                sb.append('"')
+                for (ch in value) {
+                    when (ch) {
+                        '"' -> sb.append("\\\"")
+                        '\\' -> sb.append("\\\\")
+                        '\b' -> sb.append("\\b")
+                        '\u000C' -> sb.append("\\f")
+                        '\n' -> sb.append("\\n")
+                        '\r' -> sb.append("\\r")
+                        '\t' -> sb.append("\\t")
+                        else -> if (ch.code < 0x20) sb.append("\\u%04x".format(ch.code)) else sb.append(ch)
+                    }
+                }
+                sb.append('"')
+            }
+            is Map<*, *> -> {
+                sb.append('{')
+                var first = true
+                for ((k, v) in value) {
+                    if (!first) sb.append(',')
+                    first = false
+                    appendJson(k.toString(), sb)
+                    sb.append(':')
+                    appendJson(v, sb)
+                }
+                sb.append('}')
+            }
+            is Iterable<*> -> {
+                sb.append('[')
+                var first = true
+                for (item in value) {
+                    if (!first) sb.append(',')
+                    first = false
+                    appendJson(item, sb)
+                }
+                sb.append(']')
+            }
+            else -> appendJson(value.toString(), sb)
+        }
+    }
+
+    private class JsonParser(private val src: String) {
+        private var pos = 0
+
+        fun parseValue(): Any? {
+            skipWs()
+            if (pos >= src.length) throw IllegalArgumentException("Unexpected end of JSON")
+            return when (src[pos]) {
+                '{' -> parseObject()
+                '[' -> parseArray()
+                '"' -> parseString()
+                't', 'f' -> parseBoolean()
+                'n' -> parseNull()
+                '-', in '0'..'9' -> parseNumber()
+                else -> throw IllegalArgumentException("Unexpected char '${src[pos]}' at $pos")
+            }
+        }
+
+        private fun parseObject(): LinkedHashMap<String, Any?> {
+            pos++ // {
+            val map = linkedMapOf<String, Any?>()
+            skipWs()
+            if (pos < src.length && src[pos] == '}') { pos++; return map }
+            while (pos < src.length) {
+                skipWs()
+                val key = parseString()
+                skipWs()
+                if (pos >= src.length || src[pos] != ':') throw IllegalArgumentException("Expected ':' at $pos")
+                pos++
+                val value = parseValue()
+                map[key] = value
+                skipWs()
+                if (pos < src.length && src[pos] == ',') { pos++; continue }
+                if (pos < src.length && src[pos] == '}') { pos++; return map }
+                throw IllegalArgumentException("Expected ',' or '}' at $pos")
+            }
+            throw IllegalArgumentException("Unterminated JSON object")
+        }
+
+        private fun parseArray(): ArrayList<Any?> {
+            pos++ // [
+            val list = arrayListOf<Any?>()
+            skipWs()
+            if (pos < src.length && src[pos] == ']') { pos++; return list }
+            while (pos < src.length) {
+                list.add(parseValue())
+                skipWs()
+                if (pos < src.length && src[pos] == ',') { pos++; continue }
+                if (pos < src.length && src[pos] == ']') { pos++; return list }
+                throw IllegalArgumentException("Expected ',' or ']' at $pos")
+            }
+            throw IllegalArgumentException("Unterminated JSON array")
+        }
+
+        private fun parseString(): String {
+            if (src[pos] != '"') throw IllegalArgumentException("Expected '\"' at $pos")
+            pos++
+            val sb = StringBuilder()
+            while (pos < src.length) {
+                val ch = src[pos++]
+                if (ch == '"') return sb.toString()
+                if (ch == '\\') {
+                    if (pos >= src.length) break
+                    when (val esc = src[pos++]) {
+                        '"', '\\', '/' -> sb.append(esc)
+                        'b' -> sb.append('\b')
+                        'f' -> sb.append('\u000C')
+                        'n' -> sb.append('\n')
+                        'r' -> sb.append('\r')
+                        't' -> sb.append('\t')
+                        'u' -> {
+                            val hex = src.substring(pos, (pos + 4).coerceAtMost(src.length))
+                            sb.append(hex.toInt(16).toChar())
+                            pos += 4
+                        }
+                        else -> sb.append(esc)
+                    }
+                } else {
+                    sb.append(ch)
+                }
+            }
+            throw IllegalArgumentException("Unterminated JSON string")
+        }
+
+        private fun parseNumber(): Number {
+            val start = pos
+            if (src[pos] == '-') pos++
+            while (pos < src.length && src[pos] in '0'..'9') pos++
+            var isFloat = false
+            if (pos < src.length && src[pos] == '.') {
+                isFloat = true; pos++
+                while (pos < src.length && src[pos] in '0'..'9') pos++
+            }
+            if (pos < src.length && (src[pos] == 'e' || src[pos] == 'E')) {
+                isFloat = true; pos++
+                if (pos < src.length && (src[pos] == '+' || src[pos] == '-')) pos++
+                while (pos < src.length && src[pos] in '0'..'9') pos++
+            }
+            val raw = src.substring(start, pos)
+            return if (isFloat) raw.toDouble() else raw.toLong()
+        }
+
+        private fun parseBoolean(): Boolean {
+            return if (src.startsWith("true", pos)) { pos += 4; true }
+            else if (src.startsWith("false", pos)) { pos += 5; false }
+            else throw IllegalArgumentException("Invalid boolean at $pos")
+        }
+
+        private fun parseNull(): Any? {
+            if (src.startsWith("null", pos)) { pos += 4; return null }
+            throw IllegalArgumentException("Invalid null at $pos")
+        }
+
+        private fun skipWs() {
+            while (pos < src.length && src[pos].isWhitespace()) pos++
+        }
+    }
+}
