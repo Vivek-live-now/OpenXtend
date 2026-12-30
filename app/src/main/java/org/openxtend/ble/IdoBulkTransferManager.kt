@@ -197,13 +197,14 @@ class IdoBulkTransferManager {
         fun buildAnnounceFrame(
             totalSize: Int,
             fileName: String,
-            compression: Int = 0x02
+            compression: Int = 0x02,
+            fileType: Int = 0xFF
         ): ByteArray {
             val safeName = fileName.take(24).toByteArray(StandardCharsets.UTF_8)
             val out = ByteArrayOutputStream(8 + safeName.size)
             out.write(CMD_D1.toInt())
             out.write(SUB_ANNOUNCE.toInt())
-            out.write(0xFF)
+            out.write(fileType and 0xFF)
             writeInt32LE(out, totalSize)
             out.write(compression and 0xFF)
             out.write(safeName)
@@ -229,13 +230,14 @@ class IdoBulkTransferManager {
             payload: ByteArray,
             chunkSize: Int = DEFAULT_CHUNK_SIZE,
             fileName: String = "watchface.iwf",
-            compression: Int = 0x02
+            compression: Int = 0x02,
+            fileType: Int = 0xFF
         ): List<ByteArray> {
             val safeChunk = chunkSize.coerceIn(16, 240)
             val checksum = computeAdditiveChecksum(payload)
             val frames = mutableListOf<ByteArray>()
 
-            frames.add(buildAnnounceFrame(payload.size, fileName, compression))
+            frames.add(buildAnnounceFrame(payload.size, fileName, compression, fileType))
             frames.add(buildStartFrame(DEFAULT_BATCH_SIZE))
 
             var offset = 0
@@ -323,6 +325,67 @@ class IdoBulkTransferManager {
     }
 
     /**
+     * Safe `D1 01` handshake-only probe: sends ONLY the `03 35` conn-param prelude, `02 F0`,
+     * and `D1 01 <fileType> <size:u32 LE> <compression> <fileName>`, then STOPS immediately.
+     *
+     * NEVER sends `D1 05`, `D1 02`, or `D1 03` — safe for diagnosing `D1 01 0E` on hardware
+     * without risking an interrupted flash / boot-loop.
+     */
+    suspend fun probeD1Announce(
+        payloadSize: Int,
+        fileName: String,
+        compression: Int = 0x02,
+        fileType: Int = 0xFF,
+        writeNormalSuspended: suspend (ByteArray) -> Boolean,
+        ackTimeoutMs: Long = 3500L
+    ): Pair<Boolean, String> {
+        if (ackChannel != null) {
+            return false to "Another D1 session is already active"
+        }
+        cancelled = false
+        lastAckHex = ""
+        val channel = Channel<ByteArray>(capacity = Channel.BUFFERED)
+        ackChannel = channel
+        val announce = buildAnnounceFrame(payloadSize, fileName, compression, fileType)
+        val txHex = announce.joinToString(" ") { "%02X".format(it) }
+        return try {
+            for (prelude in buildConnParamPrelude()) {
+                checkCancelled()
+                writeNormalSuspended(prelude)
+                delay(40)
+            }
+            while (channel.tryReceive().isSuccess) { /* discard */ }
+
+            if (!writeNormalSuspended(announce)) {
+                return false to "TX failed on 0x0AF6: $txHex"
+            }
+            val ack = awaitAck(channel, expectedSubCmd = 0x01, timeoutMs = ackTimeoutMs)
+            if (ack == null) {
+                return false to "No D1 01 ACK (timeout) | TX: $txHex"
+            }
+            val status = ack.getOrNull(2)?.toInt()?.and(0xFF) ?: 0xFF
+            val ok = (status == 0x00)
+            val msg = if (ok) {
+                "D1 01 ACCEPTED (00)! type=0x${"%02X".format(fileType)} comp=0x${"%02X".format(compression)} name=$fileName | TX: $txHex | RX: $lastAckHex"
+            } else {
+                "D1 01 rejected: ${describeD1Error(0x01, status)} | TX: $txHex | RX: $lastAckHex"
+            }
+            _transferState.value = BulkTransferState(
+                state = if (ok) TransferState.IDLE else TransferState.ERROR,
+                statusMessage = msg,
+                fileName = fileName,
+                lastAckHex = lastAckHex
+            )
+            ok to msg
+        } catch (_: CancellationException) {
+            false to "Probe cancelled"
+        } finally {
+            if (ackChannel === channel) ackChannel = null
+            channel.close()
+        }
+    }
+
+    /**
      * Transfers a watch-face payload via serialized writes on `0x0AF6` and STRICTLY verifies
      * every `0xD1` ACK on `0x0AF7` before advancing or reporting [TransferState.COMPLETE].
      *
@@ -338,7 +401,8 @@ class IdoBulkTransferManager {
         paceDelayMs: Long = 10L,
         ackTimeoutMs: Long = 4000L,
         sendSetFileInfo: Boolean = false,
-        compression: Int = 0x02
+        compression: Int = 0x02,
+        fileType: Int = 0xFF
     ): Boolean {
         if (ackChannel != null) {
             fail("Another D1 transfer is already in progress", fileName, targetSlot, 0, data.size)
@@ -357,7 +421,8 @@ class IdoBulkTransferManager {
             payload = data,
             chunkSize = chunkSize,
             fileName = fileName,
-            compression = compression
+            compression = compression,
+            fileType = fileType
         )
         val dataFrameCount = (frames.size - 3).coerceAtLeast(0)
         val checksum = computeAdditiveChecksum(data)

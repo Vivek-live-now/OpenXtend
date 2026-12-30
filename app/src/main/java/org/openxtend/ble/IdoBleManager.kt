@@ -1622,13 +1622,61 @@ class IdoBleManager(private val context: Context) {
         enqueueCommand(IdoPacketEncoder.buildFactoryReset())
     }
 
+    fun probeD1Announce(
+        payloadSize: Int,
+        fileName: String,
+        compression: Int = 0x02,
+        fileType: Int = 0xFF,
+        targetSlot: String = "",
+        prepareSlotReplace: Boolean = true,
+        onResult: (Boolean, String) -> Unit
+    ) {
+        scope.launch {
+            if (_connectionStatus.value != ConnectionStatus.CONNECTED) {
+                onResult(false, "Connect watch first before probing D1 01")
+                return@launch
+            }
+            stopKeepAlive()
+            try {
+                if (prepareSlotReplace && targetSlot.isNotBlank()) {
+                    _dialListStatus.value = "Probe: sending V3 0x0008 op=3 for $targetSlot..."
+                    val prepReq = IdoV3Protocol.buildSetDial(
+                        seq = nextV3Seq(),
+                        fileName = targetSlot,
+                        operate = IdoV3Protocol.DIAL_OPERATE_REPLACE_PREPARE
+                    )
+                    val deferred = CompletableDeferred<WatchDialSetResult?>()
+                    pendingSetDialAck = deferred
+                    writeNormalSuspended(prepReq)
+                    withTimeoutOrNull(2500L) { deferred.await() }
+                    if (pendingSetDialAck === deferred) pendingSetDialAck = null
+                    delay(120)
+                }
+                val (ok, msg) = bulkTransferManager.probeD1Announce(
+                    payloadSize = payloadSize,
+                    fileName = fileName,
+                    compression = compression,
+                    fileType = fileType,
+                    writeNormalSuspended = { frame -> writeNormalSuspended(frame) }
+                )
+                _dialListStatus.value = msg
+                onResult(ok, msg)
+            } finally {
+                if (_connectionStatus.value == ConnectionStatus.CONNECTED) {
+                    startKeepAlive()
+                }
+            }
+        }
+    }
+
     fun flashWatchFace(
         fileName: String,
         data: ByteArray,
         targetSlot: String = "",
         prepareSlotReplace: Boolean = true,
         sendSetFileInfo: Boolean = false,
-        compression: Int = 0x02
+        compression: Int = 0x02,
+        fileType: Int = 0xFF
     ) {
         scope.launch {
             stopKeepAlive()
@@ -1657,6 +1705,7 @@ class IdoBleManager(private val context: Context) {
                     chunkSize = safeChunk,
                     sendSetFileInfo = sendSetFileInfo,
                     compression = compression,
+                    fileType = fileType,
                     writeNormalSuspended = { frame -> writeNormalSuspended(frame) }
                 )
 

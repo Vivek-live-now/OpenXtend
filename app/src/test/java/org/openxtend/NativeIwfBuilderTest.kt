@@ -1,0 +1,144 @@
+package org.openxtend.watchface
+
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.openxtend.ble.IdoBulkTransferManager
+import org.openxtend.ble.IwfFormatKind
+import java.nio.charset.StandardCharsets
+import java.util.Random
+
+class NativeIwfBuilderTest {
+
+    @Test
+    fun fastLzLevel2RoundTripsShortRepetitiveAndIncompressibleData() {
+        // 1. Short (< 4 bytes)
+        val tiny = byteArrayOf('i'.code.toByte(), 'w'.code.toByte(), 'f'.code.toByte())
+        val tinyComp = FastLz.compressLevel2(tiny)
+        assertArrayEquals(tiny, FastLz.decompress(tinyComp, 64))
+
+        // 2. Run-length + repetitive JSON/header bytes
+        val repeated = ("{\"widget\":\"watch\",\"type\":\"time\",\"w\":240,\"h\":280}").repeat(20)
+            .toByteArray(StandardCharsets.UTF_8)
+        val repComp = FastLz.compressBlocks(repeated, blockSize = 4096)
+        assertTrue(repComp.size < repeated.size / 2)
+        assertArrayEquals(repeated, FastLz.decompressBlocks(repComp))
+
+        // 3. Incompressible PRNG data (> 4096 B, exercises two-stage split fallback)
+        val rng = Random(42L)
+        val randomBytes = ByteArray(5000)
+        rng.nextBytes(randomBytes)
+        val randComp = FastLz.compressBlocks(randomBytes, blockSize = 4096)
+        assertArrayEquals(randomBytes, FastLz.decompressBlocks(randComp))
+    }
+
+    @Test
+    fun encodeRawImageWritesBigEndianRgb565AndCloudDialMakeAlphaNibbles() {
+        // 2x1 opaque image: pure red (F800) + pure blue (001F)
+        val opaque = NativeIwfBuilder.encodeRawImage(
+            width = 2,
+            height = 1,
+            argbPixels = intArrayOf(0xFFFF0000.toInt(), 0xFF0000FF.toInt())
+        )
+        assertEquals(16 + 4, opaque.size)
+        assertEquals("RAW\u0000", String(opaque, 0, 4, StandardCharsets.US_ASCII))
+        assertEquals(0x85, opaque[8].toInt() and 0xFF)
+        assertEquals(0x00, opaque[9].toInt() and 0xFF) // opaque
+        assertEquals(0xF8, opaque[16].toInt() and 0xFF) // BE red hi
+        assertEquals(0x00, opaque[17].toInt() and 0xFF) // BE red lo
+        assertEquals(0x00, opaque[18].toInt() and 0xFF) // BE blue hi
+        assertEquals(0x1F, opaque[19].toInt() and 0xFF) // BE blue lo
+
+        // 2x1 translucent image: even alpha=0xF0, odd alpha=0x30 -> packed 0xF3 (high nibble = even!)
+        val alphaImg = NativeIwfBuilder.encodeRawImage(
+            width = 2,
+            height = 1,
+            argbPixels = intArrayOf(0xF000FF00.toInt(), 0x30FFFFFF)
+        )
+        assertEquals(16 + 4 + 1, alphaImg.size)
+        assertEquals(0x66, alphaImg[9].toInt() and 0xFF) // MONO4
+        assertEquals(4, alphaImg[12].toInt() and 0xFF)   // alpha offset = 2*1*2 = 4
+        assertEquals(0xF3, alphaImg[20].toInt() and 0xFF) // CloudDialMake bitmap_tool.c:420
+    }
+
+    @Test
+    fun buildAnalogBundleProducesValidNativeIwfAndFastLzContainer() {
+        val w = 24
+        val h = 28
+        val bg = IntArray(w * h) { 0xFF05080D.toInt() }
+        val prev = IntArray(16 * 18) { 0xFF00E5FF.toInt() }
+        val hand = IntArray(4 * 8) { idx -> if (idx % 2 == 0) 0xFFFFFFFF.toInt() else 0x00000000 }
+
+        val bundle = NativeIwfBuilder.buildAnalogBundle(
+            baseName = "test206",
+            width = w,
+            height = h,
+            bgArgb = bg,
+            previewWidth = 16,
+            previewHeight = 18,
+            previewArgb = prev,
+            hourW = 4, hourH = 8, hourPivotX = 2, hourPivotY = 6, hourArgb = hand,
+            minW = 4, minH = 8, minPivotX = 2, minPivotY = 6, minArgb = hand,
+            secW = 4, secH = 8, secPivotX = 2, secPivotY = 6, secArgb = hand
+        )
+
+        // Uncompressed .iwf validation
+        val rawVal = IdoBulkTransferManager.validateIwfContainer(bundle.rawIwf)
+        assertEquals(IwfFormatKind.NATIVE_IWF, rawVal.kind)
+        assertTrue(rawVal.kind.isHardwareSafe)
+        assertEquals(1, rawVal.headerVersion)
+        assertEquals(7, rawVal.fileCount)
+
+        // First TOC entry offset must equal 8 + 7*40 = 288 exactly (no gap)
+        val tocEnd = 8 + 7 * 40
+        val firstOff = readU32LE(bundle.rawIwf, 8 + 32)
+        assertEquals(tocEnd, firstOff)
+
+        // Compressed .iwf.lz validation & exact round-trip decompression
+        val lzVal = IdoBulkTransferManager.validateIwfContainer(bundle.compressedIwfLz)
+        assertEquals(IwfFormatKind.NATIVE_IWF_FASTLZ, lzVal.kind)
+        assertTrue(lzVal.kind.isHardwareSafe)
+        assertArrayEquals(bundle.rawIwf, FastLz.decompressBlocks(bundle.compressedIwfLz))
+    }
+
+    @Test
+    fun probeD1AnnounceSendsOnlyD101AndNeverDataFrames() = runBlocking {
+        val manager = IdoBulkTransferManager()
+        val seenD1 = mutableListOf<Int>()
+        val (ok, msg) = manager.probeD1Announce(
+            payloadSize = 18432,
+            fileName = "custom1.iwf.lz",
+            compression = 0x02,
+            fileType = 0xFF,
+            ackTimeoutMs = 1000L,
+            writeNormalSuspended = { frame ->
+                if (frame[0] == 0xD1.toByte()) {
+                    val sub = frame[1].toInt() and 0xFF
+                    seenD1.add(sub)
+                    if (sub == 0x01) {
+                        assertEquals(0xFF, frame[2].toInt() and 0xFF)
+                        assertEquals(0x02, frame[7].toInt() and 0xFF)
+                        launch { manager.onIncomingD1Ack(byteArrayOf(0xD1.toByte(), 0x01, 0x00)) }
+                    }
+                }
+                true
+            }
+        )
+        assertTrue(ok)
+        assertEquals(listOf(0x01), seenD1)
+        assertTrue(msg.contains("ACCEPTED"))
+        assertFalse(msg.contains("D1 02"))
+    }
+
+    private fun readU32LE(data: ByteArray, offset: Int): Int {
+        return (data[offset].toInt() and 0xFF) or
+            ((data[offset + 1].toInt() and 0xFF) shl 8) or
+            ((data[offset + 2].toInt() and 0xFF) shl 16) or
+            ((data[offset + 3].toInt() and 0xFF) shl 24)
+    }
+}

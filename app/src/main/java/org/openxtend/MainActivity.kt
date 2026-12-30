@@ -588,13 +588,25 @@ class MainActivity : ComponentActivity() {
                         onSwitchDial = { name ->
                             boundService?.bleManager?.switchWatchFace(name)
                         },
-                        onFlashBytes = { fileName, data, targetSlot, sendSetFileInfo, compression ->
+                        onProbeD1 = { fileName, payloadSize, targetSlot, compression, fileType, prepareSlot, onResult ->
+                            boundService?.bleManager?.probeD1Announce(
+                                payloadSize = payloadSize,
+                                fileName = fileName,
+                                compression = compression,
+                                fileType = fileType,
+                                targetSlot = targetSlot,
+                                prepareSlotReplace = prepareSlot,
+                                onResult = { ok, msg -> runOnUiThread { onResult(ok, msg) } }
+                            )
+                        },
+                        onFlashBytes = { fileName, data, targetSlot, sendSetFileInfo, compression, fileType ->
                             boundService?.bleManager?.flashWatchFace(
                                 fileName = fileName,
                                 data = data,
                                 targetSlot = targetSlot,
                                 sendSetFileInfo = sendSetFileInfo,
-                                compression = compression
+                                compression = compression,
+                                fileType = fileType
                             )
                         },
                         onCancelFlash = {

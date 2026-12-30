@@ -173,10 +173,14 @@ V3 0x001A (116 B frame, 102 B payload, crc=OK — full live capture from 91f0e46
   - `0x01` = `MUSIC_START` (Play), `0x02` = `MUSIC_PAUSE` (Pause — was Next!), `0x03` = `MUSIC_STOP` (Stop — was Prev!), `0x04` = `MUSIC_LAST` (Prev — was Vol+!), `0x05` = `MUSIC_NEXT` (Next — was Vol-!), `0x06`/`0x07` = Camera shot/burst, `0x08` = `VOLUME_UP`, `0x09` = `VOLUME_DOWN`, `0x0C`/`0x0D` = Answer/Reject call. Also read as `u16 LE` so >255 values cannot alias into `1..9`.
 - **`0x06 0x01` / `0x06 0x02` decoder swap fixed:** `06 01` = music (`00`=play, `01`=pause), `06 02` = camera shutter.
 - **`0x05 0x03` Notification header bug fixed:** `fullPayload[1]` is `messageBytes.size` ONLY (not `sender + message`), UTF-8 boundary truncation, `TELEGRAM = 0x17`, `GENERIC = 0x18`, 1-based serial ACKs; `0x05 0x02 0x01` for call end.
-- **Native `.iwf` (`CloudDialMake`) & FastLZ `.iwf.lz` format solved (`coolsteel712/VeryLoad`):**
+- **Native `.iwf` (`CloudDialMake`) & FastLZ `.iwf.lz` format solved & implemented (`FastLz.kt`, `NativeIwfBuilder.kt`):**
   - The 5-byte A200 wire prefix **`00 00 01 8D 27`** is **4-byte BE compressed chunk length (`397 B`) + FastLZ level-2 control byte (`0x27` = 8 literal bytes)** wrapping `"iwf\0"`.
-  - Flat `.iwf` container: `iwf\0` + `version:u16 LE` + `file_count:u16 LE` + `file_count × 40 B` TOC (`name[30] + 2B align pad + offset:u32 LE + length:u32 LE`), blobs concatenated with no gaps (`iwf.json`, optional `iwf1.json`/`font.json`, `RAW\0` 16 B header + **RGB565 BE** pixels, `format = 0x85`).
-  - `D1 01 0E` = `ERROR_CODE_NULL`; `VeryLoad` explicitly reports **boAt Xtend (ID207/V15, 240×280)** failing `D1 08` (`SET_FILE_INFO`) — requires an HCI snoop capture from the official app before attempting real face flashes.
+  - Exact `CloudDialMake/make_watch_face.cpp` + `watch_face_rw_head.h` + `bitmap_tool.c` + `fastlz_util.c` spec implemented in pure Kotlin:
+    - Container: `iwf\0` + `version=1:u16 LE` + `file_count:u16 LE` + `file_count × 40 B` TOC (`name[30] + 2B align pad + offset:u32 LE + length:u32 LE`), blobs concatenated with zero gaps.
+    - `RAW\0` 16 B LE header (`w`, `h`, `format=0x85`, `alpha_format=0x00`/`0x66`, `2B pad`, `alpha_offset:u32 LE`) + **RGB565 BE** plane + optional 4bpp alpha plane (**high nibble = even pixel, low nibble = odd pixel**, per `bitmap_tool.c:420`).
+    - FastLZ level-2 block wrapper: `4096 B` default chunks, `4 B BE` compressed size header, two-stage split fallback when `cmprs_size > block_size`.
+    - boAt Xtend `V3 0x001A` confirms `douiv6=0`, `lvgl=0`, `decode_jpg=0`, `send_original_size=0`, `wait_ble_d1_02=0`.
+  - Safe **`D1 01` handshake-only probe** (`IdoBulkTransferManager.probeD1Announce`) added to diagnose `D1 01 0E` (`ERROR_NULL`) across `fileType` (`0xFF`/`0x01`/`0x02`), `compression` (`0x02`/`0x00`), and `fileName` (`custom1.iwf.lz`/`iwf.lz`/`custom1.iwf`/`<slot>`) without ever sending `D1 05`/`D1 02`/`D1 03`.
   - Hard boot-loop safety rules (`recovery_incident.md`): never use `IWFmake`, never leave `D1` session open, hard-stop on first error (`0x09`/`0x0B`/`0x0E`/mismatch), never auto-retry `D1 01`, keep watch charged & safe dial installed.
 - **`0x03 0x30`:** Confirmed live (`[0AF7] 03 30 55 01 00`) as `protocol_set_notice` (20 B struct + 15 B zero pad), NOT HR warning. Disabled `buildSetHeartRateWarning`; added `buildSetNoticeAlert`.
 - **`0x03 0x35`:** Confirmed live (`03 35 02 07` / `03 35 02 00`) as conn-param (`VBUS 157`), NOT drink water. Drink water moved to `0x03 0x60` (16 B).

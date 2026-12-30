@@ -75,7 +75,8 @@ fun WatchFaceScreen(
     dialListMaxSize: Long = 0L,
     onFetchDials: (() -> Unit)? = null,
     onSwitchDial: ((String) -> Unit)? = null,
-    onFlashBytes: ((fileName: String, data: ByteArray, targetSlot: String, sendSetFileInfo: Boolean, compression: Int) -> Unit)? = null,
+    onProbeD1: ((fileName: String, payloadSize: Int, targetSlot: String, compression: Int, fileType: Int, prepareSlot: Boolean, onResult: (Boolean, String) -> Unit) -> Unit)? = null,
+    onFlashBytes: ((fileName: String, data: ByteArray, targetSlot: String, sendSetFileInfo: Boolean, compression: Int, fileType: Int) -> Unit)? = null,
     onCancelFlash: (() -> Unit)? = null,
     onDismissTransfer: (() -> Unit)? = null
 ) {
@@ -90,6 +91,11 @@ fun WatchFaceScreen(
     var selectedTargetSlot by remember { mutableStateOf("") }
     var sendD1SetFileInfo by remember { mutableStateOf(false) }
     var d1Compression by remember { mutableIntStateOf(0x02) }
+    var d1FileType by remember { mutableIntStateOf(0xFF) }
+    var probeNameMode by remember { mutableIntStateOf(0) } // 0=custom1.iwf.lz, 1=iwf.lz, 2=custom1.iwf, 3=selectedSlot
+    var probePrepareSlot by remember { mutableStateOf(false) }
+    var probeResult by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    var showNativeFlashDialog by remember { mutableStateOf(false) }
     var pendingUnsafeFile by remember { mutableStateOf<Triple<String, ByteArray, String>?>(null) }
 
     LaunchedEffect(installedDials) {
@@ -162,7 +168,7 @@ fun WatchFaceScreen(
                         " (WARNING: ${sizeKb}KB > max=${dialListMaxSize}KB!)"
                     } else ""
                     actionMessage = "Verified ${validation.summary}$sizeNote. Uploading to replace ${slot.ifBlank { "default slot" }}..." to false
-                    onFlashBytes(fileName, bytes, slot, sendD1SetFileInfo, d1Compression)
+                    onFlashBytes(fileName, bytes, slot, sendD1SetFileInfo, d1Compression, d1FileType)
                 }
             } catch (e: Exception) {
                 actionMessage = "File read failed: ${e.message}" to true
@@ -435,9 +441,129 @@ fun WatchFaceScreen(
                     onClick = { d1Compression = 0x00 }
                 )
             }
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "fileType:",
+                    color = TextSecondary,
+                    fontSize = 10.5.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+                listOf(0xFF to "0xFF", 0x01 to "0x01", 0x02 to "0x02").forEach { (ft, lbl) ->
+                    StudioToggleChip(
+                        label = lbl,
+                        selected = d1FileType == ft,
+                        accent = AccentCyan,
+                        modifier = Modifier.weight(1f),
+                        onClick = { d1FileType = ft }
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "Probe name (no data sent — safe D1 01 check):",
+                color = TextSecondary,
+                fontSize = 10.sp,
+                fontFamily = FontFamily.Monospace
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val slotLabel = selectedTargetSlot.ifBlank { "slot" }
+                listOf(0 to "custom1.iwf.lz", 1 to "iwf.lz", 2 to "custom1.iwf", 3 to slotLabel).forEach { (mode, lbl) ->
+                    FilterChip(
+                        selected = probeNameMode == mode,
+                        onClick = { probeNameMode = mode },
+                        label = { Text(lbl, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace) }
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Include V3 0x0008 op=3 before probe",
+                    color = TextSecondary,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+                Switch(
+                    checked = probePrepareSlot,
+                    onCheckedChange = { probePrepareSlot = it },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = DarkBackground,
+                        checkedTrackColor = AccentCyan,
+                        uncheckedThumbColor = TextSecondary,
+                        uncheckedTrackColor = SurfaceDark,
+                        uncheckedBorderColor = SurfaceBorder
+                    )
+                )
+            }
+            OutlinedButton(
+                onClick = {
+                    scope.launch {
+                        isWorking = true
+                        val built = withContext(Dispatchers.IO) {
+                            NativeIwfBuilder.buildFromWatchFaceConfig(config)
+                        }
+                        val useBytes = if (d1Compression == 0x02) built.compressedIwfLz else built.rawIwf
+                        val pName = when (probeNameMode) {
+                            0 -> "custom1.iwf.lz"
+                            1 -> "iwf.lz"
+                            2 -> "custom1.iwf"
+                            else -> selectedTargetSlot.ifBlank { if (d1Compression == 0x02) "custom1.iwf.lz" else "custom1.iwf" }
+                        }
+                        val slot = if (probePrepareSlot) selectedTargetSlot else ""
+                        probeResult = "Probing D1 01 (NO data sent)..." to false
+                        actionMessage = "Probing D1 01 (NO data sent): type=0x${"%02X".format(d1FileType)} comp=0x${"%02X".format(d1Compression)} size=${useBytes.size} name=$pName..." to false
+                        onProbeD1?.invoke(pName, useBytes.size, slot, d1Compression, d1FileType, probePrepareSlot) { ok, msg ->
+                            isWorking = false
+                            probeResult = msg to !ok
+                            actionMessage = msg to !ok
+                        } ?: run {
+                            isWorking = false
+                            probeResult = "Probe handler not attached" to true
+                            actionMessage = "Probe handler not attached" to true
+                        }
+                    }
+                },
+                enabled = isConnected && !isWorking && !isTransferring,
+                border = BorderStroke(1.dp, AccentGreen.copy(alpha = 0.7f)),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Default.NetworkCheck, contentDescription = null, tint = AccentGreen, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Safe D1 01 Probe (No Data Sent)", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = AccentGreen)
+            }
+            probeResult?.let { (msg, isErr) ->
+                Spacer(modifier = Modifier.height(6.dp))
+                Surface(
+                    color = (if (isErr) AccentRed else AccentGreen).copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, if (isErr) AccentRed else AccentGreen),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = msg,
+                        color = if (isErr) AccentRed else AccentGreen,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.padding(8.dp)
+                    )
+                }
+            }
         }
-
-        // Preset Selector Row
         SectionCard(title = "PRESETS") {
             Row(
                 modifier = Modifier
@@ -721,6 +847,132 @@ fun WatchFaceScreen(
                     scope.launch {
                         isWorking = true
                         val res = withContext(Dispatchers.IO) {
+                            val bundle = NativeIwfBuilder.buildFromWatchFaceConfig(config)
+                            val saved = NativeIwfBuilder.saveBundleToDownloads(context, bundle)
+                            saved.map { Triple(bundle, it.first, it.second) }
+                        }
+                        isWorking = false
+                        actionMessage = res.fold(
+                            onSuccess = { (bundle, p1, p2) ->
+                                val rawOk = IdoBulkTransferManager.validateIwfContainer(bundle.rawIwf).summary
+                                val lzOk = IdoBulkTransferManager.validateIwfContainer(bundle.compressedIwfLz).summary
+                                "Native CloudDialMake 240×280 saved (-${bundle.compressionRatioPercent}%):\n• $p1 ($rawOk)\n• $p2 ($lzOk)" to false
+                            },
+                            onFailure = { err ->
+                                "Native build failed: ${err.message}" to true
+                            }
+                        )
+                    }
+                },
+                enabled = !isWorking && !isTransferring,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = AccentGreen,
+                    contentColor = DarkBackground
+                ),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Default.Build, contentDescription = null)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Save Native .iwf + .iwf.lz (240×280)", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Button(
+                onClick = { showNativeFlashDialog = true },
+                enabled = isConnected && !isWorking && !isTransferring,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = AccentCyan,
+                    contentColor = DarkBackground,
+                    disabledContainerColor = SurfaceDark,
+                    disabledContentColor = TextSecondary
+                ),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Default.CloudUpload, contentDescription = null)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (isConnected) {
+                        val ext = if (d1Compression == 0x02) ".iwf.lz" else ".iwf"
+                        "Flash Native $ext → ${selectedTargetSlot.ifBlank { "default" }}"
+                    } else {
+                        "Connect Watch to Flash Native"
+                    },
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp
+                )
+            }
+
+            if (showNativeFlashDialog) {
+                AlertDialog(
+                    onDismissRequest = { showNativeFlashDialog = false },
+                    title = { Text("Flash Native Analog Face?", color = AccentCyan) },
+                    text = {
+                        val ext = if (d1Compression == 0x02) ".iwf.lz" else ".iwf"
+                        val pName = when (probeNameMode) {
+                            0 -> "custom1.iwf.lz"
+                            1 -> "iwf.lz"
+                            2 -> "custom1.iwf"
+                            else -> selectedTargetSlot.ifBlank { "custom1$ext" }
+                        }
+                        Text(
+                            "Builds a CloudDialMake-exact 240×280 native `iwf\\0` analog face (RAW\\0 RGB565 BE + 4bpp hands) and uploads with:\n" +
+                                "• fileType=0x${"%02X".format(d1FileType)}, comp=0x${"%02X".format(d1Compression)}, name=$pName\n" +
+                                "• targetSlot=${selectedTargetSlot.ifBlank { "(none)" }}\n\n" +
+                                "Run \"Safe D1 01 Probe\" first to confirm `D1 01 00`! Keep watch charged & close to phone. Never retry a failed D1 upload.",
+                            color = TextPrimary,
+                            fontSize = 12.5.sp
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                showNativeFlashDialog = false
+                                scope.launch {
+                                    isWorking = true
+                                    val (pName, bytes) = withContext(Dispatchers.IO) {
+                                        val bundle = NativeIwfBuilder.buildFromWatchFaceConfig(config)
+                                        val data = if (d1Compression == 0x02) bundle.compressedIwfLz else bundle.rawIwf
+                                        val nm = when (probeNameMode) {
+                                            0 -> "custom1.iwf.lz"
+                                            1 -> "iwf.lz"
+                                            2 -> "custom1.iwf"
+                                            else -> selectedTargetSlot.ifBlank {
+                                                if (d1Compression == 0x02) bundle.lzFileName else bundle.iwfFileName
+                                            }
+                                        }
+                                        nm to data
+                                    }
+                                    isWorking = false
+                                    if (onFlashBytes != null) {
+                                        val slot = selectedTargetSlot.ifBlank { installedDials.lastOrNull()?.name.orEmpty() }
+                                        actionMessage = "Flashing native $pName (${bytes.size} B, type=0x${"%02X".format(d1FileType)}, comp=0x${"%02X".format(d1Compression)})..." to false
+                                        onFlashBytes(pName, bytes, slot, sendD1SetFileInfo, d1Compression, d1FileType)
+                                    }
+                                }
+                            }
+                        ) {
+                            Text("Flash Now", color = AccentCyan, fontWeight = FontWeight.Bold)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showNativeFlashDialog = false }) {
+                            Text("Cancel", color = TextSecondary)
+                        }
+                    },
+                    containerColor = CardBackground
+                )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            OutlinedButton(
+                onClick = {
+                    scope.launch {
+                        isWorking = true
+                        val res = withContext(Dispatchers.IO) {
                             WatchFaceGenerator.saveWatchFaceFiles(context, config)
                         }
                         isWorking = false
@@ -735,17 +987,14 @@ fun WatchFaceScreen(
                     }
                 },
                 enabled = !isWorking && !isTransferring,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = SurfaceDark,
-                    contentColor = TextPrimary
-                ),
-                border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.6f)),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
+                border = BorderStroke(1.dp, SurfaceBorder),
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Icon(Icons.Default.Download, contentDescription = null, tint = AccentCyan)
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Save .iwf + PNG", fontWeight = FontWeight.Bold)
+                Text("Save Preview IWF1 + PNG", fontSize = 12.sp)
             }
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -813,7 +1062,7 @@ fun WatchFaceScreen(
                                     } else {
                                         val slot = selectedTargetSlot.ifBlank { installedDials.lastOrNull()?.name.orEmpty() }
                                         actionMessage = "Flashing experimental $fileName (${bytes.size} B) on 0x0AF6..." to false
-                                        onFlashBytes(fileName, bytes, slot, sendD1SetFileInfo, d1Compression)
+                                        onFlashBytes(fileName, bytes, slot, sendD1SetFileInfo, d1Compression, d1FileType)
                                     }
                                 }
                             }
@@ -848,7 +1097,7 @@ fun WatchFaceScreen(
                                 pendingUnsafeFile = null
                                 val slot = selectedTargetSlot.ifBlank { installedDials.lastOrNull()?.name.orEmpty() }
                                 actionMessage = "Sending unverified $fileName (${bytes.size} B)..." to false
-                                onFlashBytes?.invoke(fileName, bytes, slot, sendD1SetFileInfo, d1Compression)
+                                onFlashBytes?.invoke(fileName, bytes, slot, sendD1SetFileInfo, d1Compression, d1FileType)
                             }
                         ) {
                             Text("Force Send", color = AccentRed, fontWeight = FontWeight.Bold)
