@@ -20,7 +20,8 @@ object IdoPacketDecoder {
         object CameraShutterTriggered : DecodeResult()
         data class BindResult(val success: Boolean) : DecodeResult()
         data class TimeSyncAck(val success: Boolean) : DecodeResult()
-        data class AlexaConfigAck(val key: Int) : DecodeResult()
+        data class AlexaConfigAck(val key: Int, val payload: ByteArray = ByteArray(0)) : DecodeResult()
+        data class VoiceProtocolEvent(val key: Int, val payload: ByteArray) : DecodeResult()
         data class VoiceAssistantTriggered(val key: Int, val payload: ByteArray) : DecodeResult()
         data class DataUpdateNotify(val payload: ByteArray) : DecodeResult()
         object FindPhoneTriggered : DecodeResult()
@@ -72,20 +73,10 @@ object IdoPacketDecoder {
                             )
                         }
                     }
-                    0x07 -> { // Real-time Heart Rate reply
-                        val hr = when {
-                            data.size >= 3 && (data[2].toInt() and 0xFF) in 30..220 -> data[2].toInt() and 0xFF
-                            data.size >= 4 && (data[3].toInt() and 0xFF) in 30..220 -> data[3].toInt() and 0xFF
-                            else -> 0
-                        }
-                        if (hr in 30..220) {
-                            return DecodeResult.LiveDataUpdate(
-                                steps = current.liveSteps,
-                                heartRate = hr,
-                                calories = current.liveCalories,
-                                distanceMeters = current.liveDistanceMeters
-                            )
-                        }
+                    0x07 -> { // Extended Function Table (20 B) — NOT live heart rate!
+                        // Hardware-confirmed on boAt Xtend (ID206) & A200-PROTOCOL.md:
+                        // byte 3 (0x24 = 36) previously caused fake 36 BPM readings.
+                        return DecodeResult.Unknown
                     }
                     0x69 -> { // Continuous HR live report
                         val hr = when {
@@ -138,9 +129,10 @@ object IdoPacketDecoder {
                             }
                         }
                     }
-                    0xA0 -> { // Live Data reply: 02 A0 [steps 4B] [uptime 4B] [dist 4B] [reserved 4B] [hr 1B at index 18]
+                    0xA0 -> { // Live Data reply: 02 A0 [steps 4B] [calories 4B] [dist 4B] [reserved 4B] [hr 1B at index 18]
                         if (data.size >= 6) {
                             val steps = readInt32LE(data, 2)
+                            val calories = if (data.size >= 10) readInt32LE(data, 6) else current.liveCalories
                             val distance = if (data.size >= 14) readInt32LE(data, 10) else current.liveDistanceMeters
 
                             // Confirmed in IDO wire capture: HR byte is at offset 18
@@ -155,7 +147,7 @@ object IdoPacketDecoder {
                             return DecodeResult.LiveDataUpdate(
                                 steps = steps,
                                 heartRate = finalHr,
-                                calories = current.liveCalories,
+                                calories = calories,
                                 distanceMeters = distance
                             )
                         }
@@ -198,14 +190,17 @@ object IdoPacketDecoder {
                     0x02 -> return DecodeResult.FindPhoneTriggered
                 }
             }
-            0x12 -> { // Voice Assistant / Alexa protocol events or config ACKs from watch
+            0x11 -> { // Real iDO voice/Alexa protocol family (11 10 live on boAt Xtend, 11 30 = VBUS 7625, 11 02 = alexa_time)
+                return DecodeResult.VoiceProtocolEvent(key, data)
+            }
+            0x12 -> { // Alexa control/config sub-commands (func-table: 12 01 jump sport, 12 21 easy operate, 12 24 on/off type)
                 when (key) {
                     0x01, 0x02, 0x03 -> return DecodeResult.VoiceAssistantTriggered(key, data)
-                    else -> return DecodeResult.AlexaConfigAck(key)
+                    else -> return DecodeResult.AlexaConfigAck(key, data)
                 }
             }
-            0x13 -> { // UI protocol ACKs from watch
-                return DecodeResult.AlexaConfigAck(key)
+            0x13 -> { // SBC voice audio / UI protocol ACKs from watch (support_app_send_voice_to_ble_13)
+                return DecodeResult.AlexaConfigAck(key, data)
             }
         }
 

@@ -213,6 +213,8 @@ class MainActivity : ComponentActivity() {
             ?: remember { mutableStateOf(BulkTransferState()) })
         val installedDials by (syncService?.bleManager?.installedDials?.collectAsState()
             ?: remember { mutableStateOf(emptyList()) })
+        val dialListMaxSize by (syncService?.bleManager?.dialListMaxSize?.collectAsState()
+            ?: remember { mutableStateOf(0L) })
         val dialListStatus by (syncService?.bleManager?.dialListStatus?.collectAsState()
             ?: remember { mutableStateOf("Connect & tap Fetch Faces first") })
         val isFetchingDials by (syncService?.bleManager?.isFetchingDials?.collectAsState()
@@ -529,6 +531,7 @@ class MainActivity : ComponentActivity() {
                         transferState = bulkTransferState,
                         installedDials = installedDials,
                         dialListStatus = dialListStatus,
+                        dialListMaxSize = dialListMaxSize,
                         isFetchingDials = isFetchingDials,
                         hasFetchedDials = hasFetchedDials,
                         onFetchDials = {
@@ -537,8 +540,13 @@ class MainActivity : ComponentActivity() {
                         onSwitchDial = { name ->
                             syncService?.bleManager?.switchWatchFace(name)
                         },
-                        onFlashBytes = { fileName, data, targetSlot ->
-                            syncService?.bleManager?.flashWatchFace(fileName, data, targetSlot)
+                        onFlashBytes = { fileName, data, targetSlot, sendSetFileInfo ->
+                            syncService?.bleManager?.flashWatchFace(
+                                fileName = fileName,
+                                data = data,
+                                targetSlot = targetSlot,
+                                sendSetFileInfo = sendSetFileInfo
+                            )
                         },
                         onCancelFlash = {
                             syncService?.bleManager?.cancelWatchFaceTransfer()

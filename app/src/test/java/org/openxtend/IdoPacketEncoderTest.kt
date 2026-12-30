@@ -110,6 +110,7 @@ class IdoPacketEncoderTest {
     @Test
     fun testFindWatchPacket() {
         val packet = IdoPacketEncoder.buildFindWatch()
-        assertArrayEquals(byteArrayOf(0x03, 0x21, 0x01), packet)
+        assertArrayEquals(byteArrayOf(0x06, 0x04, 0x00), packet)
+        assertArrayEquals(byteArrayOf(0x06, 0x04, 0x01), IdoPacketEncoder.buildFindWatchStop())
     }
 }

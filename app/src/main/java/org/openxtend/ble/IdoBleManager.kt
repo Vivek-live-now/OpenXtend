@@ -34,7 +34,7 @@ class IdoBleManager(private val context: Context) {
         private const val KEY_LAST_DEVICE = "last_device_address"
         private const val KEY_PAIRED_PREFIX = "is_paired_"
         private const val MAX_AUDIO_BYTES = 1_048_576 // 1 MB safety cap
-        private const val MAX_PACKET_LOGS = 40
+        private const val MAX_PACKET_LOGS = 80
     }
 
     private val bluetoothManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
@@ -84,6 +84,8 @@ class IdoBleManager(private val context: Context) {
 
     @Volatile
     private var negotiatedMtu: Int = 23
+    @Volatile
+    private var f0TxMaxBytes: Int = 0
     private var v3SeqCounter: Int = 0x0010
     private val v3NormalReassembler = IdoV3Protocol.FrameReassembler()
     private val v3BulkReassembler = IdoV3Protocol.FrameReassembler()
@@ -231,6 +233,7 @@ class IdoBleManager(private val context: Context) {
                     v3NormalReassembler.reset()
                     v3BulkReassembler.reset()
                     negotiatedMtu = 23
+                    f0TxMaxBytes = 0
 
                     // Auto-reconnect if not manual disconnect
                     if (!isManualDisconnect) {
@@ -504,21 +507,29 @@ class IdoBleManager(private val context: Context) {
     }
 
     private fun handleIncomingV3Frame(frame: V3Frame, source: AudioPacketSource) {
-        val payloadHex = AudioUtils.toHexPreview(frame.payload, 32)
+        val fullPayloadHex = AudioUtils.toHexPreview(frame.payload, frame.payload.size)
+        val logHex = if (frame.cmd == IdoV3Protocol.CMD_GET_FUNC_TABLE_V3 ||
+            frame.cmd == IdoV3Protocol.CMD_GET_DIAL_LIST ||
+            frame.cmd == IdoV3Protocol.CMD_SET_DIAL
+        ) {
+            fullPayloadHex
+        } else {
+            AudioUtils.toHexPreview(frame.payload, 32)
+        }
         Log.i(
             TAG,
-            "V3 RX [${source.tag}] cmd=0x${"%04X".format(frame.cmd)} seq=0x${"%04X".format(frame.seq)} crcOk=${frame.crcValid} len=${frame.payload.size}: $payloadHex"
+            "V3 RX [${source.tag}] cmd=0x${"%04X".format(frame.cmd)} seq=0x${"%04X".format(frame.seq)} crcOk=${frame.crcValid} len=${frame.payload.size}: $logHex"
         )
         logPacketEntryWithPrefix(
             AudioPacketSource.CONTROL,
-            "[V3 cmd=${"%04X".format(frame.cmd)} crc=${if (frame.crcValid) "OK" else "BAD"}] $payloadHex",
+            "[V3 cmd=${"%04X".format(frame.cmd)} crc=${if (frame.crcValid) "OK" else "BAD"}] $logHex",
             frame.payload.size
         )
         _audioDebugState.value = _audioDebugState.value.copy(recentPackets = snapshotPacketLogs())
 
         when (frame.cmd) {
             IdoV3Protocol.CMD_GET_FUNC_TABLE_V3 -> {
-                appendCapabilityLine("V3 0x001A (Func Table V3, ${frame.payload.size} B, crcOk=${frame.crcValid}): $payloadHex")
+                appendCapabilityLine("V3 0x001A (Func Table V3, ${frame.payload.size} B, crcOk=${frame.crcValid}): $fullPayloadHex")
             }
             IdoV3Protocol.CMD_GET_DIAL_LIST -> {
                 val parsed = IdoV3Protocol.parseDialListPayload(frame.payload)
@@ -528,12 +539,13 @@ class IdoBleManager(private val context: Context) {
                     _hasFetchedDials.value = true
                     _dialListStatus.value = "Found ${parsed.dials.size} face(s) • max=${parsed.fileMaxSize} • v${parsed.version}"
                     appendCapabilityLine(
-                        "V3 0x0006 (Dial List): ${parsed.dials.joinToString(", ") { it.name }} (max=${parsed.fileMaxSize})"
+                        "V3 0x0006 (Dial List, ${frame.payload.size} B, crcOk=${frame.crcValid}): ${parsed.dials.joinToString(", ") { it.name }} (max=${parsed.fileMaxSize}) | $fullPayloadHex"
                     )
                     pendingDialListAck?.complete(parsed)
                     pendingDialListAck = null
                 } else {
                     _dialListStatus.value = "Failed parsing V3 0x0006 dial list (${frame.payload.size} B)"
+                    appendCapabilityLine("V3 0x0006 (Dial List RAW, ${frame.payload.size} B): $fullPayloadHex")
                     pendingDialListAck?.complete(null)
                     pendingDialListAck = null
                 }
@@ -671,7 +683,6 @@ class IdoBleManager(private val context: Context) {
                 if (_connectionStatus.value == ConnectionStatus.CONNECTED) {
                     enqueueCommand(IdoPacketEncoder.buildGetLiveData())
                     enqueueCommand(IdoPacketEncoder.buildGetLiveActivity())
-                    enqueueCommand(IdoPacketEncoder.buildGetHeartRate())
                 }
             }
         }
@@ -741,23 +752,34 @@ class IdoBleManager(private val context: Context) {
             return
         }
 
-        // 3. Log func-table / MTU / unknown / watch-initiated packets so Copy Hex catches Alexa & events
+        // 3. Log ALL non-keepalive packets (including 0x11, 0x12, 0x13) so Copy Hex captures Alexa & events in full
         val cmdByte = if (data.isNotEmpty()) data[0].toInt() and 0xFF else -1
         val keyByte = if (data.size >= 2) data[1].toInt() and 0xFF else -1
         val isRoutineKeepAlive = (cmdByte == 0x02 && (keyByte == 0xA0 || keyByte == 0x08 || keyByte == 0x05 || keyByte == 0x69))
-        if (!isRoutineKeepAlive && cmdByte != 0x12 && cmdByte != 0x13) {
-            logPacketEntryWithPrefix(AudioPacketSource.CONTROL, "[0AF7] $hex", data.size)
+        if (!isRoutineKeepAlive) {
+            val fullOrPreview = if (cmdByte == 0x11 || cmdByte == 0x12 || cmdByte == 0x13) {
+                AudioUtils.toHexPreview(data, data.size)
+            } else {
+                hex
+            }
+            logPacketEntryWithPrefix(AudioPacketSource.CONTROL, "[0AF7] $fullOrPreview", data.size)
             _audioDebugState.value = _audioDebugState.value.copy(recentPackets = snapshotPacketLogs())
         }
 
         // Capture func-table & MTU replies into the GATT/Capabilities Inspector dump
         if (cmdByte == 0x02 && (keyByte == 0x02 || keyByte == 0x07 || keyByte == 0xF0)) {
+            if (keyByte == 0xF0 && data.size >= 5 && (data[2].toInt() and 0xFF) == 0) {
+                val txMax = (data[3].toInt() and 0xFF) or ((data[4].toInt() and 0xFF) shl 8)
+                if (txMax > 3) {
+                    f0TxMaxBytes = txMax
+                }
+            }
             val label = when (keyByte) {
                 0x02 -> "GET 02 02 (Func Table Base)"
-                0x07 -> "GET 02 07 (Func Table Ex / HR)"
-                else -> "GET 02 F0 (MTU/PHY)"
+                0x07 -> "GET 02 07 (Func Table Ex)"
+                else -> "GET 02 F0 (MTU/PHY, txMax=$f0TxMaxBytes)"
             }
-            appendCapabilityLine("$label: $hex")
+            appendCapabilityLine("$label: ${AudioUtils.toHexPreview(data, data.size)}")
         }
 
         val result = IdoPacketDecoder.decodePacket(data, _watchInfo.value)
@@ -830,12 +852,19 @@ class IdoBleManager(private val context: Context) {
                 enqueueCommand(byteArrayOf(0x07, 0x40, 0x00))
                 enqueueCommand(IdoPacketEncoder.buildGetLiveData())
                 enqueueCommand(IdoPacketEncoder.buildGetLiveActivity())
-                enqueueCommand(IdoPacketEncoder.buildGetHeartRate())
+            }
+            is IdoPacketDecoder.DecodeResult.VoiceProtocolEvent -> {
+                val fullHex = AudioUtils.toHexPreview(result.payload, result.payload.size)
+                Log.i(TAG, "Watch voice/Alexa 0x11 event: key=0x${"%02X".format(result.key)} hex=$fullHex")
+                _audioDebugState.value = _audioDebugState.value.copy(
+                    lastStatusNote = "Voice 0x11 RX: $fullHex",
+                    recentPackets = snapshotPacketLogs()
+                )
+                onVoiceAssistantTriggered?.invoke(result.key, result.payload)
             }
             is IdoPacketDecoder.DecodeResult.AlexaConfigAck -> {
-                Log.d(TAG, "Watch acknowledged Alexa config/state: 0x${"%02X".format(result.key)}")
-                logPacketEntry(AudioPacketSource.CONTROL, byteArrayOf(0x12, result.key.toByte()))
-                _audioDebugState.value = _audioDebugState.value.copy(recentPackets = snapshotPacketLogs())
+                val fullHex = AudioUtils.toHexPreview(result.payload, result.payload.size)
+                Log.d(TAG, "Watch 0x12/0x13 ACK: key=0x${"%02X".format(result.key)} hex=$fullHex")
             }
             is IdoPacketDecoder.DecodeResult.VoiceAssistantTriggered -> {
                 val key = result.key
@@ -999,12 +1028,10 @@ class IdoBleManager(private val context: Context) {
         enqueueCommand(IdoPacketEncoder.buildSetTime())
         enqueueCommand(IdoPacketEncoder.buildSetContinuousHeartRate(true))
         enqueueCommand(IdoPacketEncoder.buildSetWeatherSwitch(true))
-        enqueueCommand(IdoPacketEncoder.buildSetAlexaVoiceState(true))
-        enqueueCommand(IdoPacketEncoder.buildSetAlexaReady())
+        // NOTE: Unverified 0x12 0x24 / 0x12 0x21 auto-sends removed so captures show real 0x11 Alexa traffic.
         enqueueCommand(IdoPacketEncoder.buildGetBatteryInfo())
         enqueueCommand(IdoPacketEncoder.buildGetLiveActivity())
         enqueueCommand(IdoPacketEncoder.buildGetLiveData())
-        enqueueCommand(IdoPacketEncoder.buildGetHeartRate())
         enqueueCommand(IdoPacketEncoder.buildGetLiveSpo2())
         enqueueCommand(IdoPacketEncoder.buildGetStress())
         enqueueCommand(IdoPacketEncoder.buildGetSleepSummary())
@@ -1101,8 +1128,9 @@ class IdoBleManager(private val context: Context) {
         enqueueCommand(IdoPacketEncoder.buildSetDisplayBrightness(levelPercent))
     }
 
-    fun setScreenTimeout(seconds: Int) {
-        enqueueCommand(IdoPacketEncoder.buildSetScreenTimeout(seconds))
+    fun setScreenTimeout(@Suppress("UNUSED_PARAMETER") seconds: Int) {
+        Log.w(TAG, "Blocked setScreenTimeout: 0x03 0x27 is FACTORY DEFAULT (VBUS 115) on iDO/A200")
+        onStatusMessage?.invoke("Screen timeout disabled for safety (0x03 0x27 is Factory Default)")
     }
 
     fun setUnits(isMetric: Boolean, is24Hour: Boolean) {
@@ -1127,8 +1155,13 @@ class IdoBleManager(private val context: Context) {
         if (enabled) enqueueCommand(IdoPacketEncoder.buildGetStress())
     }
 
-    fun setHeartRateWarning(enabled: Boolean, maxBpm: Int = 180, minBpm: Int = 45) {
-        enqueueCommand(IdoPacketEncoder.buildSetHeartRateWarning(enabled, maxBpm, minBpm))
+    fun setHeartRateWarning(
+        @Suppress("UNUSED_PARAMETER") enabled: Boolean,
+        @Suppress("UNUSED_PARAMETER") maxBpm: Int = 180,
+        @Suppress("UNUSED_PARAMETER") minBpm: Int = 45
+    ) {
+        Log.w(TAG, "Blocked setHeartRateWarning: 0x03 0x30 is protocol_set_notice on boAt Xtend")
+        onStatusMessage?.invoke("HR warning disabled (0x03 0x30 controls watch notifications)")
     }
 
     fun setSedentaryReminder(
@@ -1185,8 +1218,9 @@ class IdoBleManager(private val context: Context) {
         enqueueCommand(IdoPacketEncoder.buildSetAlarm(index, enabled, hour, minute, repeatMask))
     }
 
-    fun setAntiLost(enabled: Boolean) {
-        enqueueCommand(IdoPacketEncoder.buildSetAntiLost(enabled))
+    fun setAntiLost(@Suppress("UNUSED_PARAMETER") enabled: Boolean) {
+        Log.w(TAG, "Blocked setAntiLost: 0x03 0x22 is Wrist L/R orientation on iDO/A200")
+        onStatusMessage?.invoke("Anti-lost disabled (0x03 0x22 is Wrist L/R on ID206/A200)")
     }
 
     fun setCameraMode(enabled: Boolean) {
@@ -1213,7 +1247,8 @@ class IdoBleManager(private val context: Context) {
         fileName: String,
         data: ByteArray,
         targetSlot: String = "",
-        prepareSlotReplace: Boolean = true
+        prepareSlotReplace: Boolean = true,
+        sendSetFileInfo: Boolean = false
     ) {
         scope.launch {
             stopKeepAlive()
@@ -1234,12 +1269,13 @@ class IdoBleManager(private val context: Context) {
                     delay(120)
                 }
 
-                val safeChunk = IdoBulkTransferManager.safeChunkSizeForMtu(negotiatedMtu)
+                val safeChunk = IdoBulkTransferManager.safeChunkSizeForMtu(negotiatedMtu, f0TxMaxBytes)
                 val verified = bulkTransferManager.flashFile(
                     data = data,
                     fileName = fileName,
                     targetSlot = targetSlot,
                     chunkSize = safeChunk,
+                    sendSetFileInfo = sendSetFileInfo,
                     writeNormalSuspended = { frame -> writeNormalSuspended(frame) }
                 )
 
@@ -1262,6 +1298,18 @@ class IdoBleManager(private val context: Context) {
     private suspend fun writeNormalSuspended(frame: ByteArray, timeoutMs: Long = 3000L): Boolean {
         val gatt = bluetoothGatt ?: return false
         val char = writeCharNormal ?: return false
+
+        // Log TX control frames (D1 non-data, V3, 0x11) so Copy Hex shows request/response pairs
+        val b0 = frame.getOrNull(0)?.toInt()?.and(0xFF) ?: -1
+        val b1 = frame.getOrNull(1)?.toInt()?.and(0xFF) ?: -1
+        if ((b0 == 0xD1 && b1 != 0x02) || b0 == 0x33 || b0 == 0x11) {
+            logPacketEntryWithPrefix(
+                AudioPacketSource.CONTROL,
+                "[TX 0AF6] ${AudioUtils.toHexPreview(frame, frame.size)}",
+                frame.size
+            )
+            _audioDebugState.value = _audioDebugState.value.copy(recentPackets = snapshotPacketLogs())
+        }
 
         // Wait briefly for any queued write already in flight to complete
         var waited = 0L

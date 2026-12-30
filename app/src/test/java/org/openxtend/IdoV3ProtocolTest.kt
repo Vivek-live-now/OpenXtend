@@ -227,4 +227,44 @@ class IdoV3ProtocolTest {
         assertFalse(manager.transferState.value.verifiedByWatch)
         assertTrue(manager.transferState.value.statusMessage.contains("0x0B"))
     }
+
+    @Test
+    fun safeChunkSizeRespectsF0TxLimit() {
+        assertEquals(134, IdoBulkTransferManager.safeChunkSizeForMtu(140))
+        assertEquals(129, IdoBulkTransferManager.safeChunkSizeForMtu(140, f0TxMax = 132))
+        assertEquals(134, IdoBulkTransferManager.safeChunkSizeForMtu(247, f0TxMax = 180))
+    }
+
+    @Test
+    fun flashFileSupportsOptionalD108AndReports0ERejection() = runBlocking {
+        val manager = IdoBulkTransferManager()
+        val payload = ByteArray(64) { 0x01 }
+        val seenSubCmds = mutableListOf<Int>()
+
+        val ok = manager.flashFile(
+            data = payload,
+            fileName = "face.iwf",
+            targetSlot = "7264watch51.iwf",
+            chunkSize = 129,
+            sendSetFileInfo = true,
+            paceDelayMs = 0L,
+            ackTimeoutMs = 1000L,
+            writeNormalSuspended = { frame ->
+                if (frame[0] == 0xD1.toByte()) {
+                    val sub = frame[1].toInt() and 0xFF
+                    seenSubCmds.add(sub)
+                    when (sub) {
+                        0x08 -> launch { manager.onIncomingD1Ack(byteArrayOf(0xD1.toByte(), 0x08, 0x00)) }
+                        0x01 -> launch { manager.onIncomingD1Ack(byteArrayOf(0xD1.toByte(), 0x01, 0x0E)) }
+                    }
+                }
+                true
+            }
+        )
+
+        assertFalse(ok)
+        assertEquals(listOf(0x08, 0x01), seenSubCmds)
+        assertEquals(TransferState.ERROR, manager.transferState.value.state)
+        assertTrue(manager.transferState.value.statusMessage.contains("0x0E"))
+    }
 }

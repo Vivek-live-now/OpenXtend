@@ -86,17 +86,55 @@ Implemented in `app/src/main/java/org/openxtend/ble/IdoV3Protocol.kt` and verifi
 
 ---
 
-## 4. Alexa / Voice Assistant Status (Open Investigation)
+## 4. Live Capture Results (boAt Xtend — 2026-12-30, Build `5d550f0`)
 
-- Current Alexa commands in `IdoPacketEncoder.kt` (`0x12 0x24`, `0x12 0x21`, `0x13 0x01`) are **unverified** and do **not** appear in the A200 command map (`0x01`–`0x08`, `0x0A`, `0x33`, `0xD1`, `0xF0`).
-- Because the live GATT dump proves only `0x0AF0` exists, Alexa must use either an ID206-specific `0x0AF0` opcode or a V3 (`0x33`) command.
-- **Next hardware capture needed:** Connect with the new build (which now logs **all** non-keepalive `0x0AF7` and `0x0AF2` RX packets into **Copy Hex** plus capability tables into **Copy GATT**), swipe to **Alexa** on the watch, and capture both **Copy GATT** and **Copy Hex**.
+### Device Identity, GATT Reads & MTU
+```text
+READ 0x2A04 (8 B): 50 00 80 00 03 00 90 01  (100-160 ms, latency 3, timeout 4000 ms)
+READ 0x2AA6 (1 B): 01
+READ 0x0AF7 (19 B): 02 A0 19 00 00 00 33 00 00 00 10 00 00 00 00 00 00 00 00
+  -> steps = 25 (0x19), calories = 51 (0x33), distance = 16 (0x10), hr@18 = 0x00
+Negotiated ATT MTU: 140 (0x008C)
+02 01 (17 B): 02 01 60 1C 0F 01 00 43 01 00 01 00 00 02 02 03 03
+  -> device_id = 0x1C60 (7264, matches 7264watch51.iwf), fw = 15 (0x0F), battery = 67% (0x43)
+02 02 (20 B): 02 02 FB 0A FF 4A 3F 6F E8 15 3F 0A 08 01 02 00 51 FF 0E 02
+02 07 (20 B): 02 07 00 24 00 FF 3C 4E FA FF 0B 88 00 86 95 D7 46 03 00 14
+02 F0 (11 B): 02 F0 00 84 00 84 00 FF 00 8C 00
+  -> txMax = 132 (0x84), rxMax = 132 (0x84), ATT MTU = 140 (0x8C)
+  -> max D1 02 00 payload = 132 - 3 = 129 B (vs 134 B on A200 where txMax = 137)
+V3 0x001A: 116 B frame / 102 B payload, crc=OK (previous build truncated at 32 B; now logged in full)
+```
+
+### Watch Face Hardware Results
+- **V3 `0x0006`** succeeded and listed installed faces (`local_1`, `local_2`, …, `7264watch51.iwf`).
+- **V3 `0x0008` `operate=3`** succeeded (`crc=OK`, `err_code=0x00`): `00 03 "7264watch51.iwf\0..."`.
+- **`03 35` conn-param prelude** replied `03 35 02 07` and `03 35 02 00` (matches official VeryFit capture).
+- **`D1 01` rejected cleanly with `D1 01 0E`** (`ERROR • 0%`, `0/115548 B` and `0/115553 B`) — ACK verification worked instead of faking `100%`.
+  - Candidate causes for `0x0E`: missing `D1 08` (`support_send_original_size_D1_08`, optional toggle now added), filename/extension mismatch (`.iwf` vs `.iwf.lz`), `compression=0x02` (FastLZ), or size > `fileMaxSize` from `V3 0x0006`.
+
+### Alexa / Voice Status (`0x11`, `0x12`, `0x13`)
+- Spontaneous RX observed on `0x0AF7`: **`11 10`** (`[+50420ms]`), shortly after `07 40 05 00 00 00` (`[+47811ms]`).
+- Cross-referenced against `d3nd3/toobur-veryfit-research` (`vbus_mapping.json` & `func-tables/function_table.json`):
+  - **`0x11` is real watch voice/Alexa traffic**: `11 30` = `VBUS_EVT_VOICE_SET_ON_OFF_FUNCTION` (`7625`), `11 02` = `alexa_time_new_0x11_0x02`.
+  - **`0x12` / `0x13` exist in iDO's func-table schema, with different meanings than prior comments**:
+    - `12 01` = `alexa_set_jump_sport_ui_12_01` (NOT watch mic start)
+    - `12 21` = `alexa_set_easy_operate_12_21`
+    - `12 22` = `alexa_set_jump_ui_12_22`
+    - `12 23` = `support_get_alexa_default_language_12_23`
+    - `12 24` = `alexa_set_set_on_off_type_12_24`
+    - `13` = `support_app_send_voice_to_ble_13` (compressed SBC audio phone→watch, NOT text display)
+- OpenXtend now stops auto-sending unverified `12 24`/`12 21` on connect, logs full `0x11`/`0x12`/`0x13` RX payloads and `D1`/`V3`/`0x11` TX frames in **Copy Hex**, and logs full `V3 0x001A`/`0x0006` payloads in **Copy GATT**.
 
 ---
 
-## 5. Known Opcode Mismatches vs `A200-PROTOCOL.md` (To Audit on ID206)
+## 5. Opcode Audit & Fixes Applied vs `A200-PROTOCOL.md`
 
-- Watch → phone control events arrive on **`0x07 0x01`** (music `cmd1` 1–5, camera 556–561, call answer/reject 12/13) and **`0x07 0x02`** (find phone). Support for `0x07 0x01` (music) and `0x07 0x02` (find phone) is now added alongside `0x06`.
-- `0x03 0x22` is documented as Wrist L/R (currently mapped to `buildSetAntiLost` in `IdoPacketEncoder.kt`).
-- `0x03 0x30` is a 20-byte call/notice alert struct on A200.
-- `0x03 0x44` (SpO2 continuous), `0x03 0x45` (Stress continuous), `0x03 0x60` (Drink water), `0x03 0x32` (Auto brightness), `0x06 0x04` (Find device).
+- **🚨 Safety fix — `0x03 0x27`:** Previously mapped to `buildSetScreenTimeout`, which is **`FACTORY DEFAULT` (`VBUS 115`)** on A200! Disabled in `IdoPacketEncoder`, `IdoBleManager`, and `ControlsScreen`.
+- **Fake `36 BPM` fixed:** `02 07` is Extended Function Table, NOT heart rate (`data[3] = 0x24 = 36`). Removed `02 07` polling and HR decoding; real HR comes from `02 A0` byte 18 (and `02 69` if emitted). `02 A0` offset 6 is now parsed as calories.
+- **`0x03 0x30`:** Confirmed live (`[0AF7] 03 30 55 01 00`) as `protocol_set_notice` (20 B struct + 15 B zero pad), NOT HR warning. Disabled `buildSetHeartRateWarning`; added `buildSetNoticeAlert`.
+- **`0x03 0x35`:** Confirmed live (`03 35 02 07` / `03 35 02 00`) as conn-param (`VBUS 157`), NOT drink water. Drink water moved to `0x03 0x60` (16 B).
+- **`0x03 0x22`:** Wrist L/R (`00`/`01`); `buildSetWristHand` moved from `0x03 0x12` (legacy dial) to `0x03 0x22`; `buildSetAntiLost` disabled.
+- **`0x03 0x32`:** Brightness / auto-brightness (12 B), replacing `0x03 0x2B` (screen orientation).
+- **`0x03 0x44` (10 B) / `0x03 0x45` (16 B):** SpO2 / Stress continuous toggles, replacing `0x03 0x36` / `0x03 0x37`.
+- **`0x06 0x01` / `0x06 0x02` / `0x06 0x04`:** Fixed swapped music (`06 01`) vs camera (`06 02`), and find device (`06 04 00`/`01`, replacing legacy `03 21`).
+- Watch → phone control events: `0x07 0x01` (music `cmd1` 1–5, camera 556–561, call answer/reject 12/13), `0x07 0x02` (find phone), and `0x07 0x40` (`00 00 04` brightness, `00 00 08` raise-wrist, `00 00 10` DND; also observed `07 40 05 00 00 00` live).

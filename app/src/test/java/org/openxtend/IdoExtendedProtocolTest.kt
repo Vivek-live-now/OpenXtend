@@ -80,11 +80,11 @@ class IdoExtendedProtocolTest {
     @Test
     fun testBuildSetWristHand() {
         assertArrayEquals(
-            byteArrayOf(0x03, 0x12, 0x00),
+            byteArrayOf(0x03, 0x22, 0x00),
             IdoPacketEncoder.buildSetWristHand(isLeftHand = true)
         )
         assertArrayEquals(
-            byteArrayOf(0x03, 0x12, 0x01),
+            byteArrayOf(0x03, 0x22, 0x01),
             IdoPacketEncoder.buildSetWristHand(isLeftHand = false)
         )
     }
@@ -120,23 +120,16 @@ class IdoExtendedProtocolTest {
         )
     }
 
-    @Test
-    fun testBuildSetAntiLost() {
-        assertArrayEquals(
-            byteArrayOf(0x03, 0x22, 0xAA.toByte()),
-            IdoPacketEncoder.buildSetAntiLost(true)
-        )
-        assertArrayEquals(
-            byteArrayOf(0x03, 0x22, 0x55),
-            IdoPacketEncoder.buildSetAntiLost(false)
-        )
+    @Test(expected = UnsupportedOperationException::class)
+    fun testBuildSetAntiLostIsDisabled() {
+        @Suppress("DEPRECATION")
+        IdoPacketEncoder.buildSetAntiLost(true)
     }
 
-    @Test
-    fun testBuildSetScreenTimeoutClamping() {
-        assertArrayEquals(byteArrayOf(0x03, 0x27, 5), IdoPacketEncoder.buildSetScreenTimeout(1))
-        assertArrayEquals(byteArrayOf(0x03, 0x27, 15), IdoPacketEncoder.buildSetScreenTimeout(15))
-        assertArrayEquals(byteArrayOf(0x03, 0x27, 30), IdoPacketEncoder.buildSetScreenTimeout(60))
+    @Test(expected = UnsupportedOperationException::class)
+    fun testBuildSetScreenTimeoutIsDisabledForSafety() {
+        @Suppress("DEPRECATION")
+        IdoPacketEncoder.buildSetScreenTimeout(15)
     }
 
     @Test
@@ -161,76 +154,91 @@ class IdoExtendedProtocolTest {
     @Test
     fun testBuildSetDisplayBrightnessClamping() {
         assertArrayEquals(
-            byteArrayOf(0x03, 0x2B, 10),
+            byteArrayOf(0x03, 0x32, 10, 0x01, 0x00, 0x01, 19, 0, 6, 0, 0x00, 0x05),
             IdoPacketEncoder.buildSetDisplayBrightness(0)
         )
         assertArrayEquals(
-            byteArrayOf(0x03, 0x2B, 65),
-            IdoPacketEncoder.buildSetDisplayBrightness(65)
+            byteArrayOf(0x03, 0x32, 40, 0x01, 0x00, 0x03, 19, 0, 6, 0, 0x00, 0x05),
+            IdoPacketEncoder.buildSetDisplayBrightness(40, autoNightEnabled = true)
         )
         assertArrayEquals(
-            byteArrayOf(0x03, 0x2B, 100),
+            byteArrayOf(0x03, 0x32, 100, 0x01, 0x00, 0x01, 19, 0, 6, 0, 0x00, 0x05),
             IdoPacketEncoder.buildSetDisplayBrightness(150)
         )
     }
 
-    @Test
-    fun testBuildSetHeartRateWarning() {
-        val packet = IdoPacketEncoder.buildSetHeartRateWarning(
-            enabled = true,
-            maxBpm = 180,
-            minBpm = 45
-        )
-        assertEquals(5, packet.size)
-        assertArrayEquals(
-            byteArrayOf(0x03, 0x30, 0xAA.toByte(), 180.toByte(), 45),
-            packet
-        )
+    @Test(expected = UnsupportedOperationException::class)
+    fun testBuildSetHeartRateWarningIsDisabled() {
+        @Suppress("DEPRECATION")
+        IdoPacketEncoder.buildSetHeartRateWarning(true, 180, 45)
+    }
 
-        val clamped = IdoPacketEncoder.buildSetHeartRateWarning(false, 300, 10)
-        assertArrayEquals(byteArrayOf(0x03, 0x30, 0x55, 220.toByte(), 30), clamped)
+    @Test
+    fun testBuildSetNoticeAlert() {
+        val packet = IdoPacketEncoder.buildSetNoticeAlert(
+            notifySwitch = 0x88,
+            notifyItem1 = 0x01,
+            notifyItem2 = 0x02,
+            callSwitch = true,
+            callDelaySec = 5
+        )
+        assertEquals(22, packet.size)
+        assertEquals(0x03.toByte(), packet[0])
+        assertEquals(0x30.toByte(), packet[1])
+        assertEquals(0x88.toByte(), packet[2])
+        assertEquals(0x01.toByte(), packet[3])
+        assertEquals(0x02.toByte(), packet[4])
+        assertEquals(0xAA.toByte(), packet[5])
+        assertEquals(5.toByte(), packet[6])
+        assertEquals(0.toByte(), packet[21])
     }
 
     @Test
     fun testBuildSetDrinkWaterReminder() {
         val packet = IdoPacketEncoder.buildSetDrinkWaterReminder(
             enabled = true,
-            intervalMinutes = 90,
-            startHour = 8,
+            intervalMinutes = 30,
+            startHour = 9,
             startMin = 0,
-            endHour = 20,
-            endMin = 30
+            endHour = 18,
+            endMin = 0,
+            repeatMask = 0x3F
         )
-        assertEquals(8, packet.size)
+        assertEquals(16, packet.size)
         assertArrayEquals(
-            byteArrayOf(0x03, 0x35, 0xAA.toByte(), 90, 8, 0, 20, 30),
+            byteArrayOf(0x03, 0x60, 0x01, 9, 0, 18, 0, 0x3F, 0x1E, 0x00, 0x01, 0, 0, 0, 0, 0),
             packet
         )
 
         val clamped = IdoPacketEncoder.buildSetDrinkWaterReminder(false, 300, 24, 60, -2, -5)
+        assertEquals(16, clamped.size)
         assertArrayEquals(
-            byteArrayOf(0x03, 0x35, 0x55, 240.toByte(), 23, 59, 0, 0),
+            byteArrayOf(0x03, 0x60, 0x00, 23, 59, 0, 0, 0x7F, 0xF0.toByte(), 0x00, 0x01, 0, 0, 0, 0, 0),
             clamped
         )
     }
 
     @Test
     fun testBuildHealthMonitoringToggles() {
+        val spo2On = IdoPacketEncoder.buildSetContinuousSpo2(true)
+        assertEquals(10, spo2On.size)
+        assertEquals(0x03.toByte(), spo2On[0])
+        assertEquals(0x44.toByte(), spo2On[1])
+        assertEquals(0xAA.toByte(), spo2On[2])
+
+        val spo2Off = IdoPacketEncoder.buildSetContinuousSpo2(false)
+        assertEquals(10, spo2Off.size)
+        assertEquals(0x55.toByte(), spo2Off[2])
+
+        val stressOn = IdoPacketEncoder.buildSetStressMonitoring(true)
         assertArrayEquals(
-            byteArrayOf(0x03, 0x36, 0xAA.toByte()),
-            IdoPacketEncoder.buildSetContinuousSpo2(true)
+            byteArrayOf(0x03, 0x45, 0xAA.toByte(), 9, 0, 18, 0, 0x55, 0x3F, 0x3C, 0x00, 0x50, 0x00, 0x01, 0x00, 0x1E),
+            stressOn
         )
+        val stressOff = IdoPacketEncoder.buildSetStressMonitoring(false)
         assertArrayEquals(
-            byteArrayOf(0x03, 0x36, 0x55),
-            IdoPacketEncoder.buildSetContinuousSpo2(false)
-        )
-        assertArrayEquals(
-            byteArrayOf(0x03, 0x37, 0xAA.toByte()),
-            IdoPacketEncoder.buildSetStressMonitoring(true)
-        )
-        assertArrayEquals(
-            byteArrayOf(0x03, 0x37, 0x55),
-            IdoPacketEncoder.buildSetStressMonitoring(false)
+            byteArrayOf(0x03, 0x45, 0x55, 9, 0, 18, 0, 0x55, 0x3F, 0x3C, 0x00, 0x50, 0x00, 0x01, 0x00, 0x1E),
+            stressOff
         )
     }
 
@@ -240,8 +248,10 @@ class IdoExtendedProtocolTest {
         assertArrayEquals(byteArrayOf(0x02, 0x0A), IdoPacketEncoder.buildGetLiveSpo2())
         assertArrayEquals(byteArrayOf(0x02, 0x0B), IdoPacketEncoder.buildGetStress())
         assertArrayEquals(byteArrayOf(0x03, 0x26, 0x00, 0x00), IdoPacketEncoder.buildFindPhoneStop())
-        assertArrayEquals(byteArrayOf(0x06, 0x01, 0x01), IdoPacketEncoder.buildSetCameraMode(true))
-        assertArrayEquals(byteArrayOf(0x06, 0x01, 0x00), IdoPacketEncoder.buildSetCameraMode(false))
+        assertArrayEquals(byteArrayOf(0x06, 0x02, 0x01), IdoPacketEncoder.buildSetCameraMode(true))
+        assertArrayEquals(byteArrayOf(0x06, 0x02, 0x00), IdoPacketEncoder.buildSetCameraMode(false))
+        assertArrayEquals(byteArrayOf(0x06, 0x01, 0x00), IdoPacketEncoder.buildMusicPlayPause(true))
+        assertArrayEquals(byteArrayOf(0x06, 0x01, 0x01), IdoPacketEncoder.buildMusicPlayPause(false))
         assertArrayEquals(byteArrayOf(0xF0.toByte(), 0x02), IdoPacketEncoder.buildFactoryReset())
     }
 
@@ -250,15 +260,15 @@ class IdoExtendedProtocolTest {
         val shortTitle = IdoPacketEncoder.buildMusicPlaybackState(isPlaying = true, title = "Song")
         assertEquals(8, shortTitle.size)
         assertEquals(0x06.toByte(), shortTitle[0])
-        assertEquals(0x02.toByte(), shortTitle[1])
-        assertEquals(0x01.toByte(), shortTitle[2])
+        assertEquals(0x01.toByte(), shortTitle[1])
+        assertEquals(0x00.toByte(), shortTitle[2])
         assertEquals(4.toByte(), shortTitle[3])
         assertEquals("Song", String(shortTitle, 4, 4, StandardCharsets.UTF_8))
 
         val longTitle = "Very Long Track Title Exceeding Limit"
         val paused = IdoPacketEncoder.buildMusicPlaybackState(isPlaying = false, title = longTitle)
         assertEquals(20, paused.size)
-        assertEquals(0x00.toByte(), paused[2])
+        assertEquals(0x01.toByte(), paused[2])
         assertEquals(16.toByte(), paused[3])
         assertEquals(
             longTitle.substring(0, 16),

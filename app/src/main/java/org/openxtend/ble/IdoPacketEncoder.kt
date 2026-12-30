@@ -113,10 +113,19 @@ object IdoPacketEncoder {
     }
 
     /**
-     * SET 0x03 0x21: Lost Find / Find Watch (Phone -> Watch vibration & buzzer)
+     * Find Watch / Find Device (Phone -> Watch vibration & buzzer).
+     * Per A200-PROTOCOL.md: APP `06 04 00` start / `06 04 01` stop.
+     * (Legacy `03 21` = VBUS 102 Lost Find.)
      */
     fun buildFindWatch(): ByteArray {
-        return byteArrayOf(0x03, 0x21, 0x01)
+        return byteArrayOf(0x06, 0x04, 0x00)
+    }
+
+    /**
+     * Stop Find Watch / Find Device alert (`06 04 01`).
+     */
+    fun buildFindWatchStop(): ByteArray {
+        return byteArrayOf(0x06, 0x04, 0x01)
     }
 
     /**
@@ -208,10 +217,25 @@ object IdoPacketEncoder {
     }
 
     /**
-     * GET 0x02 0x07: Query real-time heart rate from PPG sensor
+     * GET 0x02 0x07: Request Extended Function Table (20 B capability bitmap).
+     * NOTE: Hardware-confirmed on boAt Xtend (ID206) and A200-PROTOCOL.md — `02 07` is NOT heart rate!
+     * Real-time HR snapshot arrives in `02 A0` byte 18 (`buildGetLiveData()`).
      */
-    fun buildGetHeartRate(): ByteArray {
+    fun buildGetFuncTableEx(): ByteArray {
         return byteArrayOf(0x02, 0x07)
+    }
+
+    /**
+     * Legacy alias redirected to `02 A0` (`buildGetLiveData()`).
+     * Previously returned `02 07`, which is the Extended Function Table and caused fake 36 BPM
+     * readings from capability byte `data[3] = 0x24`.
+     */
+    @Deprecated(
+        message = "02 07 is Extended Function Table, not heart rate; use buildGetLiveData() (02 A0).",
+        replaceWith = ReplaceWith("buildGetLiveData()")
+    )
+    fun buildGetHeartRate(): ByteArray {
+        return buildGetLiveData()
     }
 
     /**
@@ -310,8 +334,9 @@ object IdoPacketEncoder {
     }
 
     /**
-     * SET 0x12 0x24: Enable Voice Assistant / Alexa state on watch (5 bytes)
-     * Tells the watch that the companion app authorizes voice assistant.
+     * UNVERIFIED ON ID206 — per `func-tables/function_table.json`:
+     * `0x12 0x24` is `alexa_set_set_on_off_type_12_24` (NOT general voice-assistant enable).
+     * Real watch-initiated Alexa traffic observed on boAt Xtend uses `0x11` (e.g. `11 10`).
      */
     fun buildSetAlexaVoiceState(enabled: Boolean = true): ByteArray {
         val switchVal = if (enabled) 0x01.toByte() else 0x00.toByte()
@@ -319,21 +344,24 @@ object IdoPacketEncoder {
     }
 
     /**
-     * SET 0x12 0x21: Alexa Operational Ready handshake (4 bytes)
+     * UNVERIFIED ON ID206 — per `func-tables/function_table.json`:
+     * `0x12 0x21` is `alexa_set_easy_operate_12_21` (NOT an operational-ready handshake).
      */
     fun buildSetAlexaReady(): ByteArray {
         return byteArrayOf(0x12, 0x21, 0x01, 0x00)
     }
 
     /**
-     * ACK 0x12 [key]: Acknowledge watch voice event
+     * ACK 0x12 [key]: Acknowledge watch `0x12` event (unverified on ID206).
      */
     fun buildAlexaVoiceAck(key: Int): ByteArray {
         return byteArrayOf(0x12, key.toByte(), 0x00, 0x00)
     }
 
     /**
-     * CMD 0x13 0x01: Send Voice Assistant text answer to watch screen (chunks)
+     * UNVERIFIED ON ID206 — per `func-tables/function_table.json`:
+     * `0x13` is `support_app_send_voice_to_ble_13` (compressed SBC audio phone -> watch),
+     * NOT a verified text-answer display protocol.
      */
     fun buildVoiceAssistantResponse(replyText: String): List<ByteArray> {
         val textBytes = replyText.toByteArray(StandardCharsets.UTF_8).take(180).toByteArray()
@@ -343,7 +371,7 @@ object IdoPacketEncoder {
 
         for (i in 0 until totalChunks) {
             val frame = ByteArray(20)
-            frame[0] = 0x13.toByte() // CMD_VOICE
+            frame[0] = 0x13.toByte() // support_app_send_voice_to_ble_13 (unverified for text)
             frame[1] = 0x01.toByte()
             frame[2] = totalChunks.toByte()
             frame[3] = (i + 1).toByte()
@@ -359,8 +387,7 @@ object IdoPacketEncoder {
     }
 
     /**
-     * CMD 0x13 0x02: Send Alexa UI State to watch screen
-     * state: 0x01 = Listening (wave), 0x02 = Thinking (spinner), 0x00 = Idle/Dismiss, 0x03 = Error
+     * UNVERIFIED ON ID206 — `0x13 0x02` UI state frame (0x13 is SBC voice audio on func tables).
      */
     fun buildAlexaState(state: Int): ByteArray {
         return byteArrayOf(0x13, 0x02, state.toByte(), 0x00)
@@ -423,11 +450,12 @@ object IdoPacketEncoder {
     }
 
     /**
-     * SET 0x03 0x12: Set which wrist the watch is worn on (3 bytes).
-     * Format: 03 12 [hand] where 0x00 = left wrist, 0x01 = right wrist.
+     * SET 0x03 0x22: Set which wrist the watch is worn on (3 bytes).
+     * Verified against A200-PROTOCOL.md (`VBUS 109`): `03 22 00` = left, `03 22 01` = right.
+     * (Previously used `03 12`, which is legacy watch dial `VBUS 124`.)
      */
     fun buildSetWristHand(isLeftHand: Boolean): ByteArray {
-        return byteArrayOf(0x03, 0x12, if (isLeftHand) 0x00 else 0x01)
+        return byteArrayOf(0x03, 0x22, if (isLeftHand) 0x00 else 0x01)
     }
 
     /**
@@ -459,20 +487,21 @@ object IdoPacketEncoder {
     }
 
     /**
-     * SET 0x03 0x22: Toggle anti-lost disconnect alert (3 bytes).
-     * Format: 03 22 [status AA/55]
+     * DISABLED — `0x03 0x22` is Wrist L/R (`VBUS 109`), NOT anti-lost!
+     * No anti-lost SET command is documented in A200-PROTOCOL.md.
      */
-    fun buildSetAntiLost(enabled: Boolean): ByteArray {
-        val status = if (enabled) 0xAA.toByte() else 0x55.toByte()
-        return byteArrayOf(0x03, 0x22, status)
+    @Deprecated("0x03 0x22 is Wrist L/R orientation, not anti-lost.")
+    fun buildSetAntiLost(@Suppress("UNUSED_PARAMETER") enabled: Boolean): ByteArray {
+        throw UnsupportedOperationException("0x03 0x22 is Wrist L/R orientation on iDO/A200, not anti-lost.")
     }
 
     /**
-     * SET 0x03 0x27: Set watch screen-on timeout (3 bytes).
-     * Format: 03 27 [seconds] where [seconds] is coerced to 5..30.
+     * DISABLED FOR SAFETY — `0x03 0x27` is `FACTORY DEFAULT` (`VBUS 115`) on iDO/A200!
+     * Never emit `0x03 0x27` for screen timeout.
      */
-    fun buildSetScreenTimeout(seconds: Int): ByteArray {
-        return byteArrayOf(0x03, 0x27, seconds.coerceIn(5, 30).toByte())
+    @Deprecated("SAFETY: 0x03 0x27 is FACTORY DEFAULT (VBUS 115) on iDO/A200.")
+    fun buildSetScreenTimeout(@Suppress("UNUSED_PARAMETER") seconds: Int): ByteArray {
+        throw UnsupportedOperationException("SAFETY: 0x03 0x27 is FACTORY DEFAULT (VBUS 115) on iDO/A200.")
     }
 
     /**
@@ -499,33 +528,77 @@ object IdoPacketEncoder {
     }
 
     /**
-     * SET 0x03 0x2B: Set watch display brightness (3 bytes).
-     * Format: 03 2B [levelPercent] where [levelPercent] is coerced to 10..100.
+     * SET 0x03 0x32: Set display brightness / auto-brightness schedule (12 bytes).
+     * Verified A200 wire capture:
+     * - OFF: `03 32 [level] 01 00 01 13 00 06 00 00 05`
+     * - ON:  `03 32 [level] 01 00 03 13 00 06 00 00 05` (19:00–06:00)
+     * (Previously sent `0x03 0x2B`, which is Screen Orientation `VBUS 118`!)
      */
-    fun buildSetDisplayBrightness(levelPercent: Int): ByteArray {
-        return byteArrayOf(0x03, 0x2B, levelPercent.coerceIn(10, 100).toByte())
-    }
-
-    /**
-     * SET 0x03 0x30: Configure high/low heart-rate warning thresholds (5 bytes).
-     * Format: 03 30 [status AA/55] [maxBpm] [minBpm]
-     * [maxBpm] is coerced to 60..220 and [minBpm] to 30..120.
-     */
-    fun buildSetHeartRateWarning(enabled: Boolean, maxBpm: Int, minBpm: Int): ByteArray {
-        val status = if (enabled) 0xAA.toByte() else 0x55.toByte()
+    fun buildSetDisplayBrightness(
+        levelPercent: Int,
+        autoNightEnabled: Boolean = false,
+        startHour: Int = 19,
+        startMin: Int = 0,
+        endHour: Int = 6,
+        endMin: Int = 0
+    ): ByteArray {
         return byteArrayOf(
             0x03,
-            0x30,
-            status,
-            maxBpm.coerceIn(60, 220).toByte(),
-            minBpm.coerceIn(30, 120).toByte()
+            0x32,
+            levelPercent.coerceIn(10, 100).toByte(),
+            0x01,
+            0x00,
+            if (autoNightEnabled) 0x03 else 0x01,
+            startHour.coerceIn(0, 23).toByte(),
+            startMin.coerceIn(0, 59).toByte(),
+            endHour.coerceIn(0, 23).toByte(),
+            endMin.coerceIn(0, 59).toByte(),
+            0x00,
+            0x05
         )
     }
 
     /**
-     * SET 0x03 0x35: Configure drink water reminder schedule (8 bytes).
-     * Format: 03 35 [status AA/55] [intervalMin] [startH] [startM] [endH] [endM]
-     * [intervalMinutes] is coerced to 15..240.
+     * SET 0x03 0x30: `protocol_set_notice` (22 bytes total: `03 30` + 5B struct + 15B zero pad).
+     * Confirmed live on boAt Xtend (`[0AF7] 03 30 55 01 00` ACK echoing `notify_switch`).
+     */
+    fun buildSetNoticeAlert(
+        notifySwitch: Int = 0x88,
+        notifyItem1: Int = 0x00,
+        notifyItem2: Int = 0x00,
+        callSwitch: Boolean = true,
+        callDelaySec: Int = 0
+    ): ByteArray {
+        val packet = ByteArray(22)
+        packet[0] = 0x03
+        packet[1] = 0x30
+        packet[2] = (notifySwitch and 0xFF).toByte()
+        packet[3] = (notifyItem1 and 0xFF).toByte()
+        packet[4] = (notifyItem2 and 0xFF).toByte()
+        packet[5] = if (callSwitch) 0xAA.toByte() else 0x55.toByte()
+        packet[6] = callDelaySec.coerceIn(0, 255).toByte()
+        return packet
+    }
+
+    /**
+     * DISABLED — `0x03 0x30` is `protocol_set_notice` (`VBUS 111`), NOT heart-rate warning!
+     * Sending `03 30 55 ...` disables watch notifications (confirmed live on boAt Xtend).
+     */
+    @Deprecated("0x03 0x30 is protocol_set_notice, not HR warning; use buildSetNoticeAlert().")
+    fun buildSetHeartRateWarning(
+        @Suppress("UNUSED_PARAMETER") enabled: Boolean,
+        @Suppress("UNUSED_PARAMETER") maxBpm: Int,
+        @Suppress("UNUSED_PARAMETER") minBpm: Int
+    ): ByteArray {
+        throw UnsupportedOperationException("0x03 0x30 is protocol_set_notice on iDO/A200, not HR warning.")
+    }
+
+    /**
+     * SET 0x03 0x60: Configure drink water reminder schedule (16 bytes).
+     * Verified A200 wire capture:
+     * - ON:  `03 60 01 09 00 12 00 3F 1E 00 01 00 00 00 00 00`
+     * - OFF: `03 60 00 09 00 12 00 3E 1E 00 01 00 00 00 00 00`
+     * (Previously sent `0x03 0x35`, which is Connection Parameters `VBUS 157`!)
      */
     fun buildSetDrinkWaterReminder(
         enabled: Boolean,
@@ -533,37 +606,86 @@ object IdoPacketEncoder {
         startHour: Int,
         startMin: Int,
         endHour: Int,
-        endMin: Int
+        endMin: Int,
+        repeatMask: Int = 0x7F
     ): ByteArray {
-        val status = if (enabled) 0xAA.toByte() else 0x55.toByte()
+        val clampedInterval = intervalMinutes.coerceIn(15, 240)
         return byteArrayOf(
             0x03,
-            0x35,
-            status,
-            intervalMinutes.coerceIn(15, 240).toByte(),
+            0x60,
+            if (enabled) 0x01 else 0x00,
             startHour.coerceIn(0, 23).toByte(),
             startMin.coerceIn(0, 59).toByte(),
             endHour.coerceIn(0, 23).toByte(),
-            endMin.coerceIn(0, 59).toByte()
+            endMin.coerceIn(0, 59).toByte(),
+            (repeatMask and 0x7F).toByte(),
+            (clampedInterval and 0xFF).toByte(),
+            ((clampedInterval shr 8) and 0xFF).toByte(),
+            0x01,
+            0x00,
+            0x00,
+            0x00,
+            0x00,
+            0x00
         )
     }
 
     /**
-     * SET 0x03 0x36: Toggle continuous SpO2 monitoring (3 bytes).
-     * Format: 03 36 [status AA/55]
+     * SET 0x03 0x44: Toggle continuous SpO2 monitoring (10 bytes, A200 layout).
+     * Format: `03 44 [onOff AA/55] [startH] [startM] [endH] [endM] [lowOnOff] [lowValue] [notifyFlag]`
+     * (Previously sent `0x03 0x36`.)
      */
-    fun buildSetContinuousSpo2(enabled: Boolean): ByteArray {
+    fun buildSetContinuousSpo2(
+        enabled: Boolean,
+        startHour: Int = 0,
+        startMin: Int = 0,
+        endHour: Int = 23,
+        endMin: Int = 59
+    ): ByteArray {
         val status = if (enabled) 0xAA.toByte() else 0x55.toByte()
-        return byteArrayOf(0x03, 0x36, status)
+        return byteArrayOf(
+            0x03,
+            0x44,
+            status,
+            startHour.coerceIn(0, 23).toByte(),
+            startMin.coerceIn(0, 59).toByte(),
+            endHour.coerceIn(0, 23).toByte(),
+            endMin.coerceIn(0, 59).toByte(),
+            0x55, // low SpO2 alert off by default
+            0x58, // 88% threshold
+            0x00
+        )
     }
 
     /**
-     * SET 0x03 0x37: Toggle automatic stress monitoring (3 bytes).
-     * Format: 03 37 [status AA/55]
+     * SET 0x03 0x45: Toggle automatic stress monitoring (16 bytes, verified A200 wire capture).
+     * Format: `03 45 [onOff] [sH sM eH eM] [remindOnOff] [repeat] [remindMin:u16LE] [highThr:u16LE] [notify:u16LE] [measureMin]`
+     * (Previously sent `0x03 0x37`.)
      */
-    fun buildSetStressMonitoring(enabled: Boolean): ByteArray {
+    fun buildSetStressMonitoring(
+        enabled: Boolean,
+        startHour: Int = 9,
+        startMin: Int = 0,
+        endHour: Int = 18,
+        endMin: Int = 0,
+        measureIntervalMin: Int = 30
+    ): ByteArray {
         val status = if (enabled) 0xAA.toByte() else 0x55.toByte()
-        return byteArrayOf(0x03, 0x37, status)
+        return byteArrayOf(
+            0x03,
+            0x45,
+            status,
+            startHour.coerceIn(0, 23).toByte(),
+            startMin.coerceIn(0, 59).toByte(),
+            endHour.coerceIn(0, 23).toByte(),
+            endMin.coerceIn(0, 59).toByte(),
+            0x55, // remind off
+            0x3F, // Mon-Sat
+            0x3C, 0x00, // 60 min remind spacing
+            0x50, 0x00, // threshold 80
+            0x01, 0x00, // notify flag
+            measureIntervalMin.coerceIn(10, 60).toByte()
+        )
     }
 
     /**
@@ -596,24 +718,29 @@ object IdoPacketEncoder {
     }
 
     /**
-     * CMD 0x06 0x01: Enter or exit remote camera shutter mode on the watch (3 bytes).
-     * Format: 06 01 [state] where 0x01 = enter, 0x00 = exit.
+     * CMD 0x06 0x02: Enter or exit remote camera shutter mode on the watch (3 bytes).
+     * Verified against A200-PROTOCOL.md (`APP 06 02` Camera shutter; `06 01` is Music play/pause!).
      */
     fun buildSetCameraMode(enabled: Boolean): ByteArray {
-        return byteArrayOf(0x06, 0x01, if (enabled) 0x01 else 0x00)
+        return byteArrayOf(0x06, 0x02, if (enabled) 0x01 else 0x00)
     }
 
     /**
-     * CMD 0x06 0x02: Push music playback state and track title to the watch.
-     * Format: 06 02 [state] [titleLen] [utf8 title truncated to 16 bytes]
-     * state: 0x01 = playing, 0x00 = paused.
+     * CMD 0x06 0x01: Phone music play/pause control (per A200-PROTOCOL.md: `00` play / `01` pause).
+     */
+    fun buildMusicPlayPause(isPlaying: Boolean): ByteArray {
+        return byteArrayOf(0x06, 0x01, if (isPlaying) 0x00 else 0x01)
+    }
+
+    /**
+     * CMD 0x06 0x01: Legacy music playback state + optional title (title suffix unverified on A200).
      */
     fun buildMusicPlaybackState(isPlaying: Boolean, title: String): ByteArray {
         val titleBytes = title.toByteArray(StandardCharsets.UTF_8).take(16).toByteArray()
         val packet = ByteArray(4 + titleBytes.size)
         packet[0] = 0x06
-        packet[1] = 0x02
-        packet[2] = if (isPlaying) 0x01 else 0x00
+        packet[1] = 0x01
+        packet[2] = if (isPlaying) 0x00 else 0x01
         packet[3] = titleBytes.size.toByte()
         System.arraycopy(titleBytes, 0, packet, 4, titleBytes.size)
         return packet

@@ -67,6 +67,7 @@ class IdoBulkTransferManager {
         const val SUB_DATA = 0x02.toByte()
         const val SUB_FINISH = 0x03.toByte()
         const val SUB_START = 0x05.toByte()
+        const val SUB_SET_FILE_INFO = 0x08.toByte()
 
         private val NATIVE_MAGIC = byteArrayOf('i'.code.toByte(), 'w'.code.toByte(), 'f'.code.toByte(), 0x00)
         private val SYNTHETIC_MAGIC = byteArrayOf('I'.code.toByte(), 'W'.code.toByte(), 'F'.code.toByte(), '1'.code.toByte())
@@ -131,11 +132,20 @@ class IdoBulkTransferManager {
         }
 
         /**
-         * Computes a safe `D1 02 00` payload chunk size from negotiated ATT MTU.
-         * ATT header is 3 B, `D1 02 00` header is 3 B -> max safe payload is `min(134, mtu - 6)`.
+         * Computes a safe `D1 02 00` payload chunk size from negotiated ATT MTU and optional
+         * `02 F0` reported watch TX buffer size.
+         *
+         * Verified on live hardware:
+         * - Toobur A200: `02 F0` tx=`137` -> `137 - 3 = 134` B max `D1 02 00` payload
+         * - boAt Xtend (ID206): `02 F0` tx=`132` (`0x84`) -> `132 - 3 = 129` B max payload
          */
-        fun safeChunkSizeForMtu(mtu: Int): Int {
-            return if (mtu <= 23) 16 else (mtu - 6).coerceIn(16, DEFAULT_CHUNK_SIZE)
+        fun safeChunkSizeForMtu(mtu: Int, f0TxMax: Int = 0): Int {
+            val fromMtu = if (mtu <= 23) 16 else (mtu - 6).coerceIn(16, DEFAULT_CHUNK_SIZE)
+            return if (f0TxMax > 3) {
+                minOf(fromMtu, (f0TxMax - 3).coerceIn(16, DEFAULT_CHUNK_SIZE))
+            } else {
+                fromMtu
+            }
         }
 
         fun buildConnParamPrelude(): List<ByteArray> = listOf(
@@ -143,6 +153,26 @@ class IdoBulkTransferManager {
             byteArrayOf(0x03, 0x35, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00),
             byteArrayOf(0x02, 0xF0.toByte())
         )
+
+        /**
+         * Optional `D1 08` (`SET_FILE_INFO` / `support_send_original_size_D1_08`) frame used by
+         * some iDO firmwares before `D1 01` to declare the uncompressed file size.
+         */
+        fun buildSetFileInfoFrame(
+            originalSize: Int,
+            fileName: String,
+            compression: Int = 0x02
+        ): ByteArray {
+            val safeName = fileName.take(24).toByteArray(StandardCharsets.UTF_8)
+            val out = ByteArrayOutputStream(8 + safeName.size)
+            out.write(CMD_D1.toInt())
+            out.write(SUB_SET_FILE_INFO.toInt())
+            out.write(0xFF)
+            writeInt32LE(out, originalSize)
+            out.write(compression and 0xFF)
+            out.write(safeName)
+            return out.toByteArray()
+        }
 
         fun buildAnnounceFrame(
             totalSize: Int,
@@ -206,6 +236,7 @@ class IdoBulkTransferManager {
 
         fun describeD1Error(subCmd: Int, status: Int): String = when {
             status == 0x00 -> "OK"
+            subCmd == 0x01 && status == 0x0E -> "Rejected (0x0E: check D1 08, filename/extension, compression, or slot size)"
             subCmd == 0x02 && status == 0x09 -> "Rejected (0x09: invalid container, slot full, or length mismatch)"
             subCmd == 0x03 && status == 0x0B -> "Checksum mismatch / aborted (0x0B)"
             else -> "Error status 0x${"%02X".format(status)}"
@@ -285,7 +316,8 @@ class IdoBulkTransferManager {
         chunkSize: Int = DEFAULT_CHUNK_SIZE,
         batchSize: Int = DEFAULT_BATCH_SIZE,
         paceDelayMs: Long = 10L,
-        ackTimeoutMs: Long = 4000L
+        ackTimeoutMs: Long = 4000L,
+        sendSetFileInfo: Boolean = false
     ): Boolean {
         cancelled = false
         lastAckHex = ""
@@ -328,6 +360,26 @@ class IdoBulkTransferManager {
 
             // Drain any stale D1 frames before announce
             while (channel.tryReceive().isSuccess) { /* discard */ }
+
+            // 1b. Optional D1 08 SET_FILE_INFO (when watch advertises support_send_original_size_D1_08)
+            if (sendSetFileInfo) {
+                checkCancelled()
+                val infoFrame = buildSetFileInfoFrame(data.size, fileName, compression = 0x02)
+                if (!writeNormalSuspended(infoFrame)) {
+                    fail("Failed writing D1 08 file info on 0x0AF6", fileName, targetSlot, 0, data.size)
+                    return false
+                }
+                val infoAck = awaitAck(channel, expectedSubCmd = 0x08, timeoutMs = ackTimeoutMs)
+                if (infoAck == null) {
+                    fail("No D1 08 ACK from watch on 0x0AF7 (timeout)", fileName, targetSlot, 0, data.size)
+                    return false
+                }
+                val infoStatus = infoAck.getOrNull(2)?.toInt()?.and(0xFF) ?: 0xFF
+                if (infoStatus != 0x00) {
+                    fail("D1 08 rejected: ${describeD1Error(0x08, infoStatus)} [$lastAckHex]", fileName, targetSlot, 0, data.size)
+                    return false
+                }
+            }
 
             // 2. D1 Announce frame + wait for D1 01 00
             checkCancelled()

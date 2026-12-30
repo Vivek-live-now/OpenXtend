@@ -71,9 +71,10 @@ fun WatchFaceScreen(
     dialListStatus: String = "Connect & tap Fetch Faces first",
     isFetchingDials: Boolean = false,
     hasFetchedDials: Boolean = false,
+    dialListMaxSize: Long = 0L,
     onFetchDials: (() -> Unit)? = null,
     onSwitchDial: ((String) -> Unit)? = null,
-    onFlashBytes: ((fileName: String, data: ByteArray, targetSlot: String) -> Unit)? = null,
+    onFlashBytes: ((fileName: String, data: ByteArray, targetSlot: String, sendSetFileInfo: Boolean) -> Unit)? = null,
     onCancelFlash: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -85,6 +86,7 @@ fun WatchFaceScreen(
     var actionMessage by remember { mutableStateOf<Pair<String, Boolean>?>(null) } // message to isError
     var isWorking by remember { mutableStateOf(false) }
     var selectedTargetSlot by remember { mutableStateOf("") }
+    var sendD1SetFileInfo by remember { mutableStateOf(false) }
     var pendingUnsafeFile by remember { mutableStateOf<Triple<String, ByteArray, String>?>(null) }
 
     LaunchedEffect(installedDials) {
@@ -152,7 +154,7 @@ fun WatchFaceScreen(
                 } else {
                     val slot = selectedTargetSlot.ifBlank { installedDials.lastOrNull()?.name.orEmpty() }
                     actionMessage = "Verified ${validation.summary}. Uploading to replace ${slot.ifBlank { "default slot" }}..." to false
-                    onFlashBytes(fileName, bytes, slot)
+                    onFlashBytes(fileName, bytes, slot, sendD1SetFileInfo)
                 }
             } catch (e: Exception) {
                 actionMessage = "File read failed: ${e.message}" to true
@@ -362,11 +364,36 @@ fun WatchFaceScreen(
                     }
                 }
                 Text(
-                    text = "*iDO firmware active flag may stay stale; verify on watch screen.",
+                    text = (if (dialListMaxSize > 0L) "Reported maxSize=$dialListMaxSize • " else "") +
+                        "*iDO firmware active flag may stay stale; verify on watch screen.",
                     color = TextSecondary,
                     fontSize = 9.5.sp,
                     fontFamily = FontFamily.Monospace,
                     modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Send D1 08 pre-info before D1 01",
+                    color = TextSecondary,
+                    fontSize = 10.5.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+                Switch(
+                    checked = sendD1SetFileInfo,
+                    onCheckedChange = { sendD1SetFileInfo = it },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = DarkBackground,
+                        checkedTrackColor = AccentCyan,
+                        uncheckedThumbColor = TextSecondary,
+                        uncheckedTrackColor = SurfaceDark,
+                        uncheckedBorderColor = SurfaceBorder
+                    )
                 )
             }
         }
@@ -747,7 +774,7 @@ fun WatchFaceScreen(
                                     } else {
                                         val slot = selectedTargetSlot.ifBlank { installedDials.lastOrNull()?.name.orEmpty() }
                                         actionMessage = "Flashing experimental $fileName (${bytes.size} B) on 0x0AF6..." to false
-                                        onFlashBytes(fileName, bytes, slot)
+                                        onFlashBytes(fileName, bytes, slot, sendD1SetFileInfo)
                                     }
                                 }
                             }
@@ -781,7 +808,7 @@ fun WatchFaceScreen(
                                 pendingUnsafeFile = null
                                 val slot = selectedTargetSlot.ifBlank { installedDials.lastOrNull()?.name.orEmpty() }
                                 actionMessage = "Sending unverified $fileName (${bytes.size} B)..." to false
-                                onFlashBytes?.invoke(fileName, bytes, slot)
+                                onFlashBytes?.invoke(fileName, bytes, slot, sendD1SetFileInfo)
                             }
                         ) {
                             Text("Force Send", color = AccentRed, fontWeight = FontWeight.Bold)

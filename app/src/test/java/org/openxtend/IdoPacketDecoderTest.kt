@@ -80,13 +80,42 @@ class IdoPacketDecoderTest {
     }
 
     @Test
-    fun testDecodeHeartRateDirect() {
-        val mockData = byteArrayOf(0x02, 0x07, 72)
-        val result = IdoPacketDecoder.decodePacket(mockData, WatchInfo(liveSteps = 1000))
+    fun testFuncTableExIsNotDecodedAsHeartRate() {
+        // Real boAt Xtend (ID206) 02 07 extended function table capture: byte 3 = 0x24 = 36 (previously fake 36 BPM!)
+        val realFuncTableEx = byteArrayOf(
+            0x02, 0x07, 0x00, 0x24, 0x00, 0xFF.toByte(), 0x3C, 0x4E, 0xFA.toByte(), 0xFF.toByte(),
+            0x0B, 0x88.toByte(), 0x00, 0x86.toByte(), 0x95.toByte(), 0xD7.toByte(), 0x46, 0x03, 0x00, 0x14
+        )
+        val result = IdoPacketDecoder.decodePacket(realFuncTableEx, WatchInfo(liveSteps = 25, liveHeartRate = 0))
+        assertTrue(result is IdoPacketDecoder.DecodeResult.Unknown)
+    }
+
+    @Test
+    fun testDecodeRealBoatXtendLiveDataCapture() {
+        // Real READ 0x0AF7 (19 B) capture: steps=0x19 (25), calories=0x33 (51), distance=0x10 (16), hr=0
+        val realA0 = byteArrayOf(
+            0x02, 0xA0.toByte(),
+            0x19, 0x00, 0x00, 0x00,
+            0x33, 0x00, 0x00, 0x00,
+            0x10, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00
+        )
+        val result = IdoPacketDecoder.decodePacket(realA0, WatchInfo(liveHeartRate = 72))
         assertTrue(result is IdoPacketDecoder.DecodeResult.LiveDataUpdate)
         val update = result as IdoPacketDecoder.DecodeResult.LiveDataUpdate
+        assertEquals(25, update.steps)
+        assertEquals(51, update.calories)
+        assertEquals(16, update.distanceMeters)
         assertEquals(72, update.heartRate)
-        assertEquals(1000, update.steps)
+    }
+
+    @Test
+    fun testDecodeVoiceProtocol0x11LiveEvent() {
+        // Real spontaneous RX observed on boAt Xtend (ID206) 0x0AF7: 11 10
+        val pkt = byteArrayOf(0x11, 0x10)
+        val result = IdoPacketDecoder.decodePacket(pkt, WatchInfo())
+        assertTrue(result is IdoPacketDecoder.DecodeResult.VoiceProtocolEvent)
+        assertEquals(0x10, (result as IdoPacketDecoder.DecodeResult.VoiceProtocolEvent).key)
     }
 
     @Test

@@ -204,28 +204,36 @@ fun ControlsScreen(
 
                 Spacer(modifier = Modifier.height(6.dp))
 
-                // Screen Timeout Chips
+                // Screen Timeout Chips (disabled for safety — 0x03 0x27 is FACTORY DEFAULT on iDO/A200!)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         imageVector = Icons.Default.Timer,
                         contentDescription = null,
-                        tint = if (isConnected) AccentCyan else TextSecondary,
+                        tint = TextSecondary,
                         modifier = Modifier.size(22.dp)
                     )
                     Spacer(modifier = Modifier.width(12.dp))
-                    Text(
-                        text = "Screen Timeout",
-                        color = TextPrimary,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 15.sp
-                    )
+                    Column {
+                        Text(
+                            text = "Screen Timeout",
+                            color = TextSecondary,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 15.sp
+                        )
+                        Text(
+                            text = "Disabled for safety (0x03 0x27 is Factory Default on A200)",
+                            color = AccentRed.copy(alpha = 0.85f),
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 OptionChipRow(
                     options = listOf(5, 10, 15, 30),
                     selected = screenTimeoutSec,
                     labelFor = { "${it}s" },
-                    enabled = isConnected,
+                    enabled = false,
                     onSelect = onChangeScreenTimeout
                 )
 
@@ -525,9 +533,9 @@ fun ControlsScreen(
                 ControlSwitchRow(
                     icon = Icons.Default.PhonelinkLock,
                     title = "Anti-Lost Alert",
-                    subtitle = "Vibrate watch when BLE link moves out of range",
+                    subtitle = "Disabled — 0x03 0x22 is Wrist L/R on ID206/A200",
                     checked = antiLostEnabled,
-                    enabled = isConnected,
+                    enabled = false,
                     onCheckedChange = onToggleAntiLost
                 )
 
