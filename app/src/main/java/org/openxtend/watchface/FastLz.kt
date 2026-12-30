@@ -8,14 +8,15 @@ import java.io.ByteArrayOutputStream
  *
  * Block format verified byte-for-byte against `CloudDialMake/fastlz_util.c` and real A200
  * `.iwf.lz` wire captures (`00 00 01 8D 27 69 77 66 00 ...`):
- * - Split input into blocks of [DEFAULT_BLOCK_SIZE] bytes (`4096`).
+ * - Split input into blocks of [DEFAULT_BLOCK_SIZE] bytes (`1024`, matching real `witch2.iwf.lz`
+ *   captures and hardcoded `0x400` calls in `protocol_c` — `4096` overflows older ID206/A200 buffers).
  * - Compress each block with FastLZ level 2 (`ctrl | 0x20` marker on byte 0).
  * - Prefix each compressed block with its **4-byte BIG-ENDIAN compressed byte length**.
  * - If a compressed block exceeds [blockSize], split the chunk in two halves and emit
  *   each compressed half with its own 4-byte BE header (matching firmware fallback).
  */
 object FastLz {
-    const val DEFAULT_BLOCK_SIZE = 4096
+    const val DEFAULT_BLOCK_SIZE = 1024
     private const val MAX_COPY = 32
     private const val MAX_DISTANCE = 8191
     private const val MAX_FAR_DISTANCE = 65535 + MAX_DISTANCE - 1

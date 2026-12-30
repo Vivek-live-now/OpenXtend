@@ -244,7 +244,10 @@ object NativeIwfBuilder {
      * Renders a native **240×280** (boAt Xtend ID206) analog dial using the selected Watch Face
      * Studio colors & label, returning both `.iwf` and FastLZ level-2 `.iwf.lz`.
      */
-    fun buildFromWatchFaceConfig(config: WatchFaceConfig): NativeIwfBundle {
+    fun buildFromWatchFaceConfig(
+        config: WatchFaceConfig,
+        blockSize: Int = FastLz.DEFAULT_BLOCK_SIZE
+    ): NativeIwfBundle {
         val w = ID206_WIDTH
         val h = ID206_HEIGHT
         val cx = w / 2f
@@ -328,7 +331,8 @@ object NativeIwfBuilder {
             previewArgb = bitmapToArgb(previewBmp),
             hourW = hourBmp.width, hourH = hourBmp.height, hourPivotX = 8, hourPivotY = 62, hourArgb = bitmapToArgb(hourBmp),
             minW = minBmp.width, minH = minBmp.height, minPivotX = 7, minPivotY = 88, minArgb = bitmapToArgb(minBmp),
-            secW = secBmp.width, secH = secBmp.height, secPivotX = 5, secPivotY = 96, secArgb = bitmapToArgb(secBmp)
+            secW = secBmp.width, secH = secBmp.height, secPivotX = 5, secPivotY = 96, secArgb = bitmapToArgb(secBmp),
+            blockSize = blockSize
         )
 
         bgBmp.recycle()

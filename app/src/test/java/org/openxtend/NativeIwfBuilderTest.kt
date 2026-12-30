@@ -115,6 +115,33 @@ class NativeIwfBuilderTest {
         assertEquals(IwfFormatKind.NATIVE_IWF_FASTLZ, lzVal.kind)
         assertTrue(lzVal.kind.isHardwareSafe)
         assertArrayEquals(bundle.rawIwf, FastLz.decompressBlocks(bundle.compressedIwfLz))
+
+        // Verify default FastLZ block size is 1024 B (ID206 / A200 compatible)
+        assertEquals(1024, FastLz.DEFAULT_BLOCK_SIZE)
+        assertTrue(bundle.rawIwf.size > 1024)
+        var pos = 0
+        var blockCount = 0
+        while (pos < bundle.compressedIwfLz.size) {
+            val blen = ((bundle.compressedIwfLz[pos].toInt() and 0xFF) shl 24) or
+                ((bundle.compressedIwfLz[pos + 1].toInt() and 0xFF) shl 16) or
+                ((bundle.compressedIwfLz[pos + 2].toInt() and 0xFF) shl 8) or
+                (bundle.compressedIwfLz[pos + 3].toInt() and 0xFF)
+            pos += 4
+            val decoded = FastLz.decompress(bundle.compressedIwfLz.copyOfRange(pos, pos + blen), 1024)
+            assertNotNull(decoded)
+            assertTrue(decoded!!.size <= 1024)
+            pos += blen
+            blockCount++
+        }
+        assertTrue(blockCount >= 2)
+    }
+
+    @Test
+    fun describeD1ErrorReportsStorageFullAndChunkBlockHints() {
+        val e0e = IdoBulkTransferManager.describeD1Error(0x01, 0x0E)
+        assertTrue(e0e.contains("0x0E") && e0e.contains("FULL", ignoreCase = true))
+        val e10 = IdoBulkTransferManager.describeD1Error(0x02, 0x10)
+        assertTrue(e10.contains("0x10") && e10.contains("1024"))
     }
 
     @Test

@@ -92,6 +92,7 @@ fun WatchFaceScreen(
     var sendD1SetFileInfo by remember { mutableStateOf(false) }
     var d1Compression by remember { mutableIntStateOf(0x02) }
     var d1FileType by remember { mutableIntStateOf(0xFF) }
+    var fastLzBlockSize by remember { mutableIntStateOf(FastLz.DEFAULT_BLOCK_SIZE) }
     var probeNameMode by remember { mutableIntStateOf(0) } // 0=custom1.iwf.lz, 1=iwf.lz, 2=custom1.iwf, 3=selectedSlot
     var probePrepareSlot by remember { mutableStateOf(false) }
     var probeResult by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
@@ -398,10 +399,11 @@ fun WatchFaceScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Send D1 08 pre-info (off: fw 15 bit=0)",
+                    text = "Send D1 08 pre-info (unsupported on fw 15 — keep OFF)",
                     color = TextSecondary,
-                    fontSize = 10.5.sp,
-                    fontFamily = FontFamily.Monospace
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.weight(1f)
                 )
                 Switch(
                     checked = sendD1SetFileInfo,
@@ -464,6 +466,33 @@ fun WatchFaceScreen(
                 }
             }
             Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "FastLZ blk:",
+                    color = TextSecondary,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+                StudioToggleChip(
+                    label = "1024 B (ID206)",
+                    selected = fastLzBlockSize == 1024,
+                    accent = AccentGreen,
+                    modifier = Modifier.weight(1f),
+                    onClick = { fastLzBlockSize = 1024 }
+                )
+                StudioToggleChip(
+                    label = "4096 B",
+                    selected = fastLzBlockSize == 4096,
+                    accent = AccentCyan,
+                    modifier = Modifier.weight(1f),
+                    onClick = { fastLzBlockSize = 4096 }
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = "Probe name (no data sent — safe D1 01 check):",
                 color = TextSecondary,
@@ -514,7 +543,7 @@ fun WatchFaceScreen(
                     scope.launch {
                         isWorking = true
                         val built = withContext(Dispatchers.IO) {
-                            NativeIwfBuilder.buildFromWatchFaceConfig(config)
+                            NativeIwfBuilder.buildFromWatchFaceConfig(config, blockSize = fastLzBlockSize)
                         }
                         val useBytes = if (d1Compression == 0x02) built.compressedIwfLz else built.rawIwf
                         val pName = when (probeNameMode) {
@@ -582,7 +611,7 @@ fun WatchFaceScreen(
                             color = if (selected) accent else SurfaceBorder
                         ),
                         modifier = Modifier
-                            .width(126.dp)
+                            .width(146.dp)
                             .clickable { config = preset }
                     ) {
                         Column(
@@ -847,7 +876,7 @@ fun WatchFaceScreen(
                     scope.launch {
                         isWorking = true
                         val res = withContext(Dispatchers.IO) {
-                            val bundle = NativeIwfBuilder.buildFromWatchFaceConfig(config)
+                            val bundle = NativeIwfBuilder.buildFromWatchFaceConfig(config, blockSize = fastLzBlockSize)
                             val saved = NativeIwfBuilder.saveBundleToDownloads(context, bundle)
                             saved.map { Triple(bundle, it.first, it.second) }
                         }
@@ -919,9 +948,9 @@ fun WatchFaceScreen(
                         }
                         Text(
                             "Builds a CloudDialMake-exact 240×280 native `iwf\\0` analog face (RAW\\0 RGB565 BE + 4bpp hands) and uploads with:\n" +
-                                "• fileType=0x${"%02X".format(d1FileType)}, comp=0x${"%02X".format(d1Compression)}, name=$pName\n" +
+                                "• fileType=0x${"%02X".format(d1FileType)}, comp=0x${"%02X".format(d1Compression)}, name=$pName, blk=${fastLzBlockSize}B\n" +
                                 "• targetSlot=${selectedTargetSlot.ifBlank { "(none)" }}\n\n" +
-                                "Run \"Safe D1 01 Probe\" first to confirm `D1 01 00`! Keep watch charged & close to phone. Never retry a failed D1 upload.",
+                                "Ensure a watch-face slot is free (D1 01 0E = full storage!) and D1 08 stays OFF on fw 15. Keep watch charged & close to phone.",
                             color = TextPrimary,
                             fontSize = 12.5.sp
                         )
@@ -933,7 +962,7 @@ fun WatchFaceScreen(
                                 scope.launch {
                                     isWorking = true
                                     val (pName, bytes) = withContext(Dispatchers.IO) {
-                                        val bundle = NativeIwfBuilder.buildFromWatchFaceConfig(config)
+                                        val bundle = NativeIwfBuilder.buildFromWatchFaceConfig(config, blockSize = fastLzBlockSize)
                                         val data = if (d1Compression == 0x02) bundle.compressedIwfLz else bundle.rawIwf
                                         val nm = when (probeNameMode) {
                                             0 -> "custom1.iwf.lz"
@@ -948,7 +977,7 @@ fun WatchFaceScreen(
                                     isWorking = false
                                     if (onFlashBytes != null) {
                                         val slot = selectedTargetSlot.ifBlank { installedDials.lastOrNull()?.name.orEmpty() }
-                                        actionMessage = "Flashing native $pName (${bytes.size} B, type=0x${"%02X".format(d1FileType)}, comp=0x${"%02X".format(d1Compression)})..." to false
+                                        actionMessage = "Flashing native $pName (${bytes.size} B, blk=${fastLzBlockSize}B, type=0x${"%02X".format(d1FileType)}, comp=0x${"%02X".format(d1Compression)})..." to false
                                         onFlashBytes(pName, bytes, slot, sendD1SetFileInfo, d1Compression, d1FileType)
                                     }
                                 }
@@ -1133,8 +1162,8 @@ fun WatchFaceScreen(
 
             Text(
                 text = "• Native format: CloudDialMake flat iwf\\0 + 40B TOC + RAW\\0 RGB565 BE\n" +
-                    "• FastLZ (.iwf.lz): 4B BE chunk len + level-2 block (D1 type=0x02)\n" +
-                    "• Safety: boAt Xtend V15 (ID206/207) returned D1 01 0E (ERROR_NULL) without HCI capture; keep watch charged & do NOT retry failed D1 sessions\n" +
+                    "• FastLZ (.iwf.lz): 4B BE chunk len + level-2, 1024 B default block (ID206/A200 — 4096 B triggered D1 02 10)\n" +
+                    "• Hardware note: Delete an existing face first if D1 01 0E appears (storage full → D1 01 00 once freed); keep D1 08 OFF on fw 15\n" +
                     "• Checksum: Additive u32 LE byte sum (NOT CRC32) • Batch ACK verified",
                 color = TextSecondary,
                 fontSize = 10.sp,
