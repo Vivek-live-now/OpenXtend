@@ -20,6 +20,7 @@ class WatchAudioPlayer {
 
     companion object {
         private const val TAG = "WatchAudioPlayer"
+        private const val LIVE_MONITOR_GAIN = 4.0f
     }
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
@@ -71,7 +72,8 @@ class WatchAudioPlayer {
             }
             val track = liveTrack ?: return
             try {
-                val pcm = AudioUtils.decodeToPcm16Le(payload, mode, liveAdpcmDecoder, liveMsbcDecoder)
+                val rawPcm = AudioUtils.decodeToPcm16Le(payload, mode, liveAdpcmDecoder, liveMsbcDecoder)
+                val pcm = AudioUtils.applyGainPcm16Le(rawPcm, LIVE_MONITOR_GAIN)
                 if (pcm.isNotEmpty() && track.playState == AudioTrack.PLAYSTATE_PLAYING) {
                     val written = track.write(pcm, 0, pcm.size, AudioTrack.WRITE_NON_BLOCKING)
                     if (written < 0) {

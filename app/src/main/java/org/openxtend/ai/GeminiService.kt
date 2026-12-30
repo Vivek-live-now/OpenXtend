@@ -11,6 +11,9 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 class GeminiService(private val context: Context) {
@@ -85,7 +88,11 @@ class GeminiService(private val context: Context) {
         }
 
         val base64Audio = Base64.encodeToString(audioBytes, Base64.NO_WRAP)
-        val promptInstruction = "The user spoke into their smartwatch microphone. Transcribe their question and answer it concisely in under 35 words for the watch screen."
+        val nowText = currentLocalDateTime()
+        val promptInstruction =
+            "The user spoke into their smartwatch microphone. Current local date and time: $nowText. " +
+            "Transcribe their question on one line starting with 'Heard: ', then on the next line answer it concisely in plain text (no markdown or asterisks, under 35 words) for the watch screen. " +
+            "Use the current local date and time above if asked about the time or date."
 
         var lastError: Exception? = null
         for (model in MODEL_CANDIDATES) {
@@ -103,7 +110,11 @@ class GeminiService(private val context: Context) {
     private fun queryModelText(modelName: String, apiKey: String, prompt: String): Result<String> {
         try {
             val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent?key=$apiKey"
-            val systemInstruction = "You are a concise tactical AI assistant for a smartwatch. Provide answers under 35 words, clear, high-contrast, easily readable on wrist. Prompt: "
+            val nowText = currentLocalDateTime()
+            val systemInstruction =
+                "You are a concise tactical AI assistant for a smartwatch. Current local date and time: $nowText. " +
+                "Provide plain-text answers (no markdown or asterisks) under 35 words, clear, high-contrast, easily readable on wrist. " +
+                "Use the current local date and time above if asked about the time or date. Prompt: "
 
             val jsonBody = JSONObject().apply {
                 val contents = JSONArray().apply {
@@ -136,16 +147,9 @@ class GeminiService(private val context: Context) {
                 return Result.failure(Exception("Gemini API Error ($modelName ${response.code}): $responseString"))
             }
 
-            val jsonResponse = JSONObject(responseString)
-            val candidates = jsonResponse.optJSONArray("candidates")
-            if (candidates != null && candidates.length() > 0) {
-                val firstCandidate = candidates.getJSONObject(0)
-                val content = firstCandidate.optJSONObject("content")
-                val parts = content?.optJSONArray("parts")
-                if (parts != null && parts.length() > 0) {
-                    val text = parts.getJSONObject(0).optString("text", "")
-                    return Result.success(text.trim())
-                }
+            val text = extractReplyText(responseString)
+            if (text != null) {
+                return Result.success(text)
             }
 
             return Result.failure(Exception("No response content from Gemini."))
@@ -203,21 +207,36 @@ class GeminiService(private val context: Context) {
                 return Result.failure(Exception("Gemini Audio Error ($modelName ${response.code}): $responseString"))
             }
 
-            val jsonResponse = JSONObject(responseString)
-            val candidates = jsonResponse.optJSONArray("candidates")
-            if (candidates != null && candidates.length() > 0) {
-                val firstCandidate = candidates.getJSONObject(0)
-                val content = firstCandidate.optJSONObject("content")
-                val parts = content?.optJSONArray("parts")
-                if (parts != null && parts.length() > 0) {
-                    val text = parts.getJSONObject(0).optString("text", "")
-                    return Result.success(text.trim())
-                }
+            val text = extractReplyText(responseString)
+            if (text != null) {
+                return Result.success(text)
             }
 
             return Result.failure(Exception("No response content from Gemini audio."))
         } catch (e: Exception) {
             return Result.failure(e)
         }
+    }
+
+    private fun currentLocalDateTime(): String {
+        return SimpleDateFormat("EEEE, yyyy-MM-dd hh:mm a z", Locale.getDefault()).format(Date())
+    }
+
+    private fun extractReplyText(responseString: String): String? {
+        val jsonResponse = JSONObject(responseString)
+        val candidates = jsonResponse.optJSONArray("candidates") ?: return null
+        if (candidates.length() == 0) return null
+        val parts = candidates.getJSONObject(0).optJSONObject("content")?.optJSONArray("parts") ?: return null
+        val sb = StringBuilder()
+        for (i in 0 until parts.length()) {
+            val part = parts.optJSONObject(i) ?: continue
+            if (part.optBoolean("thought", false)) continue
+            val chunk = part.optString("text", "")
+            if (chunk.isNotEmpty()) {
+                sb.append(chunk)
+            }
+        }
+        val result = sb.toString().trim()
+        return result.ifEmpty { null }
     }
 }

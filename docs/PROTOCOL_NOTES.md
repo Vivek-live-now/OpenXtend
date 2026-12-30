@@ -115,7 +115,7 @@ V3 0x001A (116 B frame, 102 B payload, crc=OK — full live capture from 91f0e46
 - **`03 35` conn-param prelude** replied `03 35 02 07` and `03 35 02 00` (matches official VeryFit capture).
 - **`D1 01` rejected cleanly with `D1 01 0E`** (`TX D1 01 FF 5C C3 01 00 02 "cyber_oled.iwf"` → `RX D1 01 0E`).
   - Per official `idoosmart/Flutter_GitBook` `IDODeviceErrorCode.md`, `0x0E` (14) = `ERROR_CODE_NULL` (or firmware-specific reject for non-native `IWF1`, filename/extension, or compression flag).
-  - Because `V3 0x001A` bytes `18..101` are all zero on `fw 15`, `D1 08` (`table17.support_send_original_size_D1_08`) is likely NOT required on this firmware.
+  - **Because `V3 0x001A` bytes `18..101` are all zero on `fw 15`, `D1 08` (`table17.support_send_original_size_D1_08`) is confirmed unsupported** (timed out with no ACK on `0x0AF7`).
 
 ### Alexa / Voice Status — **FULL `0x11` mSBC MIC STREAMING SOLVED & HARDWARE-VERIFIED! ✅**
 - **Camera-confirmed on real boAt Xtend (`84afc71`):**
@@ -130,7 +130,10 @@ V3 0x001A (116 B frame, 102 B payload, crc=OK — full live capture from 91f0e46
        - **16 kHz, mono, 8 subbands, 15 blocks, Loudness allocation, bitpool = 26**
        - **CRC-8 (poly `0x1D`, init `0x0F`) verified 6/6 exact matches** on real captured frames (`88-f1/f2`, `CD-f1/f2`, `D5-f1/f2`)!
        - **120 PCM16 samples (240 B, 7.5 ms) per frame** → decoded in pure Kotlin by `util/MsbcDecoder.kt`.
-  5. When speaking ends, watch displays **`Thinking...`** and emits **`[0AF7] 11 03 <lastSeq:u8> 01`** (retried every ~500 ms until phone sends **`11 08`** = `stopReceiveVoiceDataFromBle()`).
+  5. When speaking ends, watch displays **`Thinking...`** and emits **`[0AF7] 11 03 <lastSeq:u8> 01`** (retried every ~500 ms until phone sends **`[TX 0AF6] 11 08`** = `stopReceiveVoiceDataFromBle()`).
+  6. **Confirmed live (`623a8fe`):** watch ACKs `11 08` with **`[0AF7] 11 08 01`**, retries `11 03` ~4–5× more before stopping (handled cleanly via debounce), and emits `[0AF7] 07 40 05 00 00 00` on exit/timeout.
+  7. **End-to-end verified captures:** `96,786 B` (`1,698 × 57 B` pure mSBC frames, `12.735 s`, zero dropped bytes, clearly audible `"hello..."`, `Peak=2773 / 32767` ≈ 8.5% FS — OpenXtend now applies peak normalization up to `6×`) and `62,472 B` (`548 pkts`, `1,096` mSBC frames, `8.220 s`, `CRC-8 OK`, accurately transcribed by Gemini as `"What time it is?"`).
+  8. **Open item — watch-screen reply text:** `IDOV3SetVoiceReplyTxt` is referenced in `idoosmart` docs (not present in `Flutter_GitBook`'s `IDOAlexaEvt/` markdown directory), and its raw V3 command ID is not yet confirmed; `0x13 0x01` / `0x13 0x02` remain unverified on ID206.
 - **`0x12` / `0x13` exist in iDO's func-table schema, with different meanings than prior comments**:
   - `12 01` = `alexa_set_jump_sport_ui_12_01` (NOT watch mic start)
   - `12 21` = `alexa_set_easy_operate_12_21`

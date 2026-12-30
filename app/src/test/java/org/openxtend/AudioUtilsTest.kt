@@ -69,4 +69,34 @@ class AudioUtilsTest {
         assertTrue(AudioUtils.detectFormatHint(byteArrayOf(0x9C.toByte(), 0x01, 0x02, 0x03)).contains("SBC"))
         assertTrue(AudioUtils.detectFormatHint(ByteArray(32)).contains("0x00"))
     }
+
+    @Test
+    fun testNormalizePcm16LeBoostsQuietAudioWithoutClipping() {
+        // Peak = 2773 (~8.5% FS, matching real boAt Xtend mic recording)
+        val quiet = byteArrayOf(
+            0xD5.toByte(), 0x0A, // +2773
+            0x2B.toByte(), 0xF5.toByte() // -2773
+        )
+        val boosted = AudioUtils.normalizePcm16Le(quiet, targetPeak = 24000, maxGain = 6.0f)
+        val s0 = (boosted[1].toInt() shl 8) or (boosted[0].toInt() and 0xFF)
+        val s1 = (boosted[3].toInt() shl 8) or (boosted[2].toInt() and 0xFF)
+        assertEquals(2773 * 6, s0)
+        assertEquals(-2773 * 6, s1)
+    }
+
+    @Test
+    fun testNormalizePcm16LeLeavesSilenceAndHandlesIntMin() {
+        val silence = byteArrayOf(0x05, 0x00, 0xFB.toByte(), 0xFF.toByte())
+        assertArrayEquals(silence, AudioUtils.normalizePcm16Le(silence))
+
+        val extreme = byteArrayOf(0x00, 0x80.toByte(), 0xFF.toByte(), 0x7F)
+        val normalized = AudioUtils.normalizePcm16Le(extreme)
+        assertArrayEquals(extreme, normalized)
+
+        val clipped = AudioUtils.applyGainPcm16Le(byteArrayOf(0x00, 0x40, 0x00, 0xC0.toByte()), 4.0f)
+        val hi = (clipped[1].toInt() shl 8) or (clipped[0].toInt() and 0xFF)
+        val lo = (clipped[3].toInt() shl 8) or (clipped[2].toInt() and 0xFF)
+        assertEquals(32767, hi)
+        assertEquals(-32768, lo)
+    }
 }

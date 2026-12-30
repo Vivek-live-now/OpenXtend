@@ -170,6 +170,54 @@ object AudioUtils {
     }
 
     /**
+     * Apply fixed linear gain to 16-bit signed LE mono PCM with hard clamping to avoid wrap/overflow.
+     */
+    fun applyGainPcm16Le(pcm16Le: ByteArray, gain: Float): ByteArray {
+        val evenLen = pcm16Le.size and 1.inv()
+        if (evenLen == 0 || gain == 1.0f) return if (evenLen == pcm16Le.size) pcm16Le else pcm16Le.copyOf(evenLen)
+        val out = ByteArray(evenLen)
+        var i = 0
+        while (i < evenLen) {
+            val lo = pcm16Le[i].toInt() and 0xFF
+            val hi = pcm16Le[i + 1].toInt()
+            val sample = (hi shl 8) or lo
+            val scaled = (sample * gain).toInt().coerceIn(-32768, 32767)
+            out[i] = (scaled and 0xFF).toByte()
+            out[i + 1] = ((scaled shr 8) and 0xFF).toByte()
+            i += 2
+        }
+        return out
+    }
+
+    /**
+     * Peak-normalize quiet watch microphone PCM16 LE up to [targetPeak] with a [maxGain] ceiling.
+     * Leaves near-silence (< 64) untouched so background noise floor isn't boosted into hiss.
+     */
+    fun normalizePcm16Le(
+        pcm16Le: ByteArray,
+        targetPeak: Int = 24000,
+        maxGain: Float = 6.0f
+    ): ByteArray {
+        val evenLen = pcm16Le.size and 1.inv()
+        if (evenLen == 0) return ByteArray(0)
+        var peak = 0
+        var i = 0
+        while (i < evenLen) {
+            val lo = pcm16Le[i].toInt() and 0xFF
+            val hi = pcm16Le[i + 1].toInt()
+            val sample = (hi shl 8) or lo
+            val absSample = if (sample < 0) -sample else sample
+            if (absSample > peak) peak = absSample
+            i += 2
+        }
+        if (peak < 64 || peak >= targetPeak) {
+            return if (evenLen == pcm16Le.size) pcm16Le else pcm16Le.copyOf(evenLen)
+        }
+        val gain = (targetPeak.toFloat() / peak.toFloat()).coerceIn(1.0f, maxGain)
+        return applyGainPcm16Le(pcm16Le, gain)
+    }
+
+    /**
      * Compute normalized RMS level [0f..1f] from 16-bit LE PCM bytes for live level meter.
      */
     fun computePcm16LeRmsLevel(pcm16Le: ByteArray): Float {

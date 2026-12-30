@@ -1656,6 +1656,7 @@ class IdoBleManager(private val context: Context) {
             liveLevel = 0f,
             formatHint = "No audio captured yet",
             lastStatusNote = "Cleared capture buffer & logs",
+            lastGeminiReply = "",
             recentPackets = emptyList()
         )
     }
@@ -1696,6 +1697,10 @@ class IdoBleManager(private val context: Context) {
 
     fun setAudioStatusNote(note: String) {
         _audioDebugState.value = _audioDebugState.value.copy(lastStatusNote = note)
+    }
+
+    fun setLastGeminiReply(reply: String) {
+        _audioDebugState.value = _audioDebugState.value.copy(lastGeminiReply = reply)
     }
 
     fun buildAudioHexDump(): String {

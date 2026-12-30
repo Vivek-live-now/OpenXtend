@@ -118,6 +118,7 @@ data class WatchAudioDebugState(
     val decodeMode: AudioDecodeMode = AudioDecodeMode.MSBC,
     val headerSkipPerPacket: Int = 0,
     val lastStatusNote: String = "",
+    val lastGeminiReply: String = "",
     val recentPackets: List<AudioPacketLogEntry> = emptyList()
 )
 

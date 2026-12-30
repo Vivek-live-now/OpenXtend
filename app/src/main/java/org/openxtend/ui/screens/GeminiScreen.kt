@@ -821,6 +821,34 @@ private fun WatchAudioDebugCard(
                 }
             }
 
+            if (state.lastGeminiReply.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = SurfaceDark,
+                    border = CardDefaults.outlinedCardBorder().copy(brush = SolidColor(AccentCyan.copy(alpha = 0.6f))),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "GEMINI REPLY",
+                            color = AccentCyan,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Text(
+                            text = state.lastGeminiReply,
+                            color = TextPrimary,
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp
+                        )
+                    }
+                }
+            }
+
             if (state.lastStatusNote.isNotBlank()) {
                 Text(
                     text = state.lastStatusNote,

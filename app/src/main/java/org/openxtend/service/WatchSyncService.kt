@@ -157,7 +157,7 @@ class WatchSyncService : Service() {
             if (dbg.debugOnlyMode) {
                 android.util.Log.i("WatchSyncService", "Debug-only mode ON: captured ${audioBytes.size} B (${dbg.decodeMode.label}), skipping Gemini auto-send.")
             } else {
-                val pcm = AudioUtils.decodeToPcm16Le(audioBytes, dbg.decodeMode)
+                val pcm = AudioUtils.normalizePcm16Le(AudioUtils.decodeToPcm16Le(audioBytes, dbg.decodeMode))
                 sendAudioToGemini(pcm, sampleRate = dbg.sampleRate)
             }
         }
@@ -171,7 +171,7 @@ class WatchSyncService : Service() {
             return
         }
         audioPlayer.stopLiveStream()
-        val pcm = AudioUtils.decodeToPcm16Le(raw, dbg.decodeMode)
+        val pcm = AudioUtils.normalizePcm16Le(AudioUtils.decodeToPcm16Le(raw, dbg.decodeMode))
         if (pcm.isEmpty()) {
             bleManager.setAudioStatusNote("Decoded PCM buffer is empty")
             return
@@ -191,8 +191,8 @@ class WatchSyncService : Service() {
     fun sendLastCaptureToGemini() {
         val dbg = bleManager.audioDebugState.value
         val raw = bleManager.getCapturedRawBytes(dbg.headerSkipPerPacket)
-        val pcm = AudioUtils.decodeToPcm16Le(raw, dbg.decodeMode)
-        bleManager.setAudioStatusNote("Sending ${pcm.size} B PCM WAV to Gemini...")
+        val pcm = AudioUtils.normalizePcm16Le(AudioUtils.decodeToPcm16Le(raw, dbg.decodeMode))
+        bleManager.setAudioStatusNote("Sending ${pcm.size} B normalized PCM WAV to Gemini...")
         sendAudioToGemini(pcm, sampleRate = dbg.sampleRate)
     }
 
@@ -209,13 +209,16 @@ class WatchSyncService : Service() {
 
                 replyResult.onSuccess { answer ->
                     android.util.Log.i("WatchSyncService", "Gemini answered for watch: $answer")
-                    bleManager.setAudioStatusNote("Gemini replied: ${answer.take(60)}")
+                    bleManager.setLastGeminiReply(answer)
+                    bleManager.setAudioStatusNote("Gemini replied (${answer.length} chars)")
                     bleManager.pushVoiceResponse(answer)
                     bleManager.enqueueCommand(org.openxtend.ble.IdoPacketEncoder.buildAlexaState(0x00)) // Idle / Display answer
                 }.onFailure { err ->
-                    android.util.Log.e("WatchSyncService", "Gemini error: ${err.message}")
-                    bleManager.setAudioStatusNote("Gemini error: ${err.message?.take(60)}")
-                    bleManager.pushVoiceResponse("AI Error: ${err.message?.take(28)}")
+                    val errMsg = err.message ?: "Unknown error"
+                    android.util.Log.e("WatchSyncService", "Gemini error: $errMsg")
+                    bleManager.setLastGeminiReply("")
+                    bleManager.setAudioStatusNote("Gemini error: $errMsg")
+                    bleManager.pushVoiceResponse("AI Error: ${errMsg.take(28)}")
                     bleManager.enqueueCommand(org.openxtend.ble.IdoPacketEncoder.buildAlexaState(0x03)) // Error state
                 }
             } catch (e: Exception) {
@@ -233,7 +236,7 @@ class WatchSyncService : Service() {
                 return Result.failure(IllegalStateException("No captured audio bytes to save."))
             }
             val payload = if (asWav) {
-                val pcm = AudioUtils.decodeToPcm16Le(raw, dbg.decodeMode)
+                val pcm = AudioUtils.normalizePcm16Le(AudioUtils.decodeToPcm16Le(raw, dbg.decodeMode))
                 AudioUtils.wrapPcmToWav(pcm, sampleRate = dbg.sampleRate)
             } else {
                 // Save exact unmodified bytes when exporting RAW for reverse engineering
