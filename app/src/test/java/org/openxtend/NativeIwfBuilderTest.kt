@@ -170,6 +170,79 @@ class NativeIwfBuilderTest {
     }
 
     @Test
+    fun suggestUniqueDialNameAvoidsInstalledCollisionsAndHandlesExtensions() {
+        val installed = listOf(
+            "local_1", "local_2", "local_3", "local_4",
+            "custom1.iwf", "neko_1.iwf", "NEKO_2.IWF.LZ"
+        )
+        assertEquals(
+            "neko_3.iwf.lz",
+            NativeIwfBuilder.suggestUniqueDialName("Neko Peek", installed, ".iwf.lz")
+        )
+        assertEquals(
+            "solar_1.iwf",
+            NativeIwfBuilder.suggestUniqueDialName("Solar Amber", installed, ".iwf")
+        )
+        // Truncates long names cleanly (<= 8 chars stem + _1 + ext)
+        assertEquals(
+            "superlon_1.iwf.lz",
+            NativeIwfBuilder.suggestUniqueDialName("SuperLongDesignerWatchFace", emptyList(), ".iwf.lz")
+        )
+    }
+
+    @Test
+    fun buildDigitalBundleSupportsFullWidgetSetWithFgRenderOff() {
+        val bg = IntArray(24 * 28) { 0xFF1E1028.toInt() }
+        val prev = IntArray(16 * 18) { 0xFFFFD54F.toInt() }
+        val coloredGlyph = NativeIwfBuilder.encodeRawImage(
+            width = 4,
+            height = 6,
+            argbPixels = IntArray(24) { idx ->
+                if (idx % 2 == 0) 0xFFFFD54F.toInt() else 0x00000000
+            }
+        )
+        val iwfJson = """{"version":1,"clouddialversion":3,"preview":"preview.png","name":"neko_1","bkground":"bg.png","item":[""" +
+            listOf("hour", "min", "second", "apm", "date", "week", "step", "heartrate", "battery", "weather")
+                .joinToString(",") { type ->
+                    """{"widget":"custom","type":"$type","x":0,"y":0,"w":20,"h":12,"fgcolor":"0xFFFFFFFF","fgrender":"0x0","font":"f_$type","fontnum":2}"""
+                } + "]}"
+        val fontJson = """{"item":[{"name":"f_hour","bpp":16,"format":"png"}]}"""
+        val extras = listOf(
+            "num_h_0" to coloredGlyph,
+            "num_sec_0" to coloredGlyph,
+            "apm_am" to coloredGlyph,
+            "apm_pm" to coloredGlyph,
+            "num_date_10" to coloredGlyph,
+            "week_en_thur" to coloredGlyph,
+            "num_hr_0" to coloredGlyph,
+            "num_bat_10" to coloredGlyph,
+            "num_wx_10" to coloredGlyph
+        )
+        val bundle = NativeIwfBuilder.buildDigitalBundle(
+            baseName = "neko_1",
+            iwfJson = iwfJson,
+            fontJson = fontJson,
+            width = 24,
+            height = 28,
+            bgArgb = bg,
+            previewWidth = 16,
+            previewHeight = 18,
+            previewArgb = prev,
+            extraRawEntries = extras,
+            blockSize = 1024
+        )
+        assertEquals(4 + extras.size, bundle.fileCount)
+        assertTrue(iwfJson.contains("\"fgrender\":\"0x0\""))
+        assertTrue(iwfJson.contains("\"type\":\"heartrate\""))
+        assertTrue(iwfJson.contains("\"type\":\"battery\""))
+        assertTrue(iwfJson.contains("\"type\":\"weather\""))
+        assertTrue(iwfJson.contains("\"type\":\"second\""))
+        assertTrue(iwfJson.contains("\"type\":\"apm\""))
+        assertEquals(IwfFormatKind.NATIVE_IWF_FASTLZ, IdoBulkTransferManager.validateIwfContainer(bundle.compressedIwfLz).kind)
+        assertArrayEquals(bundle.rawIwf, FastLz.decompressBlocks(bundle.compressedIwfLz))
+    }
+
+    @Test
     fun describeD1ErrorReportsStorageFullAndChunkBlockHints() {
         val e0e = IdoBulkTransferManager.describeD1Error(0x01, 0x0E)
         assertTrue(e0e.contains("0x0E") && e0e.contains("FULL", ignoreCase = true))

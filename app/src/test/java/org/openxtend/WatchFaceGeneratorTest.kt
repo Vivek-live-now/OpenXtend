@@ -7,6 +7,7 @@ import org.junit.Test
 import org.openxtend.ble.IdoBulkTransferManager
 import org.openxtend.watchface.WatchFaceGenerator
 import org.openxtend.watchface.WatchFacePreset
+import org.openxtend.watchface.presetConfig
 import org.openxtend.watchface.presetConfigs
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
@@ -15,9 +16,9 @@ import java.nio.ByteOrder
 class WatchFaceGeneratorTest {
 
     @Test
-    fun testPresetConfigsContainFourDistinctOledDesigns() {
+    fun testPresetConfigsContainFiveDistinctOledDesigns() {
         val presets = presetConfigs()
-        assertEquals(4, presets.size)
+        assertEquals(5, presets.size)
         assertEquals(
             WatchFacePreset.entries.toSet(),
             presets.map { it.preset }.toSet()
@@ -41,7 +42,7 @@ class WatchFaceGeneratorTest {
 
     @Test
     fun testBuildIwfPackageHeaderMetadataAndCrc32() {
-        val config = presetConfigs().first().copy(
+        val config = presetConfig(WatchFacePreset.CYBER_OLED).copy(
             customLabel = "TEST \"OS\" \\ 1",
             name = "Cyber Test"
         )

@@ -14,7 +14,6 @@ import android.graphics.Typeface
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.charset.StandardCharsets
 import kotlin.math.cos
@@ -241,16 +240,40 @@ object NativeIwfBuilder {
     }
 
     /**
+     * Picks a short unique watch-face filename (e.g. `neko_1.iwf.lz`, `solar_2.iwf.lz`) that does
+     * not collide with any face currently installed on the watch (`V3 0x0006` strips `.lz` -> `.iwf`).
+     * Allows multiple custom watch faces to live side by side in the watch's extra dial slots!
+     */
+    fun suggestUniqueDialName(
+        baseName: String,
+        existingDialNames: Collection<String>,
+        extension: String = ".iwf.lz"
+    ): String {
+        val cleanBase = WatchFaceGenerator.sanitizeFileName(baseName)
+            .take(8)
+            .trim('_')
+            .ifBlank { "oxface" }
+        val taken = existingDialNames.map { it.lowercase().removeSuffix(".lz") }.toSet()
+        for (i in 1..99) {
+            val stem = "${cleanBase}_$i"
+            if ("$stem.iwf" !in taken) {
+                return "$stem$extension"
+            }
+        }
+        return "${cleanBase}_${System.currentTimeMillis() % 1000}$extension"
+    }
+
+    /**
      * Renders a native **240×280** (boAt Xtend ID206) dial matching the selected [WatchFaceStyle]:
-     * - [WatchFaceStyle.ANALOG_CLASSIC]: camera-verified `watch`/`time` hands (`h.png`, `m.png`, `ss.png`)
-     * - [WatchFaceStyle.DIGITAL_STACKED]: `witch2.iwf.lz`-exact stacked `hour`/`min` + `date`/`week`/`step`
-     * - [WatchFaceStyle.DIGITAL_CENTER]: centered `hour` : `min` + `date`/`week`/`step`
-     * - [WatchFaceStyle.HUD_TACTICAL]: tactical grid HUD with `hour` : `min` + `date`/`week`/`step`
+     * - [WatchFaceStyle.DESIGNER_SHOWCASE]: illustrated **Neko Peek** cyber-cat + 3D gradient digits + all live widgets
+     * - [WatchFaceStyle.ANALOG_CLASSIC]: camera-verified `watch`/`time` hands (`h.png`, `m.png`, `ss.png`) + optional live complications
+     * - [WatchFaceStyle.DIGITAL_STACKED]: `witch2.iwf.lz`-exact stacked `hour`/`min` + all enabled widgets
+     * - [WatchFaceStyle.DIGITAL_CENTER]: centered `hour` : `min` + all enabled widgets
+     * - [WatchFaceStyle.HUD_TACTICAL]: tactical grid HUD with `hour` : `min` + all enabled widgets
      *
-     * Every image asset uses `RAW\0` RGB565 BE (+ optional 4bpp alpha, high nibble = even pixel),
-     * matching `CloudDialMake` and real `witch2.iwf.lz` / `f283.iwf` captures.
-     * Digit/weekday glyphs use solid-white (`0xFFFF`) RGB planes + 4bpp alpha masks tinted by
-     * `fgcolor` (`"0xFFRRGGBB"`), matching both `witch2.iwf.lz` and `f283.iwf` byte-for-byte.
+     * Note (hardware-verified on boAt Xtend `fw 15`): firmware ignores `fgcolor` tinting on
+     * `format=0x85` glyphs and renders their RGB565 plane directly. Every glyph is therefore baked
+     * with real multi-color RGB565 gradients/glow/shadow and emitted with `"fgrender":"0x0"`.
      */
     fun buildFromWatchFaceConfig(
         config: WatchFaceConfig,
@@ -258,6 +281,7 @@ object NativeIwfBuilder {
     ): NativeIwfBundle {
         return when (config.style) {
             WatchFaceStyle.ANALOG_CLASSIC -> buildNativeAnalogFromConfig(config, blockSize)
+            WatchFaceStyle.DESIGNER_SHOWCASE,
             WatchFaceStyle.DIGITAL_STACKED,
             WatchFaceStyle.DIGITAL_CENTER,
             WatchFaceStyle.HUD_TACTICAL -> buildNativeDigitalFromConfig(config, blockSize)
@@ -315,285 +339,332 @@ object NativeIwfBuilder {
         val secondary = parseColorSafe(config.secondaryColorHex, Color.rgb(240, 244, 248))
         val bgTop = parseColorSafe(config.bgTopHex, Color.rgb(6, 10, 16))
         val bgBottom = parseColorSafe(config.bgBottomHex, Color.BLACK)
-        val primaryHex = toIwfHexColor(primary)
-        val secondaryHex = toIwfHexColor(secondary)
         val mutedColor = Color.rgb(139, 148, 158)
+        val heartRed = Color.rgb(255, 88, 110)
+
         val showDate = WatchFaceWidget.DATE in config.enabledWidgets
         val showSteps = WatchFaceWidget.STEPS in config.enabledWidgets
-        val label = config.customLabel.trim().take(14).uppercase().ifBlank { "OPENXTEND" }
+        val showHr = WatchFaceWidget.HEART_RATE in config.enabledWidgets
+        val showBattery = WatchFaceWidget.BATTERY in config.enabledWidgets
+        val showWeather = WatchFaceWidget.WEATHER in config.enabledWidgets
+        val showSeconds = config.showSeconds
+        val showAmPm = !config.is24Hour
+        val isDesigner = config.style == WatchFaceStyle.DESIGNER_SHOWCASE
+        val label = config.customLabel.trim().take(14).uppercase().ifBlank { if (isDesigner) "NEKO" else "OPENXTEND" }
 
         val bgBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bgBmp)
-        canvas.drawRect(
-            0f, 0f, w.toFloat(), h.toFloat(),
-            Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = LinearGradient(0f, 0f, 0f, h.toFloat(), bgTop, bgBottom, Shader.TileMode.CLAMP)
-            }
-        )
+        val boldMono = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
 
+        // Layout coordinates per style
         val digitW: Int
         val digitH: Int
-        val hourX: Int
-        val hourY: Int
-        val minX: Int
-        val minY: Int
-        val dateX: Int
-        val dateY: Int
-        val weekX: Int
-        val weekY: Int
-        val stepX: Int
-        val stepY: Int
+        val hourX: Int; val hourY: Int
+        val minX: Int; val minY: Int
+        val secX: Int; val secY: Int; val secW: Int; val secH: Int
+        val apmX: Int; val apmY: Int
+        val dateX: Int; val dateY: Int
+        val weekX: Int; val weekY: Int
+        val batX: Int; val batY: Int
+        val stepX: Int; val stepY: Int
+        val hrX: Int; val hrY: Int
+        val wxX: Int; val wxY: Int
         val previewHourPos: Pair<Float, Float>
         val previewMinPos: Pair<Float, Float>
         val previewTimeSize: Float
 
-        val boldMono = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
         when (config.style) {
-            WatchFaceStyle.DIGITAL_STACKED -> {
-                // Outer rounded accent bezel
-                canvas.drawRoundRect(
-                    RectF(8f, 8f, w - 8f, h - 8f),
-                    24f, 24f,
-                    Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        style = Paint.Style.STROKE
-                        strokeWidth = 2f
-                        color = Color.argb(85, Color.red(primary), Color.green(primary), Color.blue(primary))
-                    }
+            WatchFaceStyle.DESIGNER_SHOWCASE -> {
+                drawNekoPeekArtwork(
+                    canvas = canvas,
+                    width = w,
+                    height = h,
+                    primary = primary,
+                    secondary = secondary,
+                    bgTop = bgTop,
+                    bgBottom = bgBottom,
+                    label = label,
+                    showSteps = showSteps,
+                    showHr = showHr,
+                    showBattery = showBattery,
+                    showWeather = showWeather
                 )
-                // Divider pill between stacked HH and MM
+                digitW = 38; digitH = 58
+                hourX = 18; hourY = 48
+                minX = 108; minY = 48
+                secX = 192; secY = 74; secW = 14; secH = 22
+                apmX = 192; apmY = 52
+                dateX = 18; dateY = 14
+                weekX = 86; weekY = 14
+                batX = 176; batY = 14
+                stepX = 36; stepY = 236
+                hrX = 114; hrY = 236
+                wxX = 184; wxY = 236
+                previewHourPos = 56f to 95f
+                previewMinPos = 146f to 95f
+                previewTimeSize = 44f
+            }
+
+            WatchFaceStyle.DIGITAL_STACKED -> {
+                drawBgGradient(canvas, w, h, bgTop, bgBottom)
                 canvas.drawRoundRect(
-                    RectF(cx - 38f, 129f, cx + 38f, 132f),
-                    2f, 2f,
+                    RectF(8f, 8f, w - 8f, h - 8f), 24f, 24f,
                     Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = Color.argb(145, Color.red(primary), Color.green(primary), Color.blue(primary))
+                        style = Paint.Style.STROKE; strokeWidth = 2f
+                        color = withAlpha(primary, 95)
                     }
                 )
                 if (showSteps) {
-                    canvas.drawText(
-                        "STEPS",
-                        cx,
-                        227f,
-                        labelPaint(10f, mutedColor, boldMono, 0.14f)
-                    )
+                    canvas.drawLine(16f, 64f, 16f, 184f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        strokeWidth = 3f; strokeCap = Paint.Cap.ROUND; color = withAlpha(primary, 55)
+                    })
+                    canvas.drawLine(16f, 108f, 16f, 184f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        strokeWidth = 3f; strokeCap = Paint.Cap.ROUND; color = primary
+                    })
                 }
-                canvas.drawText(
-                    label,
-                    cx,
-                    262f,
-                    labelPaint(11f, Color.argb(210, Color.red(primary), Color.green(primary), Color.blue(primary)), boldMono, 0.14f)
+                canvas.drawRoundRect(
+                    RectF(cx - 38f, 127f, cx + 38f, 130f), 2f, 2f,
+                    Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(primary, 160) }
                 )
-                digitW = 60
-                digitH = 74
-                hourX = 60
-                hourY = 50
-                minX = 60
-                minY = 138
-                dateX = 24
-                dateY = 22
-                weekX = 166
-                weekY = 22
-                stepX = 76
-                stepY = 230
-                previewHourPos = 120f to 114f
-                previewMinPos = 120f to 202f
-                previewTimeSize = 72f
+                if (showSeconds) {
+                    val pill = RectF(186f, 152f, 224f, 184f)
+                    canvas.drawRoundRect(pill, 6f, 6f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(18, 24, 34) })
+                    canvas.drawRoundRect(pill, 6f, 6f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        style = Paint.Style.STROKE; strokeWidth = 1.2f; color = withAlpha(primary, 150)
+                    })
+                }
+                if (showSteps) drawFootprintIcon(canvas, 28f, 224f, primary)
+                if (showHr) drawHeartIcon(canvas, 102f, 224f, heartRed)
+                if (showWeather) drawSunIcon(canvas, 174f, 224f, secondary)
+                if (showBattery) drawMiniBatteryFrame(canvas, 166f, 20f, secondary)
+                canvas.drawText(label, cx, 263f, labelPaint(10.5f, withAlpha(primary, 215), boldMono, 0.14f))
+
+                digitW = 54; digitH = 68
+                hourX = 56; hourY = 52
+                minX = 56; minY = 138
+                secX = 191; secY = 157; secW = 14; secH = 22
+                apmX = 188; apmY = 82
+                dateX = 22; dateY = 16
+                weekX = 90; weekY = 16
+                batX = 184; batY = 16
+                stepX = 40; stepY = 216
+                hrX = 114; hrY = 216
+                wxX = 186; wxY = 216
+                previewHourPos = 110f to 110f
+                previewMinPos = 110f to 196f
+                previewTimeSize = 66f
             }
 
             WatchFaceStyle.DIGITAL_CENTER -> {
-                // Concentric OLED ring
+                drawBgGradient(canvas, w, h, bgTop, bgBottom)
                 canvas.drawCircle(
-                    cx, h / 2f, 108f,
+                    cx, h / 2f - 4f, 108f,
                     Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        style = Paint.Style.STROKE
-                        strokeWidth = 2.5f
-                        color = Color.argb(110, Color.red(primary), Color.green(primary), Color.blue(primary))
+                        style = Paint.Style.STROKE; strokeWidth = 2.5f; color = withAlpha(primary, 110)
                     }
                 )
-                canvas.drawText(
-                    label,
-                    cx,
-                    50f,
-                    labelPaint(11f, Color.argb(220, Color.red(primary), Color.green(primary), Color.blue(primary)), boldMono, 0.18f)
-                )
-                // Crisp ':' colon between HH and MM
+                canvas.drawText(label, cx, 46f, labelPaint(10.5f, withAlpha(primary, 220), boldMono, 0.18f))
                 val colonPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = secondary }
-                canvas.drawCircle(cx, 128f, 4f, colonPaint)
-                canvas.drawCircle(cx, 152f, 4f, colonPaint)
-                if (showSteps) {
-                    canvas.drawText("STEPS", cx, 198f, labelPaint(10f, mutedColor, boldMono, 0.14f))
-                }
-                digitW = 42
-                digitH = 62
-                hourX = 26
-                hourY = 109
-                minX = 130
-                minY = 109
-                dateX = 68
-                dateY = 74
-                weekX = 128
-                weekY = 74
-                stepX = 76
-                stepY = 202
-                previewHourPos = 68f to 162f
-                previewMinPos = 172f to 162f
-                previewTimeSize = 54f
+                canvas.drawCircle(cx, 126f, 4f, colonPaint)
+                canvas.drawCircle(cx, 148f, 4f, colonPaint)
+                if (showSteps) drawFootprintIcon(canvas, 34f, 206f, primary)
+                if (showHr) drawHeartIcon(canvas, 112f, 206f, heartRed)
+                if (showWeather) drawSunIcon(canvas, 174f, 206f, secondary)
+                if (showBattery) drawMiniBatteryFrame(canvas, 96f, 232f, primary)
+
+                digitW = 40; digitH = 60
+                hourX = 30; hourY = 108
+                minX = 130; minY = 108
+                secX = 106; secY = 172; secW = 14; secH = 20
+                apmX = 152; apmY = 172
+                dateX = 64; dateY = 66
+                weekX = 128; weekY = 66
+                batX = 114; batY = 228
+                stepX = 46; stepY = 198
+                hrX = 124; hrY = 198
+                wxX = 186; wxY = 198
+                previewHourPos = 70f to 160f
+                previewMinPos = 170f to 160f
+                previewTimeSize = 52f
             }
 
             else -> { // HUD_TACTICAL
+                drawBgGradient(canvas, w, h, bgTop, bgBottom)
                 val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.argb(26, Color.red(primary), Color.green(primary), Color.blue(primary))
-                    strokeWidth = 1f
+                    color = withAlpha(primary, 28); strokeWidth = 1f
                 }
                 var gx = 20f
-                while (gx < w) {
-                    canvas.drawLine(gx, 0f, gx, h.toFloat(), gridPaint)
-                    gx += 20f
-                }
+                while (gx < w) { canvas.drawLine(gx, 0f, gx, h.toFloat(), gridPaint); gx += 20f }
                 var gy = 20f
-                while (gy < h) {
-                    canvas.drawLine(0f, gy, w.toFloat(), gy, gridPaint)
-                    gy += 20f
+                while (gy < h) { canvas.drawLine(0f, gy, w.toFloat(), gy, gridPaint); gy += 20f }
+                val bp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE; strokeWidth = 3f; color = primary
                 }
-                // Tactical corner L-brackets
-                val bracketPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    style = Paint.Style.STROKE
-                    strokeWidth = 3f
-                    color = primary
-                }
-                val b = 22f
-                val m = 10f
-                canvas.drawLine(m, m, m + b, m, bracketPaint)
-                canvas.drawLine(m, m, m, m + b, bracketPaint)
-                canvas.drawLine(w - m, m, w - m - b, m, bracketPaint)
-                canvas.drawLine(w - m, m, w - m, m + b, bracketPaint)
-                canvas.drawLine(m, h - m, m + b, h - m, bracketPaint)
-                canvas.drawLine(m, h - m, m, h - m - b, bracketPaint)
-                canvas.drawLine(w - m, h - m, w - m - b, h - m, bracketPaint)
-                canvas.drawLine(w - m, h - m, w - m, h - m - b, bracketPaint)
+                val b = 22f; val m = 10f
+                canvas.drawLine(m, m, m + b, m, bp); canvas.drawLine(m, m, m, m + b, bp)
+                canvas.drawLine(w - m, m, w - m - b, m, bp); canvas.drawLine(w - m, m, w - m, m + b, bp)
+                canvas.drawLine(m, h - m, m + b, h - m, bp); canvas.drawLine(m, h - m, m, h - m - b, bp)
+                canvas.drawLine(w - m, h - m, w - m - b, h - m, bp); canvas.drawLine(w - m, h - m, w - m, h - m - b, bp)
 
-                // Top header label
-                canvas.drawText(
-                    label,
-                    24f,
-                    36f,
-                    labelPaint(12f, primary, boldMono, 0.10f).apply { textAlign = Paint.Align.LEFT }
-                )
-                // Time card frame
-                val timeRect = RectF(16f, 88f, w - 16f, 178f)
-                canvas.drawRoundRect(
-                    timeRect, 12f, 12f,
-                    Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(170, 12, 18, 24) }
-                )
-                canvas.drawRoundRect(
-                    timeRect, 12f, 12f,
-                    Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        style = Paint.Style.STROKE
-                        strokeWidth = 1.5f
-                        color = Color.argb(150, Color.red(primary), Color.green(primary), Color.blue(primary))
-                    }
-                )
+                canvas.drawText(label, 22f, 34f, labelPaint(12f, primary, boldMono, 0.10f).apply { textAlign = Paint.Align.LEFT })
+                if (showBattery) drawMiniBatteryFrame(canvas, 166f, 25f, primary)
+
+                // Framed time card
+                val timeRect = RectF(16f, 78f, w - 16f, 162f)
+                canvas.drawRoundRect(timeRect, 12f, 12f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(175, 12, 18, 24) })
+                canvas.drawRoundRect(timeRect, 12f, 12f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE; strokeWidth = 1.5f; color = withAlpha(primary, 165)
+                })
                 val colonPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = secondary }
-                canvas.drawCircle(cx, 122f, 4f, colonPaint)
-                canvas.drawCircle(cx, 146f, 4f, colonPaint)
+                canvas.drawCircle(98f, 110f, 3.5f, colonPaint)
+                canvas.drawCircle(98f, 132f, 3.5f, colonPaint)
 
-                // Bottom telemetry frame
-                if (showSteps) {
-                    val stepRect = RectF(28f, 198f, w - 28f, 250f)
-                    canvas.drawRoundRect(
-                        stepRect, 10f, 10f,
-                        Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(160, 12, 18, 24) }
-                    )
-                    canvas.drawRoundRect(
-                        stepRect, 10f, 10f,
-                        Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                            style = Paint.Style.STROKE
-                            strokeWidth = 1f
-                            color = Color.argb(95, Color.red(primary), Color.green(primary), Color.blue(primary))
-                        }
-                    )
-                    canvas.drawText("STEPS", cx, 216f, labelPaint(10f, mutedColor, boldMono, 0.16f))
+                // 2x2 HUD telemetry cards
+                val cardFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(170, 12, 18, 24) }
+                val cardStroke1 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE; strokeWidth = 1f; color = withAlpha(primary, 120)
                 }
-                digitW = 42
-                digitH = 62
-                hourX = 26
-                hourY = 102
-                minX = 130
-                minY = 102
-                dateX = 22
-                dateY = 58
-                weekX = 166
-                weekY = 58
-                stepX = 76
-                stepY = 222
-                previewHourPos = 68f to 156f
-                previewMinPos = 172f to 156f
-                previewTimeSize = 54f
+                val cardStroke2 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE; strokeWidth = 1f; color = withAlpha(secondary, 120)
+                }
+                val r1 = RectF(16f, 174f, 116f, 214f)
+                val r2 = RectF(124f, 174f, 224f, 214f)
+                val r3 = RectF(16f, 222f, 116f, 260f)
+                val r4 = RectF(124f, 222f, 224f, 260f)
+                if (showSteps) {
+                    canvas.drawRoundRect(r1, 8f, 8f, cardFill); canvas.drawRoundRect(r1, 8f, 8f, cardStroke1)
+                    canvas.drawText("STEPS", 24f, 190f, labelPaint(8.5f, mutedColor, boldMono, 0.08f).apply { textAlign = Paint.Align.LEFT })
+                }
+                if (showHr) {
+                    canvas.drawRoundRect(r2, 8f, 8f, cardFill); canvas.drawRoundRect(r2, 8f, 8f, cardStroke2)
+                    drawHeartIcon(canvas, 138f, 186f, heartRed)
+                    canvas.drawText("BPM", 148f, 190f, labelPaint(8.5f, mutedColor, boldMono, 0.08f).apply { textAlign = Paint.Align.LEFT })
+                }
+                if (showWeather) {
+                    canvas.drawRoundRect(r3, 8f, 8f, cardFill); canvas.drawRoundRect(r3, 8f, 8f, cardStroke2)
+                    canvas.drawText("TEMP", 24f, 237f, labelPaint(8.5f, mutedColor, boldMono, 0.08f).apply { textAlign = Paint.Align.LEFT })
+                }
+                if (showBattery) {
+                    canvas.drawRoundRect(r4, 8f, 8f, cardFill); canvas.drawRoundRect(r4, 8f, 8f, cardStroke1)
+                    canvas.drawText("PWR", 132f, 237f, labelPaint(8.5f, mutedColor, boldMono, 0.08f).apply { textAlign = Paint.Align.LEFT })
+                }
+
+                digitW = 36; digitH = 54
+                hourX = 22; hourY = 94
+                minX = 104; minY = 94
+                secX = 184; secY = 114; secW = 14; secH = 22
+                apmX = 182; apmY = 88
+                dateX = 20; dateY = 50
+                weekX = 166; weekY = 50
+                batX = 168; batY = 238
+                stepX = 56; stepY = 192
+                hrX = 172; hrY = 192
+                wxX = 62; wxY = 238
+                previewHourPos = 58f to 142f
+                previewMinPos = 140f to 142f
+                previewTimeSize = 44f
             }
         }
 
-        // Build white+alpha RAW\0 glyph sets (tinted by firmware using fgcolor, matching witch2.iwf.lz)
+        // Bake REAL RGB565 vertical-gradient glyphs (fw 15 ignores fgcolor tinting!)
+        val pTop = lightenColor(primary, 0.35f)
+        val pBot = darkenColor(primary, 0.14f)
+        val sTop = lightenColor(secondary, 0.25f)
+        val sBot = darkenColor(secondary, 0.10f)
+        val glowH = if (isDesigner) withAlpha(primary, 130) else 0
+        val glowM = if (isDesigner) withAlpha(secondary, 115) else 0
+        val shadow = if (isDesigner) Color.rgb(26, 8, 18) else Color.argb(170, 0, 0, 0)
+
         val extraEntries = mutableListOf<Pair<String, ByteArray>>()
         val fontItems = mutableListOf<String>()
+        val items = mutableListOf<String>()
 
-        fontItems.add("""{"name":"num_big","bpp":16,"format":"png"}""")
+        fontItems.add("""{"name":"num_h","bpp":16,"format":"png"}""")
         for (d in 0..9) {
-            extraEntries.add("num_big_$d" to renderWhiteGlyphRaw(d.toString(), digitW, digitH, digitH * 0.94f, boldMono))
+            extraEntries.add("num_h_$d" to renderColoredGlyphRaw(d.toString(), digitW, digitH, digitH * 0.90f, boldMono, pTop, pBot, shadow, glowH))
+        }
+        fontItems.add("""{"name":"num_m","bpp":16,"format":"png"}""")
+        for (d in 0..9) {
+            extraEntries.add("num_m_$d" to renderColoredGlyphRaw(d.toString(), digitW, digitH, digitH * 0.90f, boldMono, sTop, sBot, shadow, glowM))
         }
 
-        val smDigitW = 12
-        val smDigitH = 18
-        val weekW = 48
-        val weekH = 18
-        if (showDate || showSteps) {
-            fontItems.add("""{"name":"num_sm","bpp":16,"format":"png"}""")
+        items.add("""{"widget":"custom","type":"hour","x":$hourX,"y":$hourY,"w":${digitW * 2},"h":$digitH,"fgcolor":"0xFFFFFFFF","fgrender":"0x0","align":"left","font":"num_h","fontnum":10}""")
+        items.add("""{"widget":"custom","type":"min","x":$minX,"y":$minY,"w":${digitW * 2},"h":$digitH,"fgcolor":"0xFFFFFFFF","fgrender":"0x0","align":"left","font":"num_m","fontnum":10}""")
+
+        if (showSeconds) {
+            fontItems.add("""{"name":"num_sec","bpp":16,"format":"png"}""")
             for (d in 0..9) {
-                extraEntries.add("num_sm_$d" to renderWhiteGlyphRaw(d.toString(), smDigitW, smDigitH, 16f, boldMono))
+                extraEntries.add("num_sec_$d" to renderColoredGlyphRaw(d.toString(), secW, secH, secH * 0.85f, boldMono, pTop, pBot, shadow, 0))
             }
-            if (showDate) {
-                // f283.iwf uses glyph index 10 as date separator
-                extraEntries.add("num_sm_10" to renderWhiteGlyphRaw("/", 10, smDigitH, 16f, boldMono))
-            }
+            items.add("""{"widget":"custom","type":"second","x":$secX,"y":$secY,"w":${secW * 2},"h":$secH,"fgcolor":"0xFFFFFFFF","fgrender":"0x0","align":"center","font":"num_sec","fontnum":10}""")
         }
 
+        if (showAmPm) {
+            fontItems.add("""{"name":"apm","bpp":16,"format":"png"}""")
+            extraEntries.add("apm_am" to renderColoredGlyphRaw("AM", 28, 16, 12.5f, boldMono, pTop, pBot, shadow, 0))
+            extraEntries.add("apm_pm" to renderColoredGlyphRaw("PM", 28, 16, 12.5f, boldMono, sTop, sBot, shadow, 0))
+            items.add("""{"widget":"custom","type":"apm","x":$apmX,"y":$apmY,"w":28,"h":16,"fgcolor":"0xFFFFFFFF","fgrender":"0x0","align":"center","font":"apm","fontnum":2}""")
+        }
+
+        val smW = 10; val smH = 16
         if (showDate) {
+            fontItems.add("""{"name":"num_date","bpp":16,"format":"png"}""")
+            for (d in 0..9) {
+                extraEntries.add("num_date_$d" to renderColoredGlyphRaw(d.toString(), smW, smH, 13.5f, boldMono, sTop, sBot, shadow, 0))
+            }
+            extraEntries.add("num_date_10" to renderColoredGlyphRaw("/", 8, smH, 13.5f, boldMono, sTop, sBot, shadow, 0))
+            items.add("""{"widget":"custom","type":"date","x":$dateX,"y":$dateY,"w":50,"h":$smH,"fgcolor":"0xFFFFFFFF","fgrender":"0x0","align":"left","style":1,"font":"num_date","fontnum":11}""")
+
             fontItems.add("""{"name":"week","bpp":16,"format":"png"}""")
             val days = listOf(
-                "week_en_sun" to "SUN",
-                "week_en_mon" to "MON",
-                "week_en_tue" to "TUE",
-                "week_en_wed" to "WED",
-                "week_en_thur" to "THU",
-                "week_en_fri" to "FRI",
+                "week_en_sun" to "SUN", "week_en_mon" to "MON", "week_en_tue" to "TUE",
+                "week_en_wed" to "WED", "week_en_thur" to "THU", "week_en_fri" to "FRI",
                 "week_en_sat" to "SAT"
             )
             for ((entryName, labelText) in days) {
-                extraEntries.add(entryName to renderWhiteGlyphRaw(labelText, weekW, weekH, 14f, boldMono))
+                extraEntries.add(entryName to renderColoredGlyphRaw(labelText, 40, smH, 13f, boldMono, pTop, pBot, shadow, 0))
             }
+            items.add("""{"widget":"custom","type":"week","x":$weekX,"y":$weekY,"w":40,"h":$smH,"fgcolor":"0xFFFFFFFF","fgrender":"0x0","align":"left","style":0,"font":"week","fontnum":7}""")
         }
 
-        val items = mutableListOf<String>()
-        items.add(
-            """{"widget":"custom","type":"hour","x":$hourX,"y":$hourY,"w":${digitW * 2},"h":$digitH,"fgcolor":"$primaryHex","font":"num_big","fontnum":10}"""
-        )
-        items.add(
-            """{"widget":"custom","type":"min","x":$minX,"y":$minY,"w":${digitW * 2},"h":$digitH,"fgcolor":"$secondaryHex","font":"num_big","fontnum":10}"""
-        )
-        if (showDate) {
-            items.add(
-                """{"widget":"custom","type":"date","x":$dateX,"y":$dateY,"w":58,"h":$smDigitH,"fgcolor":"$secondaryHex","fgrender":"$secondaryHex","align":"left","style":1,"font":"num_sm","fontnum":11}"""
-            )
-            items.add(
-                """{"widget":"custom","type":"week","x":$weekX,"y":$weekY,"w":$weekW,"h":$weekH,"fgcolor":"$primaryHex","fgrender":"$primaryHex","align":"left","style":0,"font":"week","fontnum":7}"""
-            )
-        }
         if (showSteps) {
-            items.add(
-                """{"widget":"custom","type":"step","x":$stepX,"y":$stepY,"w":88,"h":$smDigitH,"fgcolor":"$primaryHex","align":"center","font":"num_sm","fontnum":10}"""
-            )
+            fontItems.add("""{"name":"num_step","bpp":16,"format":"png"}""")
+            for (d in 0..9) {
+                extraEntries.add("num_step_$d" to renderColoredGlyphRaw(d.toString(), smW, smH, 13.5f, boldMono, pTop, pBot, shadow, 0))
+            }
+            items.add("""{"widget":"custom","type":"step","x":$stepX,"y":$stepY,"w":52,"h":$smH,"fgcolor":"0xFFFFFFFF","fgrender":"0x0","align":"left","font":"num_step","fontnum":10}""")
+        }
+
+        if (showHr) {
+            val hrTop = lightenColor(heartRed, 0.25f)
+            val hrBot = darkenColor(heartRed, 0.10f)
+            fontItems.add("""{"name":"num_hr","bpp":16,"format":"png"}""")
+            for (d in 0..9) {
+                extraEntries.add("num_hr_$d" to renderColoredGlyphRaw(d.toString(), smW, smH, 13.5f, boldMono, hrTop, hrBot, shadow, 0))
+            }
+            items.add("""{"widget":"custom","type":"heartrate","x":$hrX,"y":$hrY,"w":38,"h":$smH,"fgcolor":"0xFFFFFFFF","fgrender":"0x0","align":"left","font":"num_hr","fontnum":10}""")
+        }
+
+        if (showBattery) {
+            fontItems.add("""{"name":"num_bat","bpp":16,"format":"png"}""")
+            for (d in 0..9) {
+                extraEntries.add("num_bat_$d" to renderColoredGlyphRaw(d.toString(), smW, smH, 13.5f, boldMono, pTop, pBot, shadow, 0))
+            }
+            extraEntries.add("num_bat_10" to renderColoredGlyphRaw("%", 12, smH, 13f, boldMono, pTop, pBot, shadow, 0))
+            items.add("""{"widget":"custom","type":"battery","x":$batX,"y":$batY,"w":46,"h":$smH,"fgcolor":"0xFFFFFFFF","fgrender":"0x0","align":"right","font":"num_bat","fontnum":11}""")
+        }
+
+        if (showWeather) {
+            fontItems.add("""{"name":"num_wx","bpp":16,"format":"png"}""")
+            for (d in 0..9) {
+                extraEntries.add("num_wx_$d" to renderColoredGlyphRaw(d.toString(), smW, smH, 13.5f, boldMono, sTop, sBot, shadow, 0))
+            }
+            extraEntries.add("num_wx_10" to renderColoredGlyphRaw("°", 10, smH, 14f, boldMono, sTop, sBot, shadow, 0))
+            items.add("""{"widget":"custom","type":"weather","x":$wxX,"y":$wxY,"w":40,"h":$smH,"fgcolor":"0xFFFFFFFF","fgrender":"0x0","align":"left","font":"num_wx","fontnum":11}""")
         }
 
         val iwfJson =
-            """{"version":1,"clouddialversion":3,"preview":"preview.png","name":"$safeName","author":"OpenXtend","description":"ID206","deviceId":"ID206","bluetooth":false,"disturb":false,"battery":false,"environment":"Production","bkground":"bg.png","item":[${items.joinToString(",")}]}"""
+            """{"version":1,"clouddialversion":3,"preview":"preview.png","name":"$safeName","author":"OpenXtend","description":"ID206","deviceId":"ID206","bluetooth":false,"disturb":false,"battery":$showBattery,"environment":"Production","bkground":"bg.png","item":[${items.joinToString(",")}]}"""
         val fontJson = """{"item":[${fontItems.joinToString(",")}]}"""
 
         // Render preview thumbnail (sample 10:08)
@@ -601,13 +672,16 @@ object NativeIwfBuilder {
         val pCanvas = Canvas(previewFull)
         pCanvas.drawText("10", previewHourPos.first, previewHourPos.second, labelPaint(previewTimeSize, primary, boldMono, 0.02f))
         pCanvas.drawText("08", previewMinPos.first, previewMinPos.second, labelPaint(previewTimeSize, secondary, boldMono, 0.02f))
+        if (showSeconds) pCanvas.drawText("36", secX + secW.toFloat(), secY + secH - 3f, labelPaint(16f, primary, boldMono, 0.02f))
+        if (showAmPm) pCanvas.drawText("AM", apmX + 14f, apmY + 12f, labelPaint(11f, primary, boldMono, 0.02f))
         if (showDate) {
-            pCanvas.drawText("12/30", dateX + 28f, dateY + 14f, labelPaint(13f, secondary, boldMono, 0.02f))
-            pCanvas.drawText("WED", weekX + 24f, weekY + 14f, labelPaint(13f, primary, boldMono, 0.04f))
+            pCanvas.drawText("12/30", dateX + 24f, dateY + 13f, labelPaint(12f, secondary, boldMono, 0.02f))
+            pCanvas.drawText("WED", weekX + 20f, weekY + 13f, labelPaint(12f, primary, boldMono, 0.03f))
         }
-        if (showSteps) {
-            pCanvas.drawText("6842", stepX + 44f, stepY + 15f, labelPaint(15f, primary, boldMono, 0.04f))
-        }
+        if (showSteps) pCanvas.drawText("6842", stepX + 22f, stepY + 13f, labelPaint(12f, primary, boldMono, 0.02f))
+        if (showHr) pCanvas.drawText("74", hrX + 14f, hrY + 13f, labelPaint(12f, heartRed, boldMono, 0.02f))
+        if (showBattery) pCanvas.drawText("86%", batX + 24f, batY + 13f, labelPaint(12f, primary, boldMono, 0.02f))
+        if (showWeather) pCanvas.drawText("24°", wxX + 18f, wxY + 13f, labelPaint(12f, secondary, boldMono, 0.02f))
         val previewBmp = Bitmap.createScaledBitmap(previewFull, PREVIEW_WIDTH, PREVIEW_HEIGHT, true)
         previewFull.recycle()
 
@@ -809,6 +883,349 @@ object NativeIwfBuilder {
         canvas.restore()
     }
 
+    /**
+     * Renders the flagship boutique-designer **Neko Peek** 240×280 background scene:
+     * starry twilight sky, glowing crescent moon, subtle skyline silhouette, floating sparkles,
+     * framed neon-gold time window, **adorable peeking cyber-cat** with expressive glossy golden
+     * eyes, rosy cheeks, whiskers & gripping paws over a warm carved wooden plank with brass rivets!
+     * Shared 1:1 between the in-app preview and the native watch `bg.png`.
+     */
+    internal fun drawNekoPeekArtwork(
+        canvas: Canvas,
+        width: Int,
+        height: Int,
+        primary: Int,
+        secondary: Int,
+        bgTop: Int,
+        bgBottom: Int,
+        label: String,
+        showSteps: Boolean,
+        showHr: Boolean,
+        showBattery: Boolean,
+        showWeather: Boolean
+    ) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val cx = w / 2f
+
+        // 1. Rich twilight plum-to-midnight sky gradient
+        canvas.drawRect(
+            0f, 0f, w, h,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(0f, 0f, 0f, h, bgTop, bgBottom, Shader.TileMode.CLAMP)
+            }
+        )
+        // Soft warm horizon ambient glow behind the cat
+        canvas.drawCircle(
+            cx, 178f, 118f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = android.graphics.RadialGradient(
+                    cx, 178f, 118f,
+                    intArrayOf(withAlpha(primary, 68), withAlpha(secondary, 26), Color.TRANSPARENT),
+                    floatArrayOf(0f, 0.52f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            }
+        )
+
+        // 2. Twinkling stars & crescent moon
+        val starPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(255, 245, 210) }
+        val stars = listOf(
+            24f to 118f to 1.6f, 44f to 136f to 1.1f, 198f to 124f to 1.8f,
+            218f to 144f to 1.2f, 176f to 116f to 1.0f, 58f to 156f to 1.4f,
+            208f to 170f to 1.5f, 30f to 166f to 1.2f, 188f to 152f to 1.1f
+        )
+        stars.forEach { (pos, r) ->
+            canvas.drawCircle(pos.first, pos.second, r, starPaint)
+        }
+        // Sparkle cross-stars
+        drawSparkle(canvas, 34f, 134f, 6f, primary)
+        drawSparkle(canvas, 206f, 132f, 7f, secondary)
+        drawSparkle(canvas, 184f, 170f, 4.5f, primary)
+
+        // Crescent moon (top-right behind time bezel)
+        canvas.drawCircle(198f, 146f, 14f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(primary, 215) })
+        canvas.drawCircle(192f, 142f, 13f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bgTop })
+
+        // 3. Framed translucent glass bezel for the 3D time digits
+        val glassRect = RectF(10f, 38f, w - 10f, 114f)
+        canvas.drawRoundRect(
+            glassRect, 18f, 18f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(0f, 38f, 0f, 114f, Color.argb(135, 36, 18, 46), Color.argb(165, 16, 8, 22), Shader.TileMode.CLAMP)
+            }
+        )
+        canvas.drawRoundRect(
+            glassRect, 18f, 18f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE; strokeWidth = 1.6f
+                shader = LinearGradient(0f, 38f, w, 114f, withAlpha(primary, 195), withAlpha(secondary, 175), Shader.TileMode.CLAMP)
+            }
+        )
+        // Glossy top edge highlight on glass bezel
+        canvas.drawLine(30f, 40f, w - 30f, 40f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(90, 255, 250, 230); strokeWidth = 1.2f
+        })
+        // Colon dots between HH and MM
+        canvas.drawCircle(101f, 68f, 3.6f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = primary })
+        canvas.drawCircle(101f, 88f, 3.6f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = secondary })
+
+        // 4. Cute Peeking Cyber-Cat rising behind the wooden plank!
+        val furDark = Color.rgb(34, 24, 42)
+        val furMid = Color.rgb(54, 38, 66)
+        val furRim = withAlpha(primary, 140)
+        val cheekColor = withAlpha(secondary, 155)
+        val earPink = Color.rgb(255, 138, 150)
+
+        // Left & right pointed ears
+        val leftEar = Path().apply {
+            moveTo(64f, 166f); lineTo(58f, 118f); lineTo(100f, 144f); close()
+        }
+        val rightEar = Path().apply {
+            moveTo(176f, 166f); lineTo(182f, 118f); lineTo(140f, 144f); close()
+        }
+        val furPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(cx, 118f, cx, 214f, furMid, furDark, Shader.TileMode.CLAMP)
+        }
+        canvas.drawPath(leftEar, furPaint)
+        canvas.drawPath(rightEar, furPaint)
+        // Rim light on ears
+        val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE; strokeWidth = 1.8f; color = furRim
+        }
+        canvas.drawPath(leftEar, rimPaint)
+        canvas.drawPath(rightEar, rimPaint)
+        // Inner pink ears
+        val pinkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(earPink, 200) }
+        canvas.drawPath(Path().apply { moveTo(68f, 158f); lineTo(64f, 129f); lineTo(92f, 146f); close() }, pinkPaint)
+        canvas.drawPath(Path().apply { moveTo(172f, 158f); lineTo(176f, 129f); lineTo(148f, 146f); close() }, pinkPaint)
+
+        // Fluffy round head peeking over plank
+        val headRect = RectF(56f, 136f, 184f, 232f)
+        canvas.drawOval(headRect, furPaint)
+        canvas.drawOval(headRect, rimPaint)
+
+        // Cute forehead tuft / cyber gem
+        canvas.drawPath(Path().apply { moveTo(116f, 142f); lineTo(120f, 134f); lineTo(124f, 142f); lineTo(120f, 148f); close() },
+            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = primary })
+
+        // Huge expressive glowing golden eyes!
+        val eyeGlow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(primary, 65) }
+        val eyeBase = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(0f, 158f, 0f, 190f, lightenColor(primary, 0.3f), darkenColor(primary, 0.1f), Shader.TileMode.CLAMP)
+        }
+        val pupilP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(20, 12, 24) }
+        val glintP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+
+        for (ex in listOf(92f, 148f)) {
+            canvas.drawCircle(ex, 174f, 19f, eyeGlow)
+            canvas.drawOval(RectF(ex - 16f, 157f, ex + 16f, 191f), eyeBase)
+            canvas.drawOval(RectF(ex - 7.5f, 160f, ex + 7.5f, 188f), pupilP)
+            canvas.drawCircle(ex - 5f, 165f, 4.2f, glintP)
+            canvas.drawCircle(ex + 5f, 178f, 2.0f, Paint(glintP).apply { alpha = 210 })
+        }
+        // Rosy blush cheeks
+        canvas.drawOval(RectF(63f, 186f, 83f, 196f), Paint(Paint.ANTI_ALIAS_FLAG).apply { color = cheekColor })
+        canvas.drawOval(RectF(157f, 186f, 177f, 196f), Paint(Paint.ANTI_ALIAS_FLAG).apply { color = cheekColor })
+        // Cute tiny nose & smile
+        canvas.drawPath(Path().apply { moveTo(116f, 190f); lineTo(124f, 190f); lineTo(120f, 195f); close() },
+            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = earPink })
+        val smileP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE; strokeWidth = 1.8f; strokeCap = Paint.Cap.ROUND; color = Color.rgb(255, 226, 200)
+        }
+        canvas.drawArc(RectF(110f, 191f, 120f, 200f), 0f, 160f, false, smileP)
+        canvas.drawArc(RectF(120f, 191f, 130f, 200f), 20f, 160f, false, smileP)
+        // Whiskers
+        val whiskP = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeWidth = 1.3f; strokeCap = Paint.Cap.ROUND; color = withAlpha(primary, 190) }
+        canvas.drawLine(64f, 184f, 36f, 178f, whiskP)
+        canvas.drawLine(62f, 190f, 34f, 192f, whiskP)
+        canvas.drawLine(176f, 184f, 204f, 178f, whiskP)
+        canvas.drawLine(178f, 190f, 206f, 192f, whiskP)
+
+        // 5. Warm carved wooden plank shelf (bottom tray!)
+        val plankTop = 204f
+        canvas.drawRect(
+            0f, plankTop, w, h,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(0f, plankTop, 0f, h, Color.rgb(122, 68, 36), Color.rgb(48, 24, 12), Shader.TileMode.CLAMP)
+            }
+        )
+        // Subtle wood-grain horizontal lines
+        val grainP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(42, 30, 12, 6); strokeWidth = 1.5f }
+        for (gy in listOf(214f, 224f, 238f, 254f, 268f)) {
+            canvas.drawLine(0f, gy, w, gy + if (gy.toInt() % 4 == 0) 2f else -1f, grainP)
+        }
+        // Highlight top lip of plank
+        canvas.drawLine(0f, plankTop, w, plankTop, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(186, 118, 66); strokeWidth = 2.6f
+        })
+        // Brass rivets on plank corners
+        for (rx in listOf(14f, w - 14f)) {
+            canvas.drawCircle(rx, 214f, 3.2f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(45, 22, 10) })
+            canvas.drawCircle(rx - 0.5f, 213.5f, 2.5f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = primary })
+        }
+
+        // Cute cat paws gripping over the wooden plank lip!
+        for (px in listOf(84f, 156f)) {
+            val pawRect = RectF(px - 14f, plankTop - 9f, px + 14f, plankTop + 13f)
+            canvas.drawOval(pawRect, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = furMid })
+            canvas.drawOval(pawRect, rimPaint)
+            // Toe-beans
+            canvas.drawCircle(px - 6f, plankTop + 4f, 2.4f, pinkPaint)
+            canvas.drawCircle(px, plankTop + 6f, 2.8f, pinkPaint)
+            canvas.drawCircle(px + 6f, plankTop + 4f, 2.4f, pinkPaint)
+        }
+
+        // Tiny designer telemetry pill tray carved into bottom plank
+        val trayRect = RectF(12f, 228f, w - 12f, 262f)
+        canvas.drawRoundRect(trayRect, 10f, 10f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(185, 18, 10, 14) })
+        canvas.drawRoundRect(trayRect, 10f, 10f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE; strokeWidth = 1.2f; color = withAlpha(primary, 130)
+        })
+        if (showSteps) drawFootprintIcon(canvas, 24f, 244f, primary)
+        if (showHr) drawHeartIcon(canvas, 102f, 244f, Color.rgb(255, 88, 110))
+        if (showWeather) drawSunIcon(canvas, 172f, 244f, secondary)
+        if (showBattery) drawMiniBatteryFrame(canvas, 158f, 19f, primary)
+
+        // Subtle label badge engraved under tray
+        canvas.drawText(
+            label,
+            cx,
+            274f,
+            labelPaint(9.5f, withAlpha(primary, 200), Typeface.create(Typeface.MONOSPACE, Typeface.BOLD), 0.24f)
+        )
+    }
+
+    private fun drawBgGradient(canvas: Canvas, w: Int, h: Int, bgTop: Int, bgBottom: Int) {
+        canvas.drawRect(
+            0f, 0f, w.toFloat(), h.toFloat(),
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(0f, 0f, 0f, h.toFloat(), bgTop, bgBottom, Shader.TileMode.CLAMP)
+            }
+        )
+    }
+
+    private fun drawSparkle(canvas: Canvas, cx: Float, cy: Float, r: Float, color: Int) {
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = withAlpha(color, 220) }
+        val path = Path().apply {
+            moveTo(cx, cy - r)
+            lineTo(cx + r * 0.28f, cy - r * 0.28f)
+            lineTo(cx + r, cy)
+            lineTo(cx + r * 0.28f, cy + r * 0.28f)
+            lineTo(cx, cy + r)
+            lineTo(cx - r * 0.28f, cy + r * 0.28f)
+            lineTo(cx - r, cy)
+            lineTo(cx - r * 0.28f, cy - r * 0.28f)
+            close()
+        }
+        canvas.drawPath(path, p)
+    }
+
+    private fun drawFootprintIcon(canvas: Canvas, cx: Float, cy: Float, color: Int) {
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color }
+        canvas.drawOval(RectF(cx - 4f, cy - 3f, cx + 1f, cy + 5f), p)
+        canvas.drawOval(RectF(cx + 1f, cy - 6f, cx + 5f, cy + 1f), p)
+    }
+
+    private fun drawHeartIcon(canvas: Canvas, cx: Float, cy: Float, color: Int) {
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color }
+        val path = Path().apply {
+            moveTo(cx, cy + 5f)
+            cubicTo(cx - 8f, cy - 1f, cx - 7f, cy - 7f, cx, cy - 2f)
+            cubicTo(cx + 7f, cy - 7f, cx + 8f, cy - 1f, cx, cy + 5f)
+            close()
+        }
+        canvas.drawPath(path, p)
+    }
+
+    private fun drawSunIcon(canvas: Canvas, cx: Float, cy: Float, color: Int) {
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color }
+        canvas.drawCircle(cx, cy, 3.6f, p)
+        val ray = Paint(p).apply { strokeWidth = 1.2f }
+        for (a in 0 until 8) {
+            val rad = Math.toRadians(a * 45.0)
+            canvas.drawLine(
+                (cx + cos(rad) * 5f).toFloat(), (cy + sin(rad) * 5f).toFloat(),
+                (cx + cos(rad) * 7f).toFloat(), (cy + sin(rad) * 7f).toFloat(), ray
+            )
+        }
+    }
+
+    private fun drawMiniBatteryFrame(canvas: Canvas, x: Float, y: Float, color: Int) {
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE; strokeWidth = 1.2f; this.color = color
+        }
+        canvas.drawRoundRect(RectF(x, y - 4f, x + 12f, y + 4f), 1.5f, 1.5f, p)
+        canvas.drawRect(x + 12f, y - 2f, x + 14f, y + 2f, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color })
+        canvas.drawRect(x + 2f, y - 2f, x + 9.5f, y + 2f, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color })
+    }
+
+    /**
+     * Renders a rich RGB565 vertical-gradient glyph with drop shadow, optional outer glow,
+     * and crisp 4bpp anti-aliased alpha mask.
+     * Required on boAt Xtend `fw 15` because firmware ignores `fgcolor` tinting on `0x85` glyphs!
+     */
+    private fun renderColoredGlyphRaw(
+        text: String,
+        width: Int,
+        height: Int,
+        textSize: Float,
+        typeface: Typeface,
+        topColor: Int,
+        bottomColor: Int,
+        shadowColor: Int = 0,
+        glowColor: Int = 0
+    ): ByteArray {
+        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.textSize = textSize
+            this.typeface = typeface
+            textAlign = Paint.Align.CENTER
+        }
+        val fm = paint.fontMetrics
+        val baseline = (height - (fm.descent + fm.ascent)) / 2f
+
+        if (Color.alpha(glowColor) > 0) {
+            paint.shader = null
+            paint.color = glowColor
+            for ((dx, dy) in listOf(-1f to 0f, 1f to 0f, 0f to -1f, 0f to 1f)) {
+                c.drawText(text, width / 2f + dx, baseline + dy, paint)
+            }
+        }
+        if (Color.alpha(shadowColor) > 0) {
+            paint.shader = null
+            paint.color = shadowColor
+            c.drawText(text, width / 2f + 1.5f, baseline + 2.0f, paint)
+        }
+        paint.shader = LinearGradient(0f, height * 0.12f, 0f, height * 0.88f, topColor, bottomColor, Shader.TileMode.CLAMP)
+        c.drawText(text, width / 2f, baseline, paint)
+
+        val pixels = bitmapToArgb(bmp)
+        bmp.recycle()
+        return encodeRawImage(width, height, pixels, forceOpaque = false)
+    }
+
+    private fun withAlpha(color: Int, alpha: Int): Int =
+        Color.argb(alpha.coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
+
+    private fun lightenColor(color: Int, fraction: Float): Int {
+        val f = fraction.coerceIn(0f, 1f)
+        val r = (Color.red(color) + (255 - Color.red(color)) * f).toInt().coerceIn(0, 255)
+        val g = (Color.green(color) + (255 - Color.green(color)) * f).toInt().coerceIn(0, 255)
+        val b = (Color.blue(color) + (255 - Color.blue(color)) * f).toInt().coerceIn(0, 255)
+        return Color.rgb(r, g, b)
+    }
+
+    private fun darkenColor(color: Int, fraction: Float): Int {
+        val f = (1f - fraction.coerceIn(0f, 1f))
+        return Color.rgb(
+            (Color.red(color) * f).toInt().coerceIn(0, 255),
+            (Color.green(color) * f).toInt().coerceIn(0, 255),
+            (Color.blue(color) * f).toInt().coerceIn(0, 255)
+        )
+    }
+
     private fun labelPaint(
         textSize: Float,
         color: Int,
@@ -821,42 +1238,6 @@ object NativeIwfBuilder {
         this.textAlign = Paint.Align.CENTER
         this.letterSpacing = letterSpacing
     }
-
-    /**
-     * Renders a solid-white RGB565 (`0xFFFF`) glyph with an anti-aliased 4bpp alpha mask
-     * matching real `witch2.iwf.lz` (`num_hour_min_0..9`) and `f283.iwf` (`g282_*`, `week_en_*`).
-     */
-    private fun renderWhiteGlyphRaw(
-        text: String,
-        width: Int,
-        height: Int,
-        textSize: Float,
-        typeface: Typeface
-    ): ByteArray {
-        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        val c = Canvas(bmp)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            this.textSize = textSize
-            this.typeface = typeface
-            textAlign = Paint.Align.CENTER
-        }
-        val fm = paint.fontMetrics
-        val baseline = (height - (fm.descent + fm.ascent)) / 2f
-        c.drawText(text, width / 2f, baseline, paint)
-
-        val pixels = bitmapToArgb(bmp)
-        bmp.recycle()
-        // Keep RGB plane pure white (0xFFFFFF) so firmware tints cleanly via fgcolor and FastLZ shrinks tightly
-        for (i in pixels.indices) {
-            val a = (pixels[i] ushr 24) and 0xFF
-            pixels[i] = (a shl 24) or 0x00FFFFFF
-        }
-        return encodeRawImage(width, height, pixels, forceOpaque = false)
-    }
-
-    private fun toIwfHexColor(color: Int): String =
-        "0xFF%06X".format(color and 0x00FFFFFF)
 
     private fun bitmapToArgb(bmp: Bitmap): IntArray {
         val pixels = IntArray(bmp.width * bmp.height)

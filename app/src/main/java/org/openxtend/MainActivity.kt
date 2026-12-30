@@ -602,11 +602,12 @@ class MainActivity : ComponentActivity() {
                                 onResult = { ok, msg -> runOnUiThread { onResult(ok, msg) } }
                             )
                         },
-                        onFlashBytes = { fileName, data, targetSlot, sendSetFileInfo, compression, fileType ->
+                        onFlashBytes = { fileName, data, targetSlot, sendSetFileInfo, compression, fileType, prepareSlot ->
                             boundService?.bleManager?.flashWatchFace(
                                 fileName = fileName,
                                 data = data,
                                 targetSlot = targetSlot,
+                                prepareSlotReplace = prepareSlot,
                                 sendSetFileInfo = sendSetFileInfo,
                                 compression = compression,
                                 fileType = fileType

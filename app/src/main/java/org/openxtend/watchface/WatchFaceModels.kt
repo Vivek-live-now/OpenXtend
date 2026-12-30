@@ -1,6 +1,7 @@
 package org.openxtend.watchface
 
 enum class WatchFacePreset(val displayName: String, val subtitle: String) {
+    NEKO_PEEK("Neko Peek", "Designer cat"),
     CYBER_OLED("Cyber OLED", "Neon stacked"),
     MINIMAL_ANALOG("Minimal Analog", "Precision dial"),
     FITNESS_HUD("Fitness HUD", "Telemetry grid"),
@@ -8,6 +9,7 @@ enum class WatchFacePreset(val displayName: String, val subtitle: String) {
 }
 
 enum class WatchFaceStyle(val displayName: String) {
+    DESIGNER_SHOWCASE("Neko Designer"),
     DIGITAL_STACKED("Digital Stacked"),
     DIGITAL_CENTER("Digital Center"),
     ANALOG_CLASSIC("Analog Classic"),
@@ -38,9 +40,29 @@ data class WatchFaceConfig(
 )
 
 /**
- * Returns the 4 built-in, high-contrast 240x240 OLED watch face presets.
+ * Returns the 5 built-in, high-contrast 240x240 OLED watch face presets.
  */
 fun presetConfigs(): List<WatchFaceConfig> = listOf(
+    WatchFaceConfig(
+        name = "Neko Peek",
+        preset = WatchFacePreset.NEKO_PEEK,
+        style = WatchFaceStyle.DESIGNER_SHOWCASE,
+        primaryColorHex = "#FFD54F",
+        secondaryColorHex = "#FF8A80",
+        bgTopHex = "#1E1028",
+        bgBottomHex = "#07040E",
+        showSeconds = true,
+        is24Hour = true,
+        enabledWidgets = setOf(
+            WatchFaceWidget.DATE,
+            WatchFaceWidget.STEPS,
+            WatchFaceWidget.HEART_RATE,
+            WatchFaceWidget.BATTERY,
+            WatchFaceWidget.WEATHER
+        ),
+        customLabel = "NEKO",
+        sizePx = 240
+    ),
     WatchFaceConfig(
         name = "Cyber OLED",
         preset = WatchFacePreset.CYBER_OLED,

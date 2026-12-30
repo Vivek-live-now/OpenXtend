@@ -52,6 +52,7 @@ private data class AccentSwatch(
 )
 
 private val AccentSwatches = listOf(
+    AccentSwatch("Gold", "#FFD54F", "#FF8A80", Color(0xFFFFD54F)),
     AccentSwatch("Cyan", "#00E5FF", "#F0F4F8", Color(0xFF00E5FF)),
     AccentSwatch("Green", "#00E676", "#00E5FF", Color(0xFF00E676)),
     AccentSwatch("Amber", "#FFB300", "#FFE082", Color(0xFFFFB300)),
@@ -77,7 +78,7 @@ fun WatchFaceScreen(
     onSwitchDial: ((String) -> Unit)? = null,
     onDeleteDial: ((String) -> Unit)? = null,
     onProbeD1: ((fileName: String, payloadSize: Int, targetSlot: String, compression: Int, fileType: Int, prepareSlot: Boolean, onResult: (Boolean, String) -> Unit) -> Unit)? = null,
-    onFlashBytes: ((fileName: String, data: ByteArray, targetSlot: String, sendSetFileInfo: Boolean, compression: Int, fileType: Int) -> Unit)? = null,
+    onFlashBytes: ((fileName: String, data: ByteArray, targetSlot: String, sendSetFileInfo: Boolean, compression: Int, fileType: Int, prepareSlot: Boolean) -> Unit)? = null,
     onCancelFlash: (() -> Unit)? = null,
     onDismissTransfer: (() -> Unit)? = null
 ) {
@@ -94,7 +95,7 @@ fun WatchFaceScreen(
     var d1Compression by remember { mutableIntStateOf(0x02) }
     var d1FileType by remember { mutableIntStateOf(0xFF) }
     var fastLzBlockSize by remember { mutableIntStateOf(FastLz.DEFAULT_BLOCK_SIZE) }
-    var probeNameMode by remember { mutableIntStateOf(0) } // 0=custom1.iwf.lz, 1=iwf.lz, 2=custom1.iwf, 3=selectedSlot
+    var probeNameMode by remember { mutableIntStateOf(4) } // 4=Auto Unique, 0=custom1.iwf.lz, 1=iwf.lz, 2=custom1.iwf, 3=selectedSlot
     var probePrepareSlot by remember { mutableStateOf(false) }
     var probeResult by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     var showNativeFlashDialog by remember { mutableStateOf(false) }
@@ -114,6 +115,20 @@ fun WatchFaceScreen(
     val displayHr = if (watchHeartRate > 0) watchHeartRate else 74
     val displayBattery = if (watchBattery > 0) watchBattery else 86
     val displayTempC = watchTempC ?: 27
+
+    val activeExt = if (d1Compression == 0x02) ".iwf.lz" else ".iwf"
+    val autoUniqueName = remember(config.name, installedDials, activeExt) {
+        NativeIwfBuilder.suggestUniqueDialName(config.name, installedDials.map { it.name }, activeExt)
+    }
+    val resolvedUploadName = when (probeNameMode) {
+        4 -> autoUniqueName
+        0 -> "custom1.iwf.lz"
+        1 -> "iwf.lz"
+        2 -> "custom1.iwf"
+        else -> selectedTargetSlot.ifBlank { autoUniqueName }
+    }
+    val stockDialCount = installedDials.count { it.name.startsWith("local_", ignoreCase = true) }
+    val customDialCount = installedDials.size - stockDialCount
 
     val isTransferring = transferState.state in setOf(
         TransferState.PREPARING,
@@ -171,7 +186,7 @@ fun WatchFaceScreen(
                         " (WARNING: ${sizeKb}KB > max=${dialListMaxSize}KB!)"
                     } else ""
                     actionMessage = "Verified ${validation.summary}$sizeNote. Uploading to replace ${slot.ifBlank { "default slot" }}..." to false
-                    onFlashBytes(fileName, bytes, slot, sendD1SetFileInfo, d1Compression, d1FileType)
+                    onFlashBytes(fileName, bytes, slot, sendD1SetFileInfo, d1Compression, d1FileType, probePrepareSlot)
                 }
             } catch (e: Exception) {
                 actionMessage = "File read failed: ${e.message}" to true
@@ -322,7 +337,7 @@ fun WatchFaceScreen(
             if (installedDials.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "Select which watch slot to replace (storage is limited):",
+                    text = "$stockDialCount stock + $customDialCount custom — boAt Xtend allows ~2–3 custom + wallpaper.z (Auto Unique avoids colliding names):",
                     color = TextSecondary,
                     fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace
@@ -558,7 +573,13 @@ fun WatchFaceScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 val slotLabel = selectedTargetSlot.ifBlank { "slot" }
-                listOf(0 to "custom1.iwf.lz", 1 to "iwf.lz", 2 to "custom1.iwf", 3 to slotLabel).forEach { (mode, lbl) ->
+                listOf(
+                    4 to "Auto Unique ($autoUniqueName)",
+                    0 to "custom1.iwf.lz",
+                    1 to "iwf.lz",
+                    2 to "custom1.iwf",
+                    3 to slotLabel
+                ).forEach { (mode, lbl) ->
                     FilterChip(
                         selected = probeNameMode == mode,
                         onClick = { probeNameMode = mode },
@@ -566,16 +587,24 @@ fun WatchFaceScreen(
                     )
                 }
             }
+            Text(
+                text = "Next upload filename: $resolvedUploadName",
+                color = AccentGreen,
+                fontSize = 10.sp,
+                fontFamily = FontFamily.Monospace,
+                modifier = Modifier.padding(top = 2.dp, bottom = 4.dp)
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Include V3 0x0008 op=3 before probe",
+                    text = "Include V3 0x0008 op=3 before upload/probe",
                     color = TextSecondary,
                     fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.weight(1f)
                 )
                 Switch(
                     checked = probePrepareSlot,
@@ -597,12 +626,7 @@ fun WatchFaceScreen(
                             NativeIwfBuilder.buildFromWatchFaceConfig(config, blockSize = fastLzBlockSize)
                         }
                         val useBytes = if (d1Compression == 0x02) built.compressedIwfLz else built.rawIwf
-                        val pName = when (probeNameMode) {
-                            0 -> "custom1.iwf.lz"
-                            1 -> "iwf.lz"
-                            2 -> "custom1.iwf"
-                            else -> selectedTargetSlot.ifBlank { if (d1Compression == 0x02) "custom1.iwf.lz" else "custom1.iwf" }
-                        }
+                        val pName = resolvedUploadName
                         val slot = if (probePrepareSlot) selectedTargetSlot else ""
                         probeResult = "Probing D1 01 (NO data sent)..." to false
                         actionMessage = "Probing D1 01 (NO data sent): type=0x${"%02X".format(d1FileType)} comp=0x${"%02X".format(d1Compression)} size=${useBytes.size} name=$pName..." to false
@@ -701,15 +725,23 @@ fun WatchFaceScreen(
             }
         }
 
-        // Style Chips (2x2 clean grid)
+        // Style Chips (Designer Showcase full-width + 2x2 grid)
         SectionCard(title = "LAYOUT STYLE") {
-            val styles = WatchFaceStyle.entries
+            val featuredStyle = WatchFaceStyle.DESIGNER_SHOWCASE
+            val otherStyles = WatchFaceStyle.entries.filter { it != featuredStyle }
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                StudioToggleChip(
+                    label = "★ ${featuredStyle.displayName} (Showcase)",
+                    selected = config.style == featuredStyle,
+                    accent = Color(0xFFFFD54F),
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { config = config.copy(style = featuredStyle) }
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    styles.take(2).forEach { style ->
+                    otherStyles.take(2).forEach { style ->
                         StudioToggleChip(
                             label = style.displayName,
                             selected = config.style == style,
@@ -723,7 +755,7 @@ fun WatchFaceScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    styles.drop(2).forEach { style ->
+                    otherStyles.drop(2).forEach { style ->
                         StudioToggleChip(
                             label = style.displayName,
                             selected = config.style == style,
@@ -975,8 +1007,7 @@ fun WatchFaceScreen(
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = if (isConnected) {
-                        val ext = if (d1Compression == 0x02) ".iwf.lz" else ".iwf"
-                        "Flash Native $ext → ${selectedTargetSlot.ifBlank { "default" }}"
+                        "Flash Native → $resolvedUploadName"
                     } else {
                         "Connect Watch to Flash Native"
                     },
@@ -988,20 +1019,15 @@ fun WatchFaceScreen(
             if (showNativeFlashDialog) {
                 AlertDialog(
                     onDismissRequest = { showNativeFlashDialog = false },
-                    title = { Text("Flash Native Analog Face?", color = AccentCyan) },
+                    title = { Text("Flash Native Watch Face?", color = AccentCyan) },
                     text = {
-                        val ext = if (d1Compression == 0x02) ".iwf.lz" else ".iwf"
-                        val pName = when (probeNameMode) {
-                            0 -> "custom1.iwf.lz"
-                            1 -> "iwf.lz"
-                            2 -> "custom1.iwf"
-                            else -> selectedTargetSlot.ifBlank { "custom1$ext" }
-                        }
+                        val pName = resolvedUploadName
+                        val op3Note = if (probePrepareSlot) "ON (${selectedTargetSlot.ifBlank { "none" }})" else "OFF (new slot)"
                         Text(
-                            "Builds a native 240×280 `iwf\\0` watch face for \"${config.style.displayName}\" (CloudDialMake + 1024 B FastLZ) and uploads with:\n" +
-                                "• fileType=0x${"%02X".format(d1FileType)}, comp=0x${"%02X".format(d1Compression)}, name=$pName, blk=${fastLzBlockSize}B\n" +
-                                "• targetSlot=${selectedTargetSlot.ifBlank { "(none)" }}\n\n" +
-                                "Ensure a watch-face slot is free (use the trash icon if D1 01 0E appears) and keep D1 08 OFF on fw 15.",
+                            "Builds a native 240×280 `iwf\\0` watch face for \"${config.style.displayName}\" (CloudDialMake + baked RGB565 colors + 1024 B FastLZ) and uploads as:\n" +
+                                "• name=$pName, fileType=0x${"%02X".format(d1FileType)}, comp=0x${"%02X".format(d1Compression)}, blk=${fastLzBlockSize}B\n" +
+                                "• V3 0x0008 op=3: $op3Note\n\n" +
+                                "Includes all enabled widgets (Date/Week, Steps, HR, Battery, Weather) plus Seconds & AM/PM. Use Auto Unique to keep multiple custom faces installed (or delete one if D1 01 0E appears).",
                             color = TextPrimary,
                             fontSize = 12.5.sp
                         )
@@ -1015,21 +1041,13 @@ fun WatchFaceScreen(
                                     val (pName, bytes) = withContext(Dispatchers.IO) {
                                         val bundle = NativeIwfBuilder.buildFromWatchFaceConfig(config, blockSize = fastLzBlockSize)
                                         val data = if (d1Compression == 0x02) bundle.compressedIwfLz else bundle.rawIwf
-                                        val nm = when (probeNameMode) {
-                                            0 -> "custom1.iwf.lz"
-                                            1 -> "iwf.lz"
-                                            2 -> "custom1.iwf"
-                                            else -> selectedTargetSlot.ifBlank {
-                                                if (d1Compression == 0x02) bundle.lzFileName else bundle.iwfFileName
-                                            }
-                                        }
-                                        nm to data
+                                        resolvedUploadName to data
                                     }
                                     isWorking = false
                                     if (onFlashBytes != null) {
-                                        val slot = selectedTargetSlot.ifBlank { installedDials.lastOrNull()?.name.orEmpty() }
-                                        actionMessage = "Flashing native $pName (${bytes.size} B, blk=${fastLzBlockSize}B, type=0x${"%02X".format(d1FileType)}, comp=0x${"%02X".format(d1Compression)})..." to false
-                                        onFlashBytes(pName, bytes, slot, sendD1SetFileInfo, d1Compression, d1FileType)
+                                        val slot = if (probePrepareSlot) selectedTargetSlot.ifBlank { installedDials.lastOrNull()?.name.orEmpty() } else ""
+                                        actionMessage = "Flashing native $pName (${bytes.size} B, blk=${fastLzBlockSize}B, type=0x${"%02X".format(d1FileType)}, comp=0x${"%02X".format(d1Compression)}, op3=${if (probePrepareSlot) "ON" else "OFF"})..." to false
+                                        onFlashBytes(pName, bytes, slot, sendD1SetFileInfo, d1Compression, d1FileType, probePrepareSlot)
                                     }
                                 }
                             }
@@ -1078,7 +1096,7 @@ fun WatchFaceScreen(
             }
 
             Text(
-                text = "All 4 styles (Digital Stacked, Digital Center, HUD Tactical, Analog Classic) compile to native 240×280 iwf\\0 layouts with live watch time, date, weekday & steps!",
+                text = "All 5 styles (Neko Designer, Digital Stacked, Digital Center, HUD Tactical, Analog Classic) compile to native 240×280 iwf\\0. Digital & Neko faces bake RGB565 gradients + glow directly into glyphs and include Date, Week, Steps, HR, Battery, Weather, Seconds & AM/PM!",
                 color = TextSecondary,
                 fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace,
@@ -1103,7 +1121,7 @@ fun WatchFaceScreen(
                                 pendingUnsafeFile = null
                                 val slot = selectedTargetSlot.ifBlank { installedDials.lastOrNull()?.name.orEmpty() }
                                 actionMessage = "Sending unverified $fileName (${bytes.size} B)..." to false
-                                onFlashBytes?.invoke(fileName, bytes, slot, sendD1SetFileInfo, d1Compression, d1FileType)
+                                onFlashBytes?.invoke(fileName, bytes, slot, sendD1SetFileInfo, d1Compression, d1FileType, probePrepareSlot)
                             }
                         ) {
                             Text("Force Send", color = AccentRed, fontWeight = FontWeight.Bold)
@@ -1139,8 +1157,8 @@ fun WatchFaceScreen(
 
             Text(
                 text = "• Verified live on boAt Xtend fw 15: CloudDialMake iwf\\0 + RAW\\0 RGB565 BE + 1024 B FastLZ (.iwf.lz) flashed & rendered!\n" +
-                    "• Delete an existing custom face (trash icon above) before flashing a new one if D1 01 0E (storage full) appears\n" +
-                    "• Keep D1 08 OFF on fw 15 • Checksum: additive u32 LE byte sum • Batch ACK verified",
+                    "• Auto Unique picks a fresh name (e.g. neko_1.iwf.lz, solar_1.iwf.lz) so multiple custom faces can coexist alongside wallpaper.z\n" +
+                    "• Delete a custom face (trash icon above) if D1 01 0E (storage full) appears • Keep D1 08 OFF on fw 15",
                 color = TextSecondary,
                 fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace

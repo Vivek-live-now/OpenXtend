@@ -102,6 +102,12 @@ object WatchFaceGenerator {
                 safeSteps, safeHr, safeBattery, tempC
             )
 
+            WatchFaceStyle.DESIGNER_SHOWCASE -> drawDesignerShowcase(
+                canvas, size, s, config, primary, secondary, muted, surfaceTint,
+                hourText, minText, secText, amPm, dateText, label,
+                safeSteps, safeHr, safeBattery, tempC
+            )
+
             WatchFaceStyle.HUD_TACTICAL -> drawHudTactical(
                 canvas, size, s, config, primary, secondary, muted, surfaceTint,
                 hourText, minText, secText, amPm, dateText, label,
@@ -662,6 +668,113 @@ object WatchFaceGenerator {
         // Keep center reference clear
         @Suppress("UNUSED_VARIABLE")
         val unused = cx
+    }
+
+    private fun drawDesignerShowcase(
+        canvas: Canvas,
+        size: Int,
+        s: Float,
+        config: WatchFaceConfig,
+        primary: Int,
+        secondary: Int,
+        muted: Int,
+        surfaceTint: Int,
+        hourText: String,
+        minText: String,
+        secText: String,
+        amPm: String,
+        dateText: String,
+        label: String,
+        steps: Int,
+        heartRate: Int,
+        battery: Int,
+        tempC: Int
+    ) {
+        // Shared illustrated artwork matching the native 240x280 bg.png 1:1
+        val art = Bitmap.createBitmap(NativeIwfBuilder.ID206_WIDTH, NativeIwfBuilder.ID206_HEIGHT, Bitmap.Config.ARGB_8888)
+        val artCanvas = Canvas(art)
+        NativeIwfBuilder.drawNekoPeekArtwork(
+            canvas = artCanvas,
+            width = NativeIwfBuilder.ID206_WIDTH,
+            height = NativeIwfBuilder.ID206_HEIGHT,
+            primary = primary,
+            secondary = secondary,
+            bgTop = parseColorSafe(config.bgTopHex, Color.rgb(30, 16, 40)),
+            bgBottom = parseColorSafe(config.bgBottomHex, Color.rgb(7, 4, 14)),
+            label = label.ifBlank { "NEKO" },
+            showSteps = WatchFaceWidget.STEPS in config.enabledWidgets,
+            showHr = WatchFaceWidget.HEART_RATE in config.enabledWidgets,
+            showBattery = WatchFaceWidget.BATTERY in config.enabledWidgets,
+            showWeather = WatchFaceWidget.WEATHER in config.enabledWidgets
+        )
+        canvas.drawBitmap(art, null, RectF(0f, 0f, size.toFloat(), size.toFloat()), null)
+        art.recycle()
+
+        val sx = size / NativeIwfBuilder.ID206_WIDTH.toFloat()
+        val sy = size / NativeIwfBuilder.ID206_HEIGHT.toFloat()
+        val bold = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+
+        // Overlay sample live time + widgets matching NativeIwfBuilder coordinates
+        if (WatchFaceWidget.DATE in config.enabledWidgets) {
+            canvas.drawText(
+                dateText.take(10),
+                18f * sx,
+                29f * sy,
+                textPaint(10f * s, Color.rgb(255, 243, 210), bold, true).apply { textAlign = Paint.Align.LEFT }
+            )
+        }
+        if (WatchFaceWidget.BATTERY in config.enabledWidgets) {
+            canvas.drawText(
+                "$battery%",
+                214f * sx,
+                29f * sy,
+                textPaint(10f * s, primary, bold, true).apply { textAlign = Paint.Align.RIGHT }
+            )
+        }
+        // 3D glowing time digits
+        val hourP = textPaint(44f * s, primary, bold, true).apply {
+            textAlign = Paint.Align.RIGHT
+            setShadowLayer(4f * s, 1.5f * s, 2.5f * s, Color.rgb(20, 8, 12))
+        }
+        val minP = textPaint(44f * s, secondary, bold, true).apply {
+            textAlign = Paint.Align.LEFT
+            setShadowLayer(4f * s, 1.5f * s, 2.5f * s, Color.rgb(20, 8, 12))
+        }
+        canvas.drawText(hourText, 95f * sx, 95f * sy, hourP)
+        canvas.drawText(minText, 108f * sx, 95f * sy, minP)
+        if (config.showSeconds) {
+            canvas.drawText(
+                secText,
+                206f * sx,
+                92f * sy,
+                textPaint(15f * s, primary, bold, true).apply { textAlign = Paint.Align.CENTER }
+            )
+        }
+        if (!config.is24Hour) {
+            canvas.drawText(
+                amPm,
+                206f * sx,
+                64f * sy,
+                textPaint(10f * s, Color.rgb(255, 236, 179), bold, true).apply { textAlign = Paint.Align.CENTER }
+            )
+        }
+        // Telemetry strip above wooden plank
+        val stripP = textPaint(11f * s, Color.rgb(255, 248, 225), bold, true).apply {
+            textAlign = Paint.Align.LEFT
+        }
+        if (WatchFaceWidget.STEPS in config.enabledWidgets) {
+            canvas.drawText(steps.toString(), 40f * sx, 250f * sy, stripP)
+        }
+        if (WatchFaceWidget.HEART_RATE in config.enabledWidgets) {
+            canvas.drawText(heartRate.toString(), 116f * sx, 250f * sy, stripP)
+        }
+        if (WatchFaceWidget.WEATHER in config.enabledWidgets) {
+            canvas.drawText("${tempC}°", 190f * sx, 250f * sy, stripP)
+        }
+        @Suppress("UNUSED_VARIABLE")
+        val unusedMuted = muted
+        @Suppress("UNUSED_VARIABLE")
+        val unusedSurf = surfaceTint
     }
 
     private fun drawHand(
