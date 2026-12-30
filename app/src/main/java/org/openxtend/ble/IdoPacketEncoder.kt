@@ -334,6 +334,27 @@ object IdoPacketEncoder {
     }
 
     /**
+     * VOICE 0x11 0x10: Reply to `VBUS_EVT_VOICE_BLE_GET_PHONE_LOGIN_STATE` (event 7630).
+     *
+     * Verified against official `idoosmart/Flutter_GitBook` (`IDOAlexaDeviceGetLoginState.md`)
+     * and live boAt Xtend (ID206) hardware capture where tapping Alexa emits `11 10` and shows
+     * "Connection lost" after ~6 s with no reply.
+     *
+     * @param logState 0 = logged in / ready, 1 = not logged in, 2 = network disconnected, 3 = unknown
+     */
+    fun buildAlexaLoginStateReply(logState: Int = 0x00): ByteArray {
+        return byteArrayOf(0x11, 0x10, (logState and 0xFF).toByte())
+    }
+
+    /**
+     * VOICE 0x11 0x08: Stop receiving voice stream from watch (`stopReceiveVoiceDataFromBle()`).
+     * Referenced in official `idoosmart/Flutter_Demo` (`voice_impl.dart`).
+     */
+    fun buildVoiceStopReceive(): ByteArray {
+        return byteArrayOf(0x11, 0x08)
+    }
+
+    /**
      * UNVERIFIED ON ID206 — per `func-tables/function_table.json`:
      * `0x12 0x24` is `alexa_set_set_on_off_type_12_24` (NOT general voice-assistant enable).
      * Real watch-initiated Alexa traffic observed on boAt Xtend uses `0x11` (e.g. `11 10`).

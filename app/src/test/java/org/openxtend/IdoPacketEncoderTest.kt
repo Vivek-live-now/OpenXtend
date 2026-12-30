@@ -113,4 +113,12 @@ class IdoPacketEncoderTest {
         assertArrayEquals(byteArrayOf(0x06, 0x04, 0x00), packet)
         assertArrayEquals(byteArrayOf(0x06, 0x04, 0x01), IdoPacketEncoder.buildFindWatchStop())
     }
+
+    @Test
+    fun testAlexaVoice0x11Packets() {
+        assertArrayEquals(byteArrayOf(0x11, 0x10, 0x00), IdoPacketEncoder.buildAlexaLoginStateReply(0x00))
+        assertArrayEquals(byteArrayOf(0x11, 0x10, 0x01), IdoPacketEncoder.buildAlexaLoginStateReply(0x01))
+        assertArrayEquals(byteArrayOf(0x11, 0x10, 0x02), IdoPacketEncoder.buildAlexaLoginStateReply(0x02))
+        assertArrayEquals(byteArrayOf(0x11, 0x08), IdoPacketEncoder.buildVoiceStopReceive())
+    }
 }

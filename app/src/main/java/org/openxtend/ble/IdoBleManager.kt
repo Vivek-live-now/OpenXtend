@@ -35,6 +35,7 @@ class IdoBleManager(private val context: Context) {
         private const val KEY_PAIRED_PREFIX = "is_paired_"
         private const val MAX_AUDIO_BYTES = 1_048_576 // 1 MB safety cap
         private const val MAX_PACKET_LOGS = 80
+        private const val WRITE_LOCK_TIMEOUT_MS = 2500L
     }
 
     private val bluetoothManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
@@ -93,7 +94,10 @@ class IdoBleManager(private val context: Context) {
     private var pendingSetDialAck: CompletableDeferred<WatchDialSetResult?>? = null
 
     private val writeQueue: Queue<ByteArray> = LinkedList()
+    @Volatile
     private var isWriting = false
+    @Volatile
+    private var writeStartedAtMs: Long = 0L
     private var pendingWriteAck: CompletableDeferred<Boolean>? = null
     private val pendingCccdQueue: Queue<BluetoothGattCharacteristic> = LinkedList()
     private val pendingReadQueue: Queue<BluetoothGattCharacteristic> = LinkedList()
@@ -209,6 +213,9 @@ class IdoBleManager(private val context: Context) {
         bluetoothGatt = null
         writeQueue.clear()
         isWriting = false
+        writeStartedAtMs = 0L
+        pendingWriteAck?.complete(false)
+        pendingWriteAck = null
         _connectionStatus.value = ConnectionStatus.DISCONNECTED
     }
 
@@ -230,6 +237,9 @@ class IdoBleManager(private val context: Context) {
                     _connectionStatus.value = ConnectionStatus.DISCONNECTED
                     writeQueue.clear()
                     isWriting = false
+                    writeStartedAtMs = 0L
+                    pendingWriteAck?.complete(false)
+                    pendingWriteAck = null
                     v3NormalReassembler.reset()
                     v3BulkReassembler.reset()
                     negotiatedMtu = 23
@@ -358,9 +368,9 @@ class IdoBleManager(private val context: Context) {
             val ackOk = (status == BluetoothGatt.GATT_SUCCESS)
             val deferred = pendingWriteAck
             pendingWriteAck = null
-            deferred?.complete(ackOk)
-
+            writeStartedAtMs = 0L
             isWriting = false
+            deferred?.complete(ackOk)
             processQueue()
         }
 
@@ -577,11 +587,17 @@ class IdoBleManager(private val context: Context) {
             // Log unexpected bulk packets even while idle so we can spot alternate voice triggers
             logPacketEntry(AudioPacketSource.BULK, data)
             val current = _audioDebugState.value
+            val bulkHex = AudioUtils.toHexPreview(data, 32)
             _audioDebugState.value = current.copy(
                 idleBulkPacketCount = current.idleBulkPacketCount + 1,
+                lastStatusNote = if (current.idleBulkPacketCount == 0) {
+                    "Idle bulk RX on 0x0AF2 (${data.size} B): $bulkHex"
+                } else {
+                    current.lastStatusNote
+                },
                 recentPackets = snapshotPacketLogs()
             )
-            Log.d(TAG, "Idle bulk packet on 0x0AF2 (${data.size} B): ${AudioUtils.toHexPreview(data, 16)}")
+            Log.d(TAG, "Idle bulk packet on 0x0AF2 (${data.size} B): $bulkHex")
         }
     }
 
@@ -856,10 +872,20 @@ class IdoBleManager(private val context: Context) {
             is IdoPacketDecoder.DecodeResult.VoiceProtocolEvent -> {
                 val fullHex = AudioUtils.toHexPreview(result.payload, result.payload.size)
                 Log.i(TAG, "Watch voice/Alexa 0x11 event: key=0x${"%02X".format(result.key)} hex=$fullHex")
-                _audioDebugState.value = _audioDebugState.value.copy(
-                    lastStatusNote = "Voice 0x11 RX: $fullHex",
-                    recentPackets = snapshotPacketLogs()
-                )
+                if (result.key == 0x10) {
+                    // VBUS_EVT_VOICE_BLE_GET_PHONE_LOGIN_STATE (7630): reply log_state=0 (logged in / ready)
+                    val loginReply = IdoPacketEncoder.buildAlexaLoginStateReply(logState = 0x00)
+                    enqueueCommand(loginReply)
+                    _audioDebugState.value = _audioDebugState.value.copy(
+                        lastStatusNote = "Replied 11 10 00 (logged in) — watching 0x0AF7/0x0AF2...",
+                        recentPackets = snapshotPacketLogs()
+                    )
+                } else {
+                    _audioDebugState.value = _audioDebugState.value.copy(
+                        lastStatusNote = "Voice 0x11 RX: $fullHex",
+                        recentPackets = snapshotPacketLogs()
+                    )
+                }
                 onVoiceAssistantTriggered?.invoke(result.key, result.payload)
             }
             is IdoPacketDecoder.DecodeResult.AlexaConfigAck -> {
@@ -961,8 +987,21 @@ class IdoBleManager(private val context: Context) {
         }
     }
 
+    private fun releaseStaleWriteLockLocked() {
+        val started = writeStartedAtMs
+        if (isWriting && started > 0L && (System.currentTimeMillis() - started) > WRITE_LOCK_TIMEOUT_MS) {
+            Log.w(TAG, "Write lock stale for >${WRITE_LOCK_TIMEOUT_MS}ms — releasing lock to prevent deadlock")
+            isWriting = false
+            writeStartedAtMs = 0L
+            val stale = pendingWriteAck
+            pendingWriteAck = null
+            stale?.complete(false)
+        }
+    }
+
     fun enqueueCommand(packet: ByteArray) {
         synchronized(writeQueue) {
+            releaseStaleWriteLockLocked()
             writeQueue.add(packet)
             if (!isWriting) {
                 processQueue()
@@ -972,12 +1011,14 @@ class IdoBleManager(private val context: Context) {
 
     private fun processQueue() {
         synchronized(writeQueue) {
+            releaseStaleWriteLockLocked()
             if (writeQueue.isEmpty() || isWriting) return
             val nextPacket = writeQueue.poll() ?: return
             val gatt = bluetoothGatt ?: return
             val char = writeCharNormal ?: return
 
             isWriting = true
+            writeStartedAtMs = System.currentTimeMillis()
             val success = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 gatt.writeCharacteristic(char, nextPacket, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) == BluetoothStatusCodes.SUCCESS
             } else {
@@ -985,9 +1026,20 @@ class IdoBleManager(private val context: Context) {
                 gatt.writeCharacteristic(char)
             }
 
+            if (nextPacket.isNotEmpty() && (nextPacket[0].toInt() and 0xFF) == 0x11) {
+                val tag = if (success) "[TX 0AF6]" else "[TX FAIL 0AF6]"
+                logPacketEntryWithPrefix(
+                    AudioPacketSource.CONTROL,
+                    "$tag ${AudioUtils.toHexPreview(nextPacket, nextPacket.size)}",
+                    nextPacket.size
+                )
+                _audioDebugState.value = _audioDebugState.value.copy(recentPackets = snapshotPacketLogs())
+            }
+
             if (!success) {
                 Log.w(TAG, "GATT writeCharacteristic returned false, clearing write lock")
                 isWriting = false
+                writeStartedAtMs = 0L
                 scope.launch {
                     delay(60)
                     processQueue()
@@ -1039,9 +1091,17 @@ class IdoBleManager(private val context: Context) {
 
     /**
      * Re-runs GATT service discovery and re-reads all readable characteristics + capability tables.
+     * Clears any stale BLE write lock first so refresh cannot wedge 0x0AF6 writes.
      */
     fun refreshGattDump() {
         val gatt = bluetoothGatt ?: return
+        synchronized(writeQueue) {
+            writeQueue.clear()
+            isWriting = false
+            writeStartedAtMs = 0L
+            pendingWriteAck?.complete(false)
+            pendingWriteAck = null
+        }
         capabilityLines.clear()
         gatt.discoverServices()
     }
@@ -1299,29 +1359,23 @@ class IdoBleManager(private val context: Context) {
         val gatt = bluetoothGatt ?: return false
         val char = writeCharNormal ?: return false
 
-        // Log TX control frames (D1 non-data, V3, 0x11) so Copy Hex shows request/response pairs
-        val b0 = frame.getOrNull(0)?.toInt()?.and(0xFF) ?: -1
-        val b1 = frame.getOrNull(1)?.toInt()?.and(0xFF) ?: -1
-        if ((b0 == 0xD1 && b1 != 0x02) || b0 == 0x33 || b0 == 0x11) {
-            logPacketEntryWithPrefix(
-                AudioPacketSource.CONTROL,
-                "[TX 0AF6] ${AudioUtils.toHexPreview(frame, frame.size)}",
-                frame.size
-            )
-            _audioDebugState.value = _audioDebugState.value.copy(recentPackets = snapshotPacketLogs())
-        }
-
-        // Wait briefly for any queued write already in flight to complete
+        // Wait briefly for any queued write already in flight (and release stale lock if wedged)
         var waited = 0L
-        while (isWriting && waited < 1000L) {
+        while (isWriting && waited < WRITE_LOCK_TIMEOUT_MS + 200L) {
+            synchronized(writeQueue) {
+                releaseStaleWriteLockLocked()
+            }
+            if (!isWriting) break
             delay(15)
             waited += 15
         }
 
         val deferred = CompletableDeferred<Boolean>()
         val started = synchronized(writeQueue) {
+            releaseStaleWriteLockLocked()
             if (isWriting) return@synchronized false
             isWriting = true
+            writeStartedAtMs = System.currentTimeMillis()
             pendingWriteAck = deferred
             val ok = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 gatt.writeCharacteristic(char, frame, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) == BluetoothStatusCodes.SUCCESS
@@ -1334,9 +1388,23 @@ class IdoBleManager(private val context: Context) {
             }
             if (!ok) {
                 isWriting = false
+                writeStartedAtMs = 0L
                 pendingWriteAck = null
             }
             ok
+        }
+
+        // Log TX control frames (D1 non-data, V3, 0x11) with actual dispatch outcome
+        val b0 = frame.getOrNull(0)?.toInt()?.and(0xFF) ?: -1
+        val b1 = frame.getOrNull(1)?.toInt()?.and(0xFF) ?: -1
+        if ((b0 == 0xD1 && b1 != 0x02) || b0 == 0x33 || b0 == 0x11) {
+            val tag = if (started) "[TX 0AF6]" else "[TX FAIL 0AF6]"
+            logPacketEntryWithPrefix(
+                AudioPacketSource.CONTROL,
+                "$tag ${AudioUtils.toHexPreview(frame, frame.size)}",
+                frame.size
+            )
+            _audioDebugState.value = _audioDebugState.value.copy(recentPackets = snapshotPacketLogs())
         }
 
         if (!started) return false
@@ -1346,6 +1414,7 @@ class IdoBleManager(private val context: Context) {
             if (pendingWriteAck === deferred) {
                 pendingWriteAck = null
                 isWriting = false
+                writeStartedAtMs = 0L
                 processQueue()
             }
         }

@@ -102,20 +102,29 @@ Negotiated ATT MTU: 140 (0x008C)
 02 F0 (11 B): 02 F0 00 84 00 84 00 FF 00 8C 00
   -> txMax = 132 (0x84), rxMax = 132 (0x84), ATT MTU = 140 (0x8C)
   -> max D1 02 00 payload = 132 - 3 = 129 B (vs 134 B on A200 where txMax = 137)
-V3 0x001A: 116 B frame / 102 B payload, crc=OK (previous build truncated at 32 B; now logged in full)
+V3 0x001A (116 B frame, 102 B payload, crc=OK — full live capture from 91f0e46):
+  01 24 BE 3F 0A C0 0B 00 00 10 00 00 00 00 00 00 28 01 (bytes 18..101 are all 0x00)
 ```
+(Note: `READ 0x2A00` returns `"XTEND"`; `READ 0x0AF6` confirmed `02 09` was the last write before the `isWriting` deadlock in `91f0e46`.)
 
 ### Watch Face Hardware Results
 - **V3 `0x0006`** succeeded and listed installed faces (`local_1`, `local_2`, …, `7264watch51.iwf`).
 - **V3 `0x0008` `operate=3`** succeeded (`crc=OK`, `err_code=0x00`): `00 03 "7264watch51.iwf\0..."`.
 - **`03 35` conn-param prelude** replied `03 35 02 07` and `03 35 02 00` (matches official VeryFit capture).
 - **`D1 01` rejected cleanly with `D1 01 0E`** (`ERROR • 0%`, `0/115548 B` and `0/115553 B`) — ACK verification worked instead of faking `100%`.
-  - Candidate causes for `0x0E`: missing `D1 08` (`support_send_original_size_D1_08`, optional toggle now added), filename/extension mismatch (`.iwf` vs `.iwf.lz`), `compression=0x02` (FastLZ), or size > `fileMaxSize` from `V3 0x0006`.
+  - Per official `idoosmart/Flutter_GitBook` `IDODeviceErrorCode.md`, `0x0E` (14) = `ERROR_CODE_NULL` (or firmware-specific reject for non-native `IWF1`, filename/extension, or compression flag).
+  - Because `V3 0x001A` bytes `18..101` are all zero on `fw 15`, `D1 08` (`table17.support_send_original_size_D1_08`) is likely NOT required on this firmware.
+  - Note: in `91f0e46`, `Failed writing V3 0x0006 / D1 08 / D1 01` was caused by a dropped `onCharacteristicWrite` callback leaving `isWriting = true` permanently (fixed with a `2500 ms` stale-lock watchdog + reset in `refreshGattDump()`).
 
-### Alexa / Voice Status (`0x11`, `0x12`, `0x13`)
-- Spontaneous RX observed on `0x0AF7`: **`11 10`** (`[+50420ms]`), shortly after `07 40 05 00 00 00` (`[+47811ms]`).
-- Cross-referenced against `d3nd3/toobur-veryfit-research` (`vbus_mapping.json` & `func-tables/function_table.json`):
-  - **`0x11` is real watch voice/Alexa traffic**: `11 30` = `VBUS_EVT_VOICE_SET_ON_OFF_FUNCTION` (`7625`), `11 02` = `alexa_time_new_0x11_0x02`.
+### Alexa / Voice Status — **`11 10` SOLVED (`VBUS_EVT_VOICE_BLE_GET_PHONE_LOGIN_STATE` = 7630)**
+- **Hardware-proven 5/5 times on boAt Xtend:** Tapping **Alexa** on the watch emits **`[0AF7] 11 10`**. With no reply, ~6–25 s later the watch shows **`Connection lost — Check the connection between the device and the App`** (with the speech-bubble `...` icon) and emits **`[0AF7] 07 40 05 00 00 00`**.
+- **Verified against official `idoosmart` SDK** (`ios_sdk/.../vbus_evt_app.h`, `Flutter_Demo/.../voice_impl.dart`, `Flutter_GitBook/.../IDOAlexaDeviceGetLoginState.md`):
+  - **`11 10`** = `VBUS_EVT_VOICE_BLE_GET_PHONE_LOGIN_STATE` (event `7630`) — watch asks whether companion app is logged into Alexa.
+  - Reply **`11 10 <log_state>`**: `0` = normal / logged in, `1` = not logged in, `2` = network disconnected, `3` = state not obtained.
+  - **`11 08`** = `stopReceiveVoiceDataFromBle()` (stop voice recording from watch).
+  - **`11 02`** = `alexa_time_new_0x11_0x02`.
+  - **`11 30`** = `VBUS_EVT_VOICE_SET_ON_OFF_FUNCTION` (event `7625`).
+  - Official `voice_impl.dart` status codes: `0` idle, `1` start, `2` end, `3` timeout, `4` disconnect, `5` login state, `6` app start, `7` app start failed, `8` app end, `9` app stop failed, `10` back to home, `11` alarm changed.
   - **`0x12` / `0x13` exist in iDO's func-table schema, with different meanings than prior comments**:
     - `12 01` = `alexa_set_jump_sport_ui_12_01` (NOT watch mic start)
     - `12 21` = `alexa_set_easy_operate_12_21`
@@ -123,7 +132,7 @@ V3 0x001A: 116 B frame / 102 B payload, crc=OK (previous build truncated at 32 B
     - `12 23` = `support_get_alexa_default_language_12_23`
     - `12 24` = `alexa_set_set_on_off_type_12_24`
     - `13` = `support_app_send_voice_to_ble_13` (compressed SBC audio phone→watch, NOT text display)
-- OpenXtend now stops auto-sending unverified `12 24`/`12 21` on connect, logs full `0x11`/`0x12`/`0x13` RX payloads and `D1`/`V3`/`0x11` TX frames in **Copy Hex**, and logs full `V3 0x001A`/`0x0006` payloads in **Copy GATT**.
+- OpenXtend now **immediately replies `11 10 00`** (logged in) on `0x0AF6` when `11 10` arrives, logs all `0x11` TX/RX and `0x0AF2` bulk traffic in full hex, and fixes the `isWriting` deadlock.
 
 ---
 

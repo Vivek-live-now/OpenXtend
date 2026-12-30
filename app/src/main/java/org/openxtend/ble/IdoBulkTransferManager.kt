@@ -236,9 +236,9 @@ class IdoBulkTransferManager {
 
         fun describeD1Error(subCmd: Int, status: Int): String = when {
             status == 0x00 -> "OK"
-            subCmd == 0x01 && status == 0x0E -> "Rejected (0x0E: check D1 08, filename/extension, compression, or slot size)"
-            subCmd == 0x02 && status == 0x09 -> "Rejected (0x09: invalid container, slot full, or length mismatch)"
-            subCmd == 0x03 && status == 0x0B -> "Checksum mismatch / aborted (0x0B)"
+            subCmd == 0x01 && status == 0x0E -> "Rejected (0x0E = ERROR_CODE_NULL in iDO table; check container/name/compression/slot)"
+            subCmd == 0x02 && status == 0x09 -> "Rejected (0x09: ERROR_CODE_INVALID_LENGTH / invalid container or slot)"
+            subCmd == 0x03 && status == 0x0B -> "Rejected (0x0B: ERROR_CODE_INVALID_DATA / checksum mismatch)"
             else -> "Error status 0x${"%02X".format(status)}"
         }
 
