@@ -197,8 +197,8 @@ V3 0x001A (116 B frame, 102 B payload, crc=OK — full live capture from 91f0e46
   - **Extended `fw 15` verification (`251a28f` → latest):**
     - **Wrist-verified Neko Peek + 2 custom faces simultaneously:** `neko_peek_1.iwf` and `fitness_hud_1.iwf` both stayed installed in `V3 0x0006` (`Found 6 face(s)`), gold/coral gradients rendered cleanly via baked RGB565 + `"fgrender":"0x0"`, and `heartrate` widget showed live **`73`** on wrist and **`--`** when removed.
     - **12-hour format fix (`SET 0x03 0x11`):** Disassembly of unstripped `protocol_c` (`0x81764..0x818e8`), `IDOSetUint.html`, and live capture proved `03 11` is **17 bytes**: `[03, 11, dist, weight, temp, stride=0, lang=2, is_12hour_format (1=24h, 2=12h), 9 zeros]`. Our earlier 6-byte packet put `is24Hour` at byte `5` (`stride`) instead of byte `7`. Flashing now pushes `0x03 0x11` automatically.
-    - **Watch-face switcher preview fix:** Custom faces with `160×186` (`59,536 B`) `preview.png` showed a black card in the switcher carousel, whereas `witch2.iwf.lz` (`120×240`) uses `92×182` (`33,504 B`). Updated `PREVIEW_WIDTH=120, PREVIEW_HEIGHT=140` (`33,616 B`) and added `V3 0x0007` (`get_screen_info`) query in `syncWatch()` + `Copy GATT`.
-    - **3rd custom photo slot (`wallpaper.z`):** Factory `V3 0x0006` listed `local_1..4` + 2 `.iwf` slots + `wallpaper.z`. Added `Photo Studio` preset (`PHOTO_WALLPAPER`) with Android photo picker (`cropPhotoTo240x280`), selectable clock position (`Top`/`Mid`/`Low`), and auto-selection of `"wallpaper.z"` upload name.
+    - **Watch-face switcher preview fix:** Custom faces with `160×186` (`59,536 B`) `preview.png` showed a black card in the switcher carousel, whereas `witch2.iwf.lz` (`120×240`) uses `92×182` (`33,504 B`). Updated `PREVIEW_WIDTH`/`PREVIEW_HEIGHT` (`168×196` default in `861d087`/`3b7f978`, with `156×182`, `144×168`, `240×280` and `.png`/`.bmp` selectors in `WatchFaceScreen`) and added `V3 0x0007` (`get_screen_info`) query in `syncWatch()` + `Copy GATT`.
+    - **3rd custom photo slot (`wallpaper.z`):** Factory `V3 0x0006` listed `local_1..4` + 2 `.iwf` slots + `wallpaper.z`. Per `makePhoto::makeFile` in `libprotocol_c.so`, genuine `wallpaper.z` is a single opaque `240×280` `RAW\0` RGB565 bitmap compressed with `1024 B` FastLZ (no `iwf\0` archive wrapper or `iwf.json`), paired with **`V3 0x0032`** (`CMD_SET_WALLPAPER_DIAL` / `IDOV3SetWallpaperDialStyle`) for clock position/color (`861d087`).
     - **More native widgets + experimental `anima`:** Added `calorie`, `distance` (`metricinch:1`), firmware `progressbar`, and optional 4-frame `anima` eye blink/wink sprite (`cat_0..3`, `112×36`, `time=550ms`) on Neko Peek, plus delayed + retry `WeatherService` sync and 1-tap `Sync 12h/24h & Weather`.
   - Hard boot-loop safety rules (`recovery_incident.md`): never use `IWFmake`, never leave `D1` session open, hard-stop on first error (`0x09`/`0x0B`/`0x0E`/mismatch), never auto-retry `D1 01`, keep watch charged & safe dial installed.
 - **`0x03 0x30`:** Confirmed live (`[0AF7] 03 30 55 01 00`) as `protocol_set_notice` (20 B struct + 15 B zero pad), NOT HR warning. Disabled `buildSetHeartRateWarning`; added `buildSetNoticeAlert`.
@@ -207,3 +207,30 @@ V3 0x001A (116 B frame, 102 B payload, crc=OK — full live capture from 91f0e46
 - **`0x03 0x32`:** Brightness / auto-brightness (12 B), replacing `0x03 0x2B` (screen orientation).
 - **`0x03 0x44` (10 B) / `0x03 0x45` (16 B):** SpO2 / Stress continuous toggles, replacing `0x03 0x36` / `0x03 0x37`.
 - **`0x06 0x04`:** Find device (`06 04 00`/`01`, replacing legacy `03 21`).
+
+---
+
+## 6. `VeryWatchTool`, `CloudDialMake` & `VeryLoad` Analysis + Android Port (`a3a5542`)
+
+Inspected upstream sources of `uysx/VeryWatchTool` (v0.3.5 fork of `coolsteel712/VeryWatchTool`), its bundled `CloudDialMake/` (Qt wrapper around iDO's `protocol_c` `mkWatchFace` compiler), and `coolsteel712/VeryLoad` (Python BLE sideloader):
+
+### Key Findings from Upstream Tools
+- **`VeryWatchTool` (Qt Widgets C++17 editor):**
+  - Device canvas presets (`initDeviceConfigs`): `IDW13` (`240×284`), `IDW17` (`240×296`), `IDW18` (`240×240`), `IDW20` (`320×385`), `ID208BT` (`240×280`), `GTX03` (`466×466`), `GTX10` (`390×450`).
+  - Widget glyph mapping (`renderCustomWidgetImage`): digits `0..9`; glyph `10` = `:`, `/`, `%`, `.`, `-`, `°`; weather sentinels `11` = `°C` (`style:2`), `12` = `°F` (`style:3`); letters `en_wed`, `en_sept`, `en_am`/`en_pm`.
+  - Gaps/bugs: `pushButtonCreateIwf` has no `connect()` slot in `mainwindow.cpp`, `on_pushButtonCreateIwfLz_clicked()` opens an empty stub (`dialogiwflz.cpp`), `multimeter`/`gradient`/`shortcut`/`sleep`/`bluetooth` are stubbed `"Coming Soon"`, `ring`/`progressbar` draw placeholders only, `bkground_helper.cpp` hardcodes `320×385`, and `addRedpointWidget()`/`addIconWidget()` call `QFile::rename()` on source files for `GTX03`/`GTX10`.
+- **`CloudDialMake` (`mkWatchFace` / `bitmap_tool.c` / `fastlz_util.c`):**
+  - Hardcodes `protocol_func_table.c` to `lvgl=true`, `douiv6=false`, `decode_jpg=true` instead of querying the watch's `V3 0x001A` table.
+  - Filename suffix hooks: `_4bit` → `FONT_FORMAT_MONO4` (`102`); `_565.bmp` → raw RGB565 BMP loader; `_24bit.(png|bmp)` → LVGL **little-endian** RGB565 + inline 8-bit alpha (+ optional LZ4 when `iwf.json["compress"]=="LZ4"`, incompatible with `ID206 fw 15`); `_lz.(png|bmp)` → DOUIv6 FastLZ planes (skipped when `douiv6=false`).
+  - GUI (`mainwindow.cpp`) calls `makeIwfFile()` (uncompressed `.iwf` only), while `makeCompressionFile()` defaults `block_size=0` to `4096 B`.
+- **Why `VeryLoad` failed on boAt Xtend (`README.md` marks it rejected):**
+  - Uses `CMD_GET_WATCHFACE_LIST = 0x31` instead of `0x0006`, sends unsupported `D1 08` (`SET_FILE_INFO`), and uses `4096 B` FastLZ level-1 blocks instead of `1024 B` level-2 blocks.
+
+### Ported into OpenXtend Android (`a3a5542`, CI run `52794146823` green)
+- **`watchface/IwfContainerCodec.kt` (pure-JVM JSON/TOC/RAW codec + Android renderer/compiler):**
+  - `unpackIwfContainer` & `inspectIwfBinary`: unpacks `iwf\0`, +5B-prefixed, FastLZ `.iwf.lz`, and single-`RAW\0` `wallpaper.z`; decodes `0x85`/`0x05` RGB565 BE (+ 4bpp `0x66` alpha), `0x45`/`0xC5` BGR565 BE, `102` `MONO4`, `0x88`/`0x08` ARGB8888, `0x02`/`0x42` RGB222, and `JPG\0`; warns on non-`ID206` dimensions or `_24bit` LVGL entries.
+  - `parseProjectZip`, `rewriteIwfJsonForTarget`, `renderProjectPreviewBitmap`, `compileProjectToNativeIwf`: imports VeryWatchTool / CloudDialMake `.zip` projects (including nested folders), renders live WYSIWYG preview (`bkground`, `watch/time` hands with pivot/anchor rotation, `custom/*`, `anima`, `progressbar`, `ring`), strips `_24bit`/`_lz` and `"compress":"LZ4"`, honors `font.json` `bpp==4` → `MONO4`, scales foreign device layouts to `240×280`, and compiles `1024 B` FastLZ `.iwf.lz`.
+  - `exportInspectedIwfToProjectZip` / `exportStudioConfigAsProjectZip`: exports Studio faces or unpacked `.iwf`/`.iwf.lz` files back to VeryWatchTool-compatible `.zip` archives.
+- **`watchface/NativeIwfBuilder.kt`:** added `encodeMono4Image` (`FORMAT_MONO4 = 102`), live complications on `ANALOG_CLASSIC` (`Minimal Analog`), and weather `-` (`num_wx_10`), `°C` (`num_wx_11`), `°F` (`num_wx_12`) glyphs (`style=2`, `fontnum=13`).
+- **`ui/screens/WatchFaceScreen.kt`:** wired **Import Project `.zip`**, **Imported Project** preview/adapt/compile/flash card, **Export Editable `.zip`**, and **Inspect / Flash Local `.iwf`/`.iwf.lz`** preview dialog.
+- **Pending live hardware verification (CI unit tests passed, not yet flashed in `a3a5542`):** third-party adapted `.zip` projects (e.g., `Blue_Gradient.zip` with `custom/time` and `Green_Minimalist.zip` with `custom/shortcut`), `MONO4` (`102`) rendering, `ANALOG_CLASSIC` complications, and weather `-`/`°C`/`°F` glyphs on `ID206 fw 15`.
