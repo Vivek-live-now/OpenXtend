@@ -116,8 +116,7 @@ object FastLz {
                 readU16LE(input, ip - 1) == readU16LE(input, ip + 1)
             ) {
                 distance = 1
-                ip += 3
-                ref = anchor - 1 + 3
+                ref = anchor // unused for run-length (biasedDist == 0)
             } else {
                 val hval = hash(input, ip)
                 ref = htab[hval]
@@ -158,23 +157,21 @@ object FastLz {
                     }
                     len += 2
                     ref += 2
-                    ip += 2
                 }
             }
 
-            // Extend match
-            ip = anchor + len
+            // Extend match accurately (avoids C post-increment mismatch off-by-one)
+            var matchBytes = len
             val biasedDist = distance - 1
             if (biasedDist == 0) {
-                val x = input[ip - 1]
-                while (ip < ipBound && input[ref] == x) {
-                    ref++
-                    ip++
+                val x = input[anchor - 1]
+                while (anchor + matchBytes < ipBound && input[anchor + matchBytes] == x) {
+                    matchBytes++
                 }
             } else {
-                while (ip < ipBound && input[ref] == input[ip]) {
+                while (anchor + matchBytes < ipBound && input[ref] == input[anchor + matchBytes]) {
                     ref++
-                    ip++
+                    matchBytes++
                 }
             }
 
@@ -186,9 +183,9 @@ object FastLz {
             }
             copy = 0
 
-            // FastLZ match length is biased: encoded len = actual - 3
-            ip -= 3
-            var matchLen = ip - anchor
+            // FastLZ match length is biased: encoded len = actual - 2 (1 -> 3B match, 2 -> 4B match)
+            var matchLen = matchBytes - 2
+            ip = anchor + matchBytes - 2
 
             // Encode match token (level 2)
             if (biasedDist < MAX_DISTANCE) {

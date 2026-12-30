@@ -29,7 +29,18 @@ class NativeIwfBuilderTest {
         assertTrue(repComp.size < repeated.size / 2)
         assertArrayEquals(repeated, FastLz.decompressBlocks(repComp))
 
-        // 3. Incompressible PRNG data (> 4096 B, exercises two-stage split fallback)
+        // 3. Run-length boundaries (A*1000 + B*500 + C*13 + iwf\0) & exact 4096B zeros
+        val runs = ("A".repeat(1000) + "B".repeat(500) + "C".repeat(13) + "iwf\u0000")
+            .toByteArray(StandardCharsets.ISO_8859_1)
+        assertArrayEquals(runs, FastLz.decompressBlocks(FastLz.compressBlocks(runs)))
+        val zeros = ByteArray(4096)
+        assertArrayEquals(zeros, FastLz.decompressBlocks(FastLz.compressBlocks(zeros)))
+
+        // 4. Long match (> 255 bytes)
+        val longMatch = "0123456789ABCDEF".repeat(300).toByteArray(StandardCharsets.US_ASCII)
+        assertArrayEquals(longMatch, FastLz.decompressBlocks(FastLz.compressBlocks(longMatch)))
+
+        // 5. Incompressible PRNG data (> 4096 B, exercises two-stage split fallback)
         val rng = Random(42L)
         val randomBytes = ByteArray(5000)
         rng.nextBytes(randomBytes)
