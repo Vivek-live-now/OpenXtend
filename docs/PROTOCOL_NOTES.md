@@ -154,7 +154,12 @@ V3 0x001A (116 B frame, 102 B payload, crc=OK — full live capture from 91f0e46
   - **CRITICAL quirk:** `0x0004` **RX** frames have **NO trailing 2-byte CRC16** and use **`len = total_wire_len - 1`** (whereas TX and all other V3 commands use `len = total_wire_len - 3` + CRC16).
   - **HR (`0x03`, `headSize = 29`)**: samples `(delta_sec u8, bpm u8)`, skip `bpm == 0` overflow spacers.
   - **Stress/Pressure (`0x02`, `headSize = 13`)**: `start_min` is **minutes** from midnight; samples `(delta_min u8, score 1..99 u8)`.
-  - **SpO2 (`0x01`, `headSize = 13`)** & **Sleep (`0x07`, `headSize = 40`)**: defensive parsing + raw RX logging (no non-empty reference captures existed in `toobur-veryfit-research`).
+  - **SpO2 (`0x01`, `headSize = 13`) — HARDWARE-VERIFIED on boAt Xtend `fw 15` (`f51ba6b`, 2026-12-30)!**
+    - Real non-empty RX (41 B, `len = 0x28`, no CRC): `00 01 01 00 00 01 00 0D 00 02 00 00 00 00  EA 07 0C 1E A4 02 00 00 01 02 00 00 00  00 61`
+    - Exact same 13-byte header as Stress: `2026-12-30`, `start_min = 0x02A4 = 676` (`11:16 AM`), sample `(delta_min=0, spo2=0x61=97%)`.
+  - **Sleep (`0x07`, `headSize = 40`)**: verified empty START/STOP ACK on boAt Xtend `fw 15` (`len=0x41` START, `len=0x19` STOP).
+  - **All 10 `SET` opcodes ACK-confirmed on boAt Xtend `fw 15`:** `03 32` (brightness), `03 11` (units), `03 22` (wrist L/R), `03 03` (step goal), `03 25` (continuous HR), `03 44` (SpO2), `03 45` (stress), `03 20` (sedentary), `03 60` (drink water), `03 29` (DND + `07 40 00 00 10` notify).
+  - **`D1 08` confirmed unsupported on `fw 15`** for both `compression=0x02` and `0x00` (no ACK).
   - Previously polled V2 `02 08`/`02 09`/`02 0A`/`02 0B` do not exist on iDO/ID206 firmware.
 - **`0x07 0x01` Exact Music / Camera / Call Mapping (`orangebrush/angelfit` `protocol_val.h`):**
   - `0x01` = `MUSIC_START` (Play), `0x02` = `MUSIC_PAUSE` (Pause — was Next!), `0x03` = `MUSIC_STOP` (Stop — was Prev!), `0x04` = `MUSIC_LAST` (Prev — was Vol+!), `0x05` = `MUSIC_NEXT` (Next — was Vol-!), `0x06`/`0x07` = Camera shot/burst, `0x08` = `VOLUME_UP`, `0x09` = `VOLUME_DOWN`, `0x0C`/`0x0D` = Answer/Reject call. Also read as `u16 LE` so >255 values cannot alias into `1..9`.

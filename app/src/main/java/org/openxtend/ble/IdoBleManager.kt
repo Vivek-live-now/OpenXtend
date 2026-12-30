@@ -101,7 +101,12 @@ class IdoBleManager(private val context: Context) {
     private var isHealthSyncRunning = false
     private var readWatchdogJob: Job? = null
 
-    private val writeQueue: Queue<ByteArray> = LinkedList()
+    private data class PendingWrite(
+        val bytes: ByteArray,
+        val ack: CompletableDeferred<Boolean>? = null
+    )
+
+    private val writeQueue: Queue<PendingWrite> = LinkedList()
     @Volatile
     private var isWriting = false
     @Volatile
@@ -227,11 +232,7 @@ class IdoBleManager(private val context: Context) {
         bluetoothGatt?.disconnect()
         bluetoothGatt?.close()
         bluetoothGatt = null
-        writeQueue.clear()
-        isWriting = false
-        writeStartedAtMs = 0L
-        pendingWriteAck?.complete(false)
-        pendingWriteAck = null
+        clearWriteQueue()
         pendingHealthAck?.complete(null)
         pendingHealthAck = null
         pendingNoticeAck?.complete(null)
@@ -262,11 +263,7 @@ class IdoBleManager(private val context: Context) {
                     readWatchdogJob?.cancel()
                     readWatchdogJob = null
                     _connectionStatus.value = ConnectionStatus.DISCONNECTED
-                    writeQueue.clear()
-                    isWriting = false
-                    writeStartedAtMs = 0L
-                    pendingWriteAck?.complete(false)
-                    pendingWriteAck = null
+                    clearWriteQueue()
                     pendingHealthAck?.complete(null)
                     pendingHealthAck = null
                     pendingNoticeAck?.complete(null)
@@ -1197,6 +1194,18 @@ class IdoBleManager(private val context: Context) {
         }
     }
 
+    private fun clearWriteQueue() {
+        synchronized(writeQueue) {
+            while (writeQueue.isNotEmpty()) {
+                writeQueue.poll()?.ack?.complete(false)
+            }
+            isWriting = false
+            writeStartedAtMs = 0L
+            pendingWriteAck?.complete(false)
+            pendingWriteAck = null
+        }
+    }
+
     private fun releaseStaleWriteLockLocked() {
         val started = writeStartedAtMs
         if (isWriting && started > 0L && (System.currentTimeMillis() - started) > WRITE_LOCK_TIMEOUT_MS) {
@@ -1212,7 +1221,7 @@ class IdoBleManager(private val context: Context) {
     fun enqueueCommand(packet: ByteArray) {
         synchronized(writeQueue) {
             releaseStaleWriteLockLocked()
-            writeQueue.add(packet)
+            writeQueue.add(PendingWrite(packet, null))
             if (!isWriting) {
                 processQueue()
             }
@@ -1223,13 +1232,15 @@ class IdoBleManager(private val context: Context) {
         synchronized(writeQueue) {
             releaseStaleWriteLockLocked()
             if (writeQueue.isEmpty() || isWriting) return
-            val nextPacket = writeQueue.peek() ?: return
+            val next = writeQueue.peek() ?: return
             val gatt = bluetoothGatt ?: return
             val char = writeCharNormal ?: return
             writeQueue.poll()
 
+            val nextPacket = next.bytes
             isWriting = true
             writeStartedAtMs = System.currentTimeMillis()
+            pendingWriteAck = next.ack
             val success = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 gatt.writeCharacteristic(char, nextPacket, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) == BluetoothStatusCodes.SUCCESS
             } else {
@@ -1240,7 +1251,10 @@ class IdoBleManager(private val context: Context) {
                 gatt.writeCharacteristic(char)
             }
 
-            if (nextPacket.isNotEmpty() && (nextPacket[0].toInt() and 0xFF) == 0x11) {
+            // Log TX control frames (D1 non-data, V3, 0x11) uniformly from the single FIFO writer
+            val b0 = nextPacket.getOrNull(0)?.toInt()?.and(0xFF) ?: -1
+            val b1 = nextPacket.getOrNull(1)?.toInt()?.and(0xFF) ?: -1
+            if ((b0 == 0xD1 && b1 != 0x02) || b0 == 0x33 || b0 == 0x11) {
                 val tag = if (success) "[TX 0AF6]" else "[TX FAIL 0AF6]"
                 logPacketEntryWithPrefix(
                     AudioPacketSource.CONTROL,
@@ -1252,8 +1266,11 @@ class IdoBleManager(private val context: Context) {
 
             if (!success) {
                 Log.w(TAG, "GATT writeCharacteristic returned false, clearing write lock")
+                val failedAck = pendingWriteAck
+                pendingWriteAck = null
                 isWriting = false
                 writeStartedAtMs = 0L
+                failedAck?.complete(false)
                 scope.launch {
                     delay(60)
                     processQueue()
@@ -1371,13 +1388,7 @@ class IdoBleManager(private val context: Context) {
      */
     fun refreshGattDump() {
         val gatt = bluetoothGatt ?: return
-        synchronized(writeQueue) {
-            writeQueue.clear()
-            isWriting = false
-            writeStartedAtMs = 0L
-            pendingWriteAck?.complete(false)
-            pendingWriteAck = null
-        }
+        clearWriteQueue()
         capabilityLines.clear()
         gatt.discoverServices()
     }
@@ -1641,67 +1652,30 @@ class IdoBleManager(private val context: Context) {
         bulkTransferManager.cancel()
     }
 
-    private suspend fun writeNormalSuspended(frame: ByteArray, timeoutMs: Long = 3000L): Boolean {
-        val gatt = bluetoothGatt ?: return false
-        val char = writeCharNormal ?: return false
-
-        // Wait briefly for any queued write already in flight (and release stale lock if wedged)
-        var waited = 0L
-        while (isWriting && waited < WRITE_LOCK_TIMEOUT_MS + 200L) {
-            synchronized(writeQueue) {
-                releaseStaleWriteLockLocked()
-            }
-            if (!isWriting) break
-            delay(15)
-            waited += 15
-        }
+    private suspend fun writeNormalSuspended(frame: ByteArray, timeoutMs: Long = 3500L): Boolean {
+        if (bluetoothGatt == null || writeCharNormal == null) return false
 
         val deferred = CompletableDeferred<Boolean>()
-        val started = synchronized(writeQueue) {
+        val entry = PendingWrite(frame, deferred)
+        synchronized(writeQueue) {
             releaseStaleWriteLockLocked()
-            if (isWriting) return@synchronized false
-            isWriting = true
-            writeStartedAtMs = System.currentTimeMillis()
-            pendingWriteAck = deferred
-            val ok = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                gatt.writeCharacteristic(char, frame, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) == BluetoothStatusCodes.SUCCESS
-            } else {
-                @Suppress("DEPRECATION")
-                char.value = frame
-                char.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-                @Suppress("DEPRECATION")
-                gatt.writeCharacteristic(char)
+            writeQueue.add(entry)
+            if (!isWriting) {
+                processQueue()
             }
-            if (!ok) {
-                isWriting = false
-                writeStartedAtMs = 0L
-                pendingWriteAck = null
-            }
-            ok
         }
 
-        // Log TX control frames (D1 non-data, V3, 0x11) with actual dispatch outcome
-        val b0 = frame.getOrNull(0)?.toInt()?.and(0xFF) ?: -1
-        val b1 = frame.getOrNull(1)?.toInt()?.and(0xFF) ?: -1
-        if ((b0 == 0xD1 && b1 != 0x02) || b0 == 0x33 || b0 == 0x11) {
-            val tag = if (started) "[TX 0AF6]" else "[TX FAIL 0AF6]"
-            logPacketEntryWithPrefix(
-                AudioPacketSource.CONTROL,
-                "$tag ${AudioUtils.toHexPreview(frame, frame.size)}",
-                frame.size
-            )
-            _audioDebugState.value = _audioDebugState.value.copy(recentPackets = snapshotPacketLogs())
-        }
-
-        if (!started) return false
         return try {
             withTimeoutOrNull(timeoutMs) { deferred.await() } ?: false
         } finally {
-            if (pendingWriteAck === deferred) {
-                pendingWriteAck = null
-                isWriting = false
-                writeStartedAtMs = 0L
-                processQueue()
+            synchronized(writeQueue) {
+                writeQueue.remove(entry)
+                if (pendingWriteAck === deferred) {
+                    pendingWriteAck = null
+                    isWriting = false
+                    writeStartedAtMs = 0L
+                    processQueue()
+                }
             }
         }
     }

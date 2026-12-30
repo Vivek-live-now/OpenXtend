@@ -351,6 +351,24 @@ class IdoV3ProtocolTest {
             hex("33 DA AD DA AD 01 10 00 04 00 30 00 00 01 01 00 00 D5 E1").toList(),
             spo2Start.toList()
         )
+
+        // Real boAt Xtend (ID206, fw 15) live SpO2 capture (2026-12-30, 11:16 AM, 97% SpO2!)
+        val realSpo2Wire = hex(
+            "33 DA AD DA AD 01 28 00 04 00 26 00 " +
+                "00 01 01 00 00 01 00 0D 00 02 00 00 00 00 " +
+                "EA 07 0C 1E A4 02 00 00 01 02 00 00 00 " +
+                "00 61"
+        )
+        val realSpo2Frame = IdoV3Protocol.parseFrame(realSpo2Wire)
+        assertNotNull(realSpo2Frame)
+        val realSpo2Parsed = IdoV3Protocol.parseHealthSyncPayload(realSpo2Frame!!.payload)
+        assertNotNull(realSpo2Parsed)
+        assertEquals(IdoV3Protocol.HEALTH_TYPE_SPO2, realSpo2Parsed!!.dataType)
+        assertEquals(2026, realSpo2Parsed.year)
+        assertEquals(12, realSpo2Parsed.month)
+        assertEquals(30, realSpo2Parsed.day)
+        assertEquals(97, realSpo2Parsed.latestValue) // 0x61 = 97%
+        assertEquals(1, realSpo2Parsed.sampleCount)
     }
 
     @Test
