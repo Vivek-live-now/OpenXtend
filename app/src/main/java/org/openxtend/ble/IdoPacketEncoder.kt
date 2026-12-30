@@ -365,4 +365,265 @@ object IdoPacketEncoder {
     fun buildAlexaState(state: Int): ByteArray {
         return byteArrayOf(0x13, 0x02, state.toByte(), 0x00)
     }
+
+    // -------------------------------------------------------------------------
+    // Extended iDO / VeryFit V2 Protocol Command Builders
+    // -------------------------------------------------------------------------
+
+    /**
+     * SET 0x03 0x02: Configure an alarm slot on the watch (8 bytes).
+     * Format: 03 02 [index] [status AA/55] [type=0x01] [hour] [minute] [repeatMask]
+     * [repeatMask] is a 7-bit day mask (default 0x7F = every day).
+     */
+    fun buildSetAlarm(
+        index: Int,
+        enabled: Boolean,
+        hour: Int,
+        minute: Int,
+        repeatMask: Int = 0x7F
+    ): ByteArray {
+        val status = if (enabled) 0xAA.toByte() else 0x55.toByte()
+        return byteArrayOf(
+            0x03,
+            0x02,
+            index.coerceIn(0, 9).toByte(),
+            status,
+            0x01,
+            hour.coerceIn(0, 23).toByte(),
+            minute.coerceIn(0, 59).toByte(),
+            (repeatMask and 0x7F).toByte()
+        )
+    }
+
+    /**
+     * SET 0x03 0x03: Set daily step goal (6 bytes).
+     * Format: 03 03 [steps_b0] [steps_b1] [steps_b2] [steps_b3] (4-byte little-endian uint32).
+     */
+    fun buildSetStepGoal(targetSteps: Int): ByteArray {
+        val steps = targetSteps.coerceAtLeast(0).toLong()
+        return byteArrayOf(
+            0x03,
+            0x03,
+            (steps and 0xFFL).toByte(),
+            ((steps shr 8) and 0xFFL).toByte(),
+            ((steps shr 16) and 0xFFL).toByte(),
+            ((steps shr 24) and 0xFFL).toByte()
+        )
+    }
+
+    /**
+     * SET 0x03 0x11: Set measurement and clock units (6 bytes).
+     * Format: 03 11 [distance] [weight] [temperature] [timeFormat]
+     * Values: 0x01 = metric (km / kg / C) or 24-hour, 0x02 = imperial (mi / lb / F) or 12-hour.
+     */
+    fun buildSetUnits(isMetric: Boolean, is24Hour: Boolean): ByteArray {
+        val unitByte = if (isMetric) 0x01.toByte() else 0x02.toByte()
+        val timeByte = if (is24Hour) 0x01.toByte() else 0x02.toByte()
+        return byteArrayOf(0x03, 0x11, unitByte, unitByte, unitByte, timeByte)
+    }
+
+    /**
+     * SET 0x03 0x12: Set which wrist the watch is worn on (3 bytes).
+     * Format: 03 12 [hand] where 0x00 = left wrist, 0x01 = right wrist.
+     */
+    fun buildSetWristHand(isLeftHand: Boolean): ByteArray {
+        return byteArrayOf(0x03, 0x12, if (isLeftHand) 0x00 else 0x01)
+    }
+
+    /**
+     * SET 0x03 0x20: Configure sedentary / move reminder (9 bytes).
+     * Format: 03 20 [status AA/55] [intervalMin] [startH] [startM] [endH] [endM] [repeatMask]
+     * [intervalMinutes] is coerced into 15..180.
+     */
+    fun buildSetSedentaryReminder(
+        enabled: Boolean,
+        intervalMinutes: Int,
+        startHour: Int,
+        startMin: Int,
+        endHour: Int,
+        endMin: Int,
+        repeatMask: Int = 0x7F
+    ): ByteArray {
+        val status = if (enabled) 0xAA.toByte() else 0x55.toByte()
+        return byteArrayOf(
+            0x03,
+            0x20,
+            status,
+            intervalMinutes.coerceIn(15, 180).toByte(),
+            startHour.coerceIn(0, 23).toByte(),
+            startMin.coerceIn(0, 59).toByte(),
+            endHour.coerceIn(0, 23).toByte(),
+            endMin.coerceIn(0, 59).toByte(),
+            (repeatMask and 0x7F).toByte()
+        )
+    }
+
+    /**
+     * SET 0x03 0x22: Toggle anti-lost disconnect alert (3 bytes).
+     * Format: 03 22 [status AA/55]
+     */
+    fun buildSetAntiLost(enabled: Boolean): ByteArray {
+        val status = if (enabled) 0xAA.toByte() else 0x55.toByte()
+        return byteArrayOf(0x03, 0x22, status)
+    }
+
+    /**
+     * SET 0x03 0x27: Set watch screen-on timeout (3 bytes).
+     * Format: 03 27 [seconds] where [seconds] is coerced to 5..30.
+     */
+    fun buildSetScreenTimeout(seconds: Int): ByteArray {
+        return byteArrayOf(0x03, 0x27, seconds.coerceIn(5, 30).toByte())
+    }
+
+    /**
+     * SET 0x03 0x29: Configure Do Not Disturb schedule (7 bytes).
+     * Format: 03 29 [status AA/55] [startHour] [startMin] [endHour] [endMin]
+     */
+    fun buildSetDoNotDisturb(
+        enabled: Boolean,
+        startHour: Int,
+        startMin: Int,
+        endHour: Int,
+        endMin: Int
+    ): ByteArray {
+        val status = if (enabled) 0xAA.toByte() else 0x55.toByte()
+        return byteArrayOf(
+            0x03,
+            0x29,
+            status,
+            startHour.coerceIn(0, 23).toByte(),
+            startMin.coerceIn(0, 59).toByte(),
+            endHour.coerceIn(0, 23).toByte(),
+            endMin.coerceIn(0, 59).toByte()
+        )
+    }
+
+    /**
+     * SET 0x03 0x2B: Set watch display brightness (3 bytes).
+     * Format: 03 2B [levelPercent] where [levelPercent] is coerced to 10..100.
+     */
+    fun buildSetDisplayBrightness(levelPercent: Int): ByteArray {
+        return byteArrayOf(0x03, 0x2B, levelPercent.coerceIn(10, 100).toByte())
+    }
+
+    /**
+     * SET 0x03 0x30: Configure high/low heart-rate warning thresholds (5 bytes).
+     * Format: 03 30 [status AA/55] [maxBpm] [minBpm]
+     * [maxBpm] is coerced to 60..220 and [minBpm] to 30..120.
+     */
+    fun buildSetHeartRateWarning(enabled: Boolean, maxBpm: Int, minBpm: Int): ByteArray {
+        val status = if (enabled) 0xAA.toByte() else 0x55.toByte()
+        return byteArrayOf(
+            0x03,
+            0x30,
+            status,
+            maxBpm.coerceIn(60, 220).toByte(),
+            minBpm.coerceIn(30, 120).toByte()
+        )
+    }
+
+    /**
+     * SET 0x03 0x35: Configure drink water reminder schedule (8 bytes).
+     * Format: 03 35 [status AA/55] [intervalMin] [startH] [startM] [endH] [endM]
+     * [intervalMinutes] is coerced to 15..240.
+     */
+    fun buildSetDrinkWaterReminder(
+        enabled: Boolean,
+        intervalMinutes: Int,
+        startHour: Int,
+        startMin: Int,
+        endHour: Int,
+        endMin: Int
+    ): ByteArray {
+        val status = if (enabled) 0xAA.toByte() else 0x55.toByte()
+        return byteArrayOf(
+            0x03,
+            0x35,
+            status,
+            intervalMinutes.coerceIn(15, 240).toByte(),
+            startHour.coerceIn(0, 23).toByte(),
+            startMin.coerceIn(0, 59).toByte(),
+            endHour.coerceIn(0, 23).toByte(),
+            endMin.coerceIn(0, 59).toByte()
+        )
+    }
+
+    /**
+     * SET 0x03 0x36: Toggle continuous SpO2 monitoring (3 bytes).
+     * Format: 03 36 [status AA/55]
+     */
+    fun buildSetContinuousSpo2(enabled: Boolean): ByteArray {
+        val status = if (enabled) 0xAA.toByte() else 0x55.toByte()
+        return byteArrayOf(0x03, 0x36, status)
+    }
+
+    /**
+     * SET 0x03 0x37: Toggle automatic stress monitoring (3 bytes).
+     * Format: 03 37 [status AA/55]
+     */
+    fun buildSetStressMonitoring(enabled: Boolean): ByteArray {
+        val status = if (enabled) 0xAA.toByte() else 0x55.toByte()
+        return byteArrayOf(0x03, 0x37, status)
+    }
+
+    /**
+     * GET 0x02 0x09: Request latest sleep summary data (2 bytes).
+     */
+    fun buildGetSleepSummary(): ByteArray {
+        return byteArrayOf(0x02, 0x09)
+    }
+
+    /**
+     * GET 0x02 0x0A: Request live SpO2 measurement (2 bytes).
+     */
+    fun buildGetLiveSpo2(): ByteArray {
+        return byteArrayOf(0x02, 0x0A)
+    }
+
+    /**
+     * GET 0x02 0x0B: Request current stress reading (2 bytes).
+     */
+    fun buildGetStress(): ByteArray {
+        return byteArrayOf(0x02, 0x0B)
+    }
+
+    /**
+     * SET 0x03 0x26: Stop active Find My Phone alert (4 bytes).
+     * Format: 03 26 00 00
+     */
+    fun buildFindPhoneStop(): ByteArray {
+        return byteArrayOf(0x03, 0x26, 0x00, 0x00)
+    }
+
+    /**
+     * CMD 0x06 0x01: Enter or exit remote camera shutter mode on the watch (3 bytes).
+     * Format: 06 01 [state] where 0x01 = enter, 0x00 = exit.
+     */
+    fun buildSetCameraMode(enabled: Boolean): ByteArray {
+        return byteArrayOf(0x06, 0x01, if (enabled) 0x01 else 0x00)
+    }
+
+    /**
+     * CMD 0x06 0x02: Push music playback state and track title to the watch.
+     * Format: 06 02 [state] [titleLen] [utf8 title truncated to 16 bytes]
+     * state: 0x01 = playing, 0x00 = paused.
+     */
+    fun buildMusicPlaybackState(isPlaying: Boolean, title: String): ByteArray {
+        val titleBytes = title.toByteArray(StandardCharsets.UTF_8).take(16).toByteArray()
+        val packet = ByteArray(4 + titleBytes.size)
+        packet[0] = 0x06
+        packet[1] = 0x02
+        packet[2] = if (isPlaying) 0x01 else 0x00
+        packet[3] = titleBytes.size.toByte()
+        System.arraycopy(titleBytes, 0, packet, 4, titleBytes.size)
+        return packet
+    }
+
+    /**
+     * CMD 0xF0 0x02: Trigger factory reset on the watch MCU (2 bytes).
+     */
+    fun buildFactoryReset(): ByteArray {
+        return byteArrayOf(0xF0.toByte(), 0x02)
+    }
 }
+

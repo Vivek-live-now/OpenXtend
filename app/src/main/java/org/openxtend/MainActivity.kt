@@ -1,6 +1,8 @@
 package org.openxtend
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -22,12 +24,18 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.core.content.ContextCompat
+import org.openxtend.ble.BulkTransferState
+import org.openxtend.data.StoredAlarm
+import org.openxtend.data.WatchSettingsRepository
 import org.openxtend.model.ConnectionStatus
 import org.openxtend.model.NotificationApp
+import org.openxtend.model.WatchAudioDebugState
 import org.openxtend.model.WatchInfo
 import org.openxtend.model.WatchSettings
+import org.openxtend.service.NotificationCollectorService
 import org.openxtend.service.WatchSyncService
 import org.openxtend.weather.WeatherService
+import java.util.Calendar
 import kotlinx.coroutines.launch
 import org.openxtend.ui.screens.ControlsScreen
 import org.openxtend.ui.screens.DashboardScreen
@@ -58,10 +66,16 @@ class MainActivity : ComponentActivity() {
             syncService = binder?.getService()
             isBoundState.value = true
 
-            // Set up watch event listeners (e.g. Find My Phone & Voice Assistant)
+            // Set up watch event listeners (e.g. Find My Phone, Camera Shutter & Voice Assistant)
             syncService?.bleManager?.onFindPhoneRequested = {
+                syncService?.startFindPhoneAlarm()
                 runOnUiThread {
                     Toast.makeText(this@MainActivity, "Watch triggered: Find Phone!", Toast.LENGTH_LONG).show()
+                }
+            }
+            syncService?.bleManager?.onCameraShutterTriggered = {
+                runOnUiThread {
+                    Toast.makeText(this@MainActivity, "Watch Camera Shutter triggered!", Toast.LENGTH_SHORT).show()
                 }
             }
             syncService?.bleManager?.onVoiceAssistantTriggered = { key, _ ->
@@ -139,7 +153,46 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun MainContent() {
         var currentTab by remember { mutableStateOf(MainTab.DASHBOARD) }
-        var settings by remember { mutableStateOf(WatchSettings()) }
+        val settingsRepo = remember { WatchSettingsRepository(applicationContext) }
+        var settings by remember {
+            val saved = settingsRepo.load()
+            val mappedApps = saved.enabledNotificationAppNames.mapNotNull { name ->
+                NotificationApp.values().firstOrNull { it.name == name }
+            }.toSet()
+            mutableStateOf(
+                WatchSettings(
+                    raiseToWake = saved.raiseToWake,
+                    musicControl = saved.musicControl,
+                    weatherEnabled = saved.weatherEnabled,
+                    doNotDisturb = saved.doNotDisturb,
+                    dndStartHour = saved.dndStartHour,
+                    dndEndHour = saved.dndEndHour,
+                    sedentaryEnabled = saved.sedentaryEnabled,
+                    sedentaryIntervalMin = saved.sedentaryIntervalMin,
+                    drinkWaterEnabled = saved.drinkWaterEnabled,
+                    drinkWaterIntervalMin = saved.drinkWaterIntervalMin,
+                    continuousHr = saved.continuousHr,
+                    continuousSpo2 = saved.continuousSpo2,
+                    stressMonitoring = saved.stressMonitoring,
+                    stepGoal = saved.stepGoal,
+                    brightnessPercent = saved.brightnessPercent,
+                    screenTimeoutSec = saved.screenTimeoutSec,
+                    is24Hour = saved.is24Hour,
+                    isMetric = saved.isMetric,
+                    isLeftWrist = saved.isLeftWrist,
+                    antiLostEnabled = saved.antiLostEnabled,
+                    enabledNotificationApps = if (mappedApps.isEmpty()) NotificationApp.values().toSet() else mappedApps
+                )
+            )
+        }
+        var alarmStates by remember {
+            val savedAlarms = settingsRepo.alarms
+            val padded = (0 until 3).map { idx ->
+                val found = savedAlarms.firstOrNull { it.index == idx }
+                if (found != null) Triple(found.enabled, found.hour, found.minute) else Triple(false, 7 + idx, 0)
+            }
+            mutableStateOf(padded)
+        }
         val weatherService = remember { WeatherService(applicationContext) }
         var weatherSummary by remember { mutableStateOf(weatherService.getLastWeatherSummary()) }
         val coroutineScope = rememberCoroutineScope()
@@ -150,6 +203,25 @@ class MainActivity : ComponentActivity() {
             ?: remember { mutableStateOf(WatchInfo()) })
         val discoveredDevices by (syncService?.bleManager?.discoveredDevices?.collectAsState()
             ?: remember { mutableStateOf(emptyList()) })
+        val audioDebugState by (syncService?.bleManager?.audioDebugState?.collectAsState()
+            ?: remember { mutableStateOf(WatchAudioDebugState()) })
+        val gattSummary by (syncService?.bleManager?.gattSummary?.collectAsState()
+            ?: remember { mutableStateOf("Not discovered yet") })
+        val gattDump by (syncService?.bleManager?.gattDump?.collectAsState()
+            ?: remember { mutableStateOf("") })
+        val bulkTransferState by (syncService?.bleManager?.bulkTransferState?.collectAsState()
+            ?: remember { mutableStateOf(BulkTransferState()) })
+        val installedDials by (syncService?.bleManager?.installedDials?.collectAsState()
+            ?: remember { mutableStateOf(emptyList()) })
+        val dialListStatus by (syncService?.bleManager?.dialListStatus?.collectAsState()
+            ?: remember { mutableStateOf("Connect & tap Fetch Faces first") })
+        val isFetchingDials by (syncService?.bleManager?.isFetchingDials?.collectAsState()
+            ?: remember { mutableStateOf(false) })
+        val hasFetchedDials by (syncService?.bleManager?.hasFetchedDials?.collectAsState()
+            ?: remember { mutableStateOf(false) })
+        val isFindPhoneRinging by (syncService?.isFindPhoneRinging?.collectAsState()
+            ?: remember { mutableStateOf(false) })
+        val recentNotifications by NotificationCollectorService.recentNotifications.collectAsState()
 
         Scaffold(
             bottomBar = {
@@ -182,6 +254,8 @@ class MainActivity : ComponentActivity() {
                         connectionStatus = connectionStatus,
                         watchInfo = watchInfo,
                         discoveredDevices = discoveredDevices,
+                        isFindPhoneRinging = isFindPhoneRinging,
+                        onStopFindPhone = { syncService?.stopFindPhoneAlarm() },
                         onStartScan = { syncService?.bleManager?.startScan() },
                         onStopScan = { syncService?.bleManager?.stopScan() },
                         onConnectDevice = { device -> syncService?.bleManager?.connect(device) },
@@ -192,8 +266,80 @@ class MainActivity : ComponentActivity() {
                     )
                     MainTab.GEMINI -> GeminiScreen(
                         isConnected = (connectionStatus == ConnectionStatus.CONNECTED),
+                        audioDebugState = audioDebugState,
+                        gattSummary = gattSummary,
+                        gattDump = gattDump,
+                        onCopyGattDump = {
+                            if (gattDump.isNotBlank()) {
+                                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                clipboard.setPrimaryClip(ClipData.newPlainText("OpenXtend GATT Dump", gattDump))
+                                Toast.makeText(this@MainActivity, "Copied GATT dump!", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        onRefreshGatt = {
+                            syncService?.bleManager?.refreshGattDump()
+                            Toast.makeText(this@MainActivity, "Refreshing GATT & capabilities...", Toast.LENGTH_SHORT).show()
+                        },
                         onSendToWatch = { replyText ->
                             syncService?.bleManager?.pushVoiceResponse(replyText)
+                        },
+                        onToggleLiveMonitor = { enabled ->
+                            syncService?.bleManager?.updateAudioDebugSettings(liveMonitorEnabled = enabled)
+                            if (!enabled) syncService?.audioPlayer?.stopLiveStream()
+                        },
+                        onToggleDebugOnly = { enabled ->
+                            syncService?.bleManager?.updateAudioDebugSettings(debugOnlyMode = enabled)
+                        },
+                        onChangeSampleRate = { rate ->
+                            syncService?.bleManager?.updateAudioDebugSettings(sampleRate = rate)
+                        },
+                        onChangeDecodeMode = { mode ->
+                            syncService?.bleManager?.updateAudioDebugSettings(decodeMode = mode)
+                        },
+                        onChangeHeaderSkip = { skip ->
+                            syncService?.bleManager?.updateAudioDebugSettings(headerSkipPerPacket = skip)
+                        },
+                        onPlayCapture = { syncService?.playLastCapture() },
+                        onStopPlayback = { syncService?.stopAudioPlayback() },
+                        onToggleManualCapture = {
+                            val svc = syncService ?: return@GeminiScreen
+                            if (audioDebugState.isManualCapture) {
+                                svc.audioPlayer.stopLiveStream()
+                                svc.bleManager.stopManualAudioCapture()
+                            } else {
+                                svc.bleManager.startManualAudioCapture()
+                            }
+                        },
+                        onClearCapture = {
+                            syncService?.stopAudioPlayback()
+                            syncService?.bleManager?.clearAudioCapture()
+                        },
+                        onSaveWav = {
+                            val res = syncService?.saveLastCapture(asWav = true)
+                            val msg = res?.fold(
+                                onSuccess = { "Saved WAV: $it" },
+                                onFailure = { "Save failed: ${it.message}" }
+                            ) ?: "Service not ready"
+                            Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                        },
+                        onSaveRaw = {
+                            val res = syncService?.saveLastCapture(asWav = false)
+                            val msg = res?.fold(
+                                onSuccess = { "Saved RAW: $it" },
+                                onFailure = { "Save failed: ${it.message}" }
+                            ) ?: "Service not ready"
+                            Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                        },
+                        onCopyHexDump = {
+                            val dump = syncService?.bleManager?.buildAudioHexDump().orEmpty()
+                            if (dump.isNotBlank()) {
+                                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                clipboard.setPrimaryClip(ClipData.newPlainText("OpenXtend Audio Hex Dump", dump))
+                                Toast.makeText(this@MainActivity, "Copied packet hex dump!", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        onSendCaptureToGemini = {
+                            syncService?.sendLastCaptureToGemini()
                         }
                     )
                     MainTab.CONTROLS -> ControlsScreen(
@@ -202,14 +348,17 @@ class MainActivity : ComponentActivity() {
                         weatherSummary = if (watchInfo.lastWeatherSummary.isNotBlank()) watchInfo.lastWeatherSummary else weatherSummary,
                         onToggleRaiseToWake = { enabled ->
                             settings = settings.copy(raiseToWake = enabled)
+                            settingsRepo.raiseToWake = enabled
                             syncService?.bleManager?.setRaiseToWake(enabled)
                         },
                         onToggleMusicControl = { enabled ->
                             settings = settings.copy(musicControl = enabled)
+                            settingsRepo.musicControl = enabled
                             syncService?.bleManager?.setMusicControl(enabled)
                         },
                         onToggleWeather = { enabled ->
                             settings = settings.copy(weatherEnabled = enabled)
+                            settingsRepo.weatherEnabled = enabled
                             weatherService.setWeatherEnabled(enabled)
                             syncService?.bleManager?.setWeatherSwitch(enabled)
                         },
@@ -229,20 +378,171 @@ class MainActivity : ComponentActivity() {
                         },
                         onRebootWatch = {
                             syncService?.bleManager?.rebootWatch()
+                        },
+                        brightnessPercent = settings.brightnessPercent,
+                        onChangeBrightness = { level ->
+                            settings = settings.copy(brightnessPercent = level)
+                            settingsRepo.brightnessPercent = level
+                            syncService?.bleManager?.setDisplayBrightness(level)
+                        },
+                        screenTimeoutSec = settings.screenTimeoutSec,
+                        onChangeScreenTimeout = { sec ->
+                            settings = settings.copy(screenTimeoutSec = sec)
+                            settingsRepo.screenTimeoutSec = sec
+                            syncService?.bleManager?.setScreenTimeout(sec)
+                        },
+                        is24Hour = settings.is24Hour,
+                        onToggle24Hour = { is24 ->
+                            settings = settings.copy(is24Hour = is24)
+                            settingsRepo.is24Hour = is24
+                            syncService?.bleManager?.setUnits(settings.isMetric, is24)
+                        },
+                        isMetric = settings.isMetric,
+                        onToggleMetric = { metric ->
+                            settings = settings.copy(isMetric = metric)
+                            settingsRepo.isMetric = metric
+                            syncService?.bleManager?.setUnits(metric, settings.is24Hour)
+                        },
+                        isLeftWrist = settings.isLeftWrist,
+                        onToggleLeftWrist = { isLeft ->
+                            settings = settings.copy(isLeftWrist = isLeft)
+                            settingsRepo.isLeftWrist = isLeft
+                            syncService?.bleManager?.setWristHand(isLeft)
+                        },
+                        continuousHr = settings.continuousHr,
+                        onToggleContinuousHr = { enabled ->
+                            settings = settings.copy(continuousHr = enabled)
+                            settingsRepo.continuousHr = enabled
+                            syncService?.bleManager?.setContinuousHeartRate(enabled)
+                        },
+                        continuousSpo2 = settings.continuousSpo2,
+                        onToggleContinuousSpo2 = { enabled ->
+                            settings = settings.copy(continuousSpo2 = enabled)
+                            settingsRepo.continuousSpo2 = enabled
+                            syncService?.bleManager?.setContinuousSpo2(enabled)
+                        },
+                        stressMonitoring = settings.stressMonitoring,
+                        onToggleStressMonitoring = { enabled ->
+                            settings = settings.copy(stressMonitoring = enabled)
+                            settingsRepo.stressMonitoring = enabled
+                            syncService?.bleManager?.setStressMonitoring(enabled)
+                        },
+                        stepGoal = settings.stepGoal,
+                        onChangeStepGoal = { goal ->
+                            settings = settings.copy(stepGoal = goal)
+                            settingsRepo.stepGoal = goal
+                            syncService?.bleManager?.setStepGoal(goal)
+                        },
+                        sedentaryEnabled = settings.sedentaryEnabled,
+                        sedentaryIntervalMin = settings.sedentaryIntervalMin,
+                        onUpdateSedentary = { enabled, interval ->
+                            settings = settings.copy(sedentaryEnabled = enabled, sedentaryIntervalMin = interval)
+                            settingsRepo.sedentaryEnabled = enabled
+                            settingsRepo.sedentaryIntervalMin = interval
+                            syncService?.bleManager?.setSedentaryReminder(enabled, interval)
+                        },
+                        drinkWaterEnabled = settings.drinkWaterEnabled,
+                        drinkWaterIntervalMin = settings.drinkWaterIntervalMin,
+                        onUpdateDrinkWater = { enabled, interval ->
+                            settings = settings.copy(drinkWaterEnabled = enabled, drinkWaterIntervalMin = interval)
+                            settingsRepo.drinkWaterEnabled = enabled
+                            settingsRepo.drinkWaterIntervalMin = interval
+                            syncService?.bleManager?.setDrinkWaterReminder(enabled, interval)
+                        },
+                        dndEnabled = settings.doNotDisturb,
+                        dndStartHour = settings.dndStartHour,
+                        dndEndHour = settings.dndEndHour,
+                        onUpdateDnd = { enabled, startH, endH ->
+                            settings = settings.copy(doNotDisturb = enabled, dndStartHour = startH, dndEndHour = endH)
+                            settingsRepo.doNotDisturb = enabled
+                            settingsRepo.dndStartHour = startH
+                            settingsRepo.dndEndHour = endH
+                            syncService?.bleManager?.setDoNotDisturb(enabled, startH, 0, endH, 0)
+                        },
+                        antiLostEnabled = settings.antiLostEnabled,
+                        onToggleAntiLost = { enabled ->
+                            settings = settings.copy(antiLostEnabled = enabled)
+                            settingsRepo.antiLostEnabled = enabled
+                            syncService?.bleManager?.setAntiLost(enabled)
+                        },
+                        alarmStates = alarmStates,
+                        onUpdateAlarm = { idx, enabled, hour, min ->
+                            alarmStates = alarmStates.toMutableList().apply {
+                                if (idx in indices) this[idx] = Triple(enabled, hour, min)
+                            }
+                            settingsRepo.alarms = alarmStates.mapIndexed { i, t ->
+                                StoredAlarm(index = i, enabled = t.first, hour = t.second, minute = t.third)
+                            }
+                            syncService?.bleManager?.setAlarm(idx, enabled, hour, min)
+                        },
+                        onToggleCameraMode = { enabled ->
+                            settings = settings.copy(cameraModeEnabled = enabled)
+                            syncService?.bleManager?.setCameraMode(enabled)
+                        },
+                        onFindWatch = {
+                            syncService?.bleManager?.findWatch()
+                        },
+                        onShutdownWatch = {
+                            syncService?.bleManager?.shutdownWatch()
+                        },
+                        onFactoryResetWatch = {
+                            syncService?.bleManager?.factoryResetWatch()
                         }
                     )
-                    MainTab.ALERTS -> NotificationsScreen(
-                        isConnected = (connectionStatus == ConnectionStatus.CONNECTED),
-                        onSendTestNotification = { app ->
-                            syncService?.bleManager?.pushNotification(
-                                typeId = app.typeId,
-                                sender = "OpenXtend",
-                                message = "Test notification on boAt Xtend!"
-                            )
-                        }
-                    )
+                    MainTab.ALERTS -> {
+                        val cal = Calendar.getInstance()
+                        val dndNow = settingsRepo.isCurrentlyInDnd(cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE))
+                        NotificationsScreen(
+                            isConnected = (connectionStatus == ConnectionStatus.CONNECTED),
+                            onSendTestNotification = { app ->
+                                syncService?.bleManager?.pushNotification(
+                                    typeId = app.typeId,
+                                    sender = "OpenXtend",
+                                    message = "Test ${app.title} alert on boAt Xtend!"
+                                )
+                            },
+                            enabledApps = settings.enabledNotificationApps,
+                            onToggleApp = { app, enabled ->
+                                val updated = if (enabled) {
+                                    settings.enabledNotificationApps + app
+                                } else {
+                                    settings.enabledNotificationApps - app
+                                }
+                                settings = settings.copy(enabledNotificationApps = updated)
+                                settingsRepo.enabledNotificationAppNames = updated.map { it.name }.toSet()
+                            },
+                            onTestCallAlert = {
+                                syncService?.bleManager?.pushCallAlert("OpenXtend Call")
+                            },
+                            onDismissCallAlert = {
+                                syncService?.bleManager?.dismissCall()
+                            },
+                            recentNotifications = recentNotifications,
+                            isDndActive = dndNow
+                        )
+                    }
                     MainTab.FACES -> WatchFaceScreen(
-                        isConnected = (connectionStatus == ConnectionStatus.CONNECTED)
+                        isConnected = (connectionStatus == ConnectionStatus.CONNECTED),
+                        watchSteps = watchInfo.liveSteps,
+                        watchHeartRate = watchInfo.liveHeartRate,
+                        watchBattery = watchInfo.batteryPercent,
+                        transferState = bulkTransferState,
+                        installedDials = installedDials,
+                        dialListStatus = dialListStatus,
+                        isFetchingDials = isFetchingDials,
+                        hasFetchedDials = hasFetchedDials,
+                        onFetchDials = {
+                            syncService?.bleManager?.fetchWatchFaces()
+                        },
+                        onSwitchDial = { name ->
+                            syncService?.bleManager?.switchWatchFace(name)
+                        },
+                        onFlashBytes = { fileName, data, targetSlot ->
+                            syncService?.bleManager?.flashWatchFace(fileName, data, targetSlot)
+                        },
+                        onCancelFlash = {
+                            syncService?.bleManager?.cancelWatchFaceTransfer()
+                        }
                     )
                 }
             }

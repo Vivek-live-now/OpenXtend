@@ -7,7 +7,17 @@ object IdoPacketDecoder {
     sealed class DecodeResult {
         data class DeviceInfoUpdate(val deviceId: Int, val firmwareVer: Int, val batteryPercent: Int, val isCharging: Boolean, val isLowPower: Boolean) : DecodeResult()
         data class BatteryUpdate(val voltageMv: Int, val batteryPercent: Int, val isCharging: Boolean, val isLowPower: Boolean) : DecodeResult()
-        data class LiveDataUpdate(val steps: Int, val heartRate: Int) : DecodeResult()
+        data class LiveDataUpdate(
+            val steps: Int,
+            val heartRate: Int,
+            val calories: Int = 0,
+            val distanceMeters: Int = 0
+        ) : DecodeResult()
+        data class Spo2Update(val percent: Int) : DecodeResult()
+        data class StressUpdate(val level: Int) : DecodeResult()
+        data class SleepUpdate(val totalMinutes: Int) : DecodeResult()
+        data class MusicControlEvent(val action: Int) : DecodeResult()
+        object CameraShutterTriggered : DecodeResult()
         data class BindResult(val success: Boolean) : DecodeResult()
         data class TimeSyncAck(val success: Boolean) : DecodeResult()
         data class AlexaConfigAck(val key: Int) : DecodeResult()
@@ -71,7 +81,9 @@ object IdoPacketDecoder {
                         if (hr in 30..220) {
                             return DecodeResult.LiveDataUpdate(
                                 steps = current.liveSteps,
-                                heartRate = hr
+                                heartRate = hr,
+                                calories = current.liveCalories,
+                                distanceMeters = current.liveDistanceMeters
                             )
                         }
                     }
@@ -84,29 +96,52 @@ object IdoPacketDecoder {
                         if (hr in 30..220) {
                             return DecodeResult.LiveDataUpdate(
                                 steps = current.liveSteps,
-                                heartRate = hr
+                                heartRate = hr,
+                                calories = current.liveCalories,
+                                distanceMeters = current.liveDistanceMeters
                             )
                         }
                     }
                     0x08 -> { // Activity reply
                         // Format: 02 08 [steps 4B LE] [calories 4B LE] [distance 4B LE]
                         if (data.size >= 6) {
-                            val steps = (data[2].toInt() and 0xFF) or
-                                    ((data[3].toInt() and 0xFF) shl 8) or
-                                    ((data[4].toInt() and 0xFF) shl 16) or
-                                    ((data[5].toInt() and 0xFF) shl 24)
+                            val steps = readInt32LE(data, 2)
+                            val calories = if (data.size >= 10) readInt32LE(data, 6) else current.liveCalories
+                            val distance = if (data.size >= 14) readInt32LE(data, 10) else current.liveDistanceMeters
                             return DecodeResult.LiveDataUpdate(
                                 steps = steps,
-                                heartRate = current.liveHeartRate
+                                heartRate = current.liveHeartRate,
+                                calories = calories,
+                                distanceMeters = distance
                             )
+                        }
+                    }
+                    0x09 -> { // Sleep summary reply: 02 09 [totalMin 2B LE]
+                        if (data.size >= 4) {
+                            val mins = (data[2].toInt() and 0xFF) or ((data[3].toInt() and 0xFF) shl 8)
+                            return DecodeResult.SleepUpdate(mins.coerceIn(0, 1440))
+                        }
+                    }
+                    0x0A -> { // SpO2 reply: 02 0A [spo2%]
+                        if (data.size >= 3) {
+                            val spo2 = data[2].toInt() and 0xFF
+                            if (spo2 in 50..100) {
+                                return DecodeResult.Spo2Update(spo2)
+                            }
+                        }
+                    }
+                    0x0B -> { // Stress reply: 02 0B [stress 1..100]
+                        if (data.size >= 3) {
+                            val stress = data[2].toInt() and 0xFF
+                            if (stress in 1..100) {
+                                return DecodeResult.StressUpdate(stress)
+                            }
                         }
                     }
                     0xA0 -> { // Live Data reply: 02 A0 [steps 4B] [uptime 4B] [dist 4B] [reserved 4B] [hr 1B at index 18]
                         if (data.size >= 6) {
-                            val steps = (data[2].toInt() and 0xFF) or
-                                    ((data[3].toInt() and 0xFF) shl 8) or
-                                    ((data[4].toInt() and 0xFF) shl 16) or
-                                    ((data[5].toInt() and 0xFF) shl 24)
+                            val steps = readInt32LE(data, 2)
+                            val distance = if (data.size >= 14) readInt32LE(data, 10) else current.liveDistanceMeters
 
                             // Confirmed in IDO wire capture: HR byte is at offset 18
                             val hrFrom18 = if (data.size >= 19) data[18].toInt() and 0xFF else 0
@@ -119,7 +154,9 @@ object IdoPacketDecoder {
 
                             return DecodeResult.LiveDataUpdate(
                                 steps = steps,
-                                heartRate = finalHr
+                                heartRate = finalHr,
+                                calories = current.liveCalories,
+                                distanceMeters = distance
                             )
                         }
                     }
@@ -139,9 +176,26 @@ object IdoPacketDecoder {
                     return DecodeResult.BindResult(success)
                 }
             }
-            0x07 -> { // Watch initiated BLE event
-                if (key == 0x40) {
-                    return DecodeResult.DataUpdateNotify(data)
+            0x06 -> { // Watch control events (camera shutter & music control)
+                when (key) {
+                    0x01 -> return DecodeResult.CameraShutterTriggered
+                    0x02 -> {
+                        val action = if (data.size >= 3) data[2].toInt() and 0xFF else 0
+                        return DecodeResult.MusicControlEvent(action)
+                    }
+                }
+            }
+            0x07 -> { // Watch initiated BLE event (per A200-PROTOCOL.md)
+                when (key) {
+                    0x40 -> return DecodeResult.DataUpdateNotify(data)
+                    0x01 -> { // Control event: cmd1 at byte 2 (1-5 music, 556-561 camera, 12/13 call)
+                        val cmd1 = if (data.size >= 3) data[2].toInt() and 0xFF else 0
+                        return when (cmd1) {
+                            in 1..5 -> DecodeResult.MusicControlEvent(cmd1)
+                            else -> DecodeResult.Unknown
+                        }
+                    }
+                    0x02 -> return DecodeResult.FindPhoneTriggered
                 }
             }
             0x12 -> { // Voice Assistant / Alexa protocol events or config ACKs from watch
@@ -156,5 +210,12 @@ object IdoPacketDecoder {
         }
 
         return DecodeResult.Unknown
+    }
+
+    private fun readInt32LE(data: ByteArray, offset: Int): Int {
+        return (data[offset].toInt() and 0xFF) or
+            ((data[offset + 1].toInt() and 0xFF) shl 8) or
+            ((data[offset + 2].toInt() and 0xFF) shl 16) or
+            ((data[offset + 3].toInt() and 0xFF) shl 24)
     }
 }

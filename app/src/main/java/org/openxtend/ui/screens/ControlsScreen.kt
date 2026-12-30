@@ -1,7 +1,9 @@
 package org.openxtend.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -9,14 +11,16 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.openxtend.model.WatchSettings
 import org.openxtend.ui.theme.*
+import java.util.Locale
+import kotlin.math.roundToInt
 
 @Composable
 fun ControlsScreen(
@@ -27,96 +31,446 @@ fun ControlsScreen(
     onToggleMusicControl: (Boolean) -> Unit,
     onToggleWeather: (Boolean) -> Unit,
     onPushWeather: () -> Unit,
-    onRebootWatch: () -> Unit
+    onRebootWatch: () -> Unit,
+    brightnessPercent: Int = 80,
+    onChangeBrightness: (Int) -> Unit = {},
+    screenTimeoutSec: Int = 10,
+    onChangeScreenTimeout: (Int) -> Unit = {},
+    is24Hour: Boolean = true,
+    onToggle24Hour: (Boolean) -> Unit = {},
+    isMetric: Boolean = true,
+    onToggleMetric: (Boolean) -> Unit = {},
+    isLeftWrist: Boolean = true,
+    onToggleLeftWrist: (Boolean) -> Unit = {},
+    continuousHr: Boolean = true,
+    onToggleContinuousHr: (Boolean) -> Unit = {},
+    continuousSpo2: Boolean = false,
+    onToggleContinuousSpo2: (Boolean) -> Unit = {},
+    stressMonitoring: Boolean = false,
+    onToggleStressMonitoring: (Boolean) -> Unit = {},
+    stepGoal: Int = 8000,
+    onChangeStepGoal: (Int) -> Unit = {},
+    sedentaryEnabled: Boolean = false,
+    sedentaryIntervalMin: Int = 60,
+    onUpdateSedentary: (Boolean, Int) -> Unit = { _, _ -> },
+    drinkWaterEnabled: Boolean = false,
+    drinkWaterIntervalMin: Int = 90,
+    onUpdateDrinkWater: (Boolean, Int) -> Unit = { _, _ -> },
+    dndEnabled: Boolean = false,
+    dndStartHour: Int = 22,
+    dndEndHour: Int = 7,
+    onUpdateDnd: (Boolean, Int, Int) -> Unit = { _, _, _ -> },
+    antiLostEnabled: Boolean = false,
+    onToggleAntiLost: (Boolean) -> Unit = {},
+    alarmStates: List<Triple<Boolean, Int, Int>> = listOf(
+        Triple(false, 7, 0),
+        Triple(false, 8, 30),
+        Triple(false, 22, 0)
+    ),
+    onUpdateAlarm: (Int, Boolean, Int, Int) -> Unit = { _, _, _, _ -> },
+    onToggleCameraMode: (Boolean) -> Unit = {},
+    onFindWatch: () -> Unit = {},
+    onShutdownWatch: () -> Unit = {},
+    onFactoryResetWatch: () -> Unit = {}
 ) {
     var showRebootDialog by remember { mutableStateOf(false) }
+    var showShutdownDialog by remember { mutableStateOf(false) }
+    var showFactoryResetDialog by remember { mutableStateOf(false) }
+    var cameraModeEnabled by remember { mutableStateOf(false) }
 
-    Column(
+    var draftBrightness by remember(brightnessPercent) { mutableStateOf(brightnessPercent.coerceIn(10, 100).toFloat()) }
+    var draftStepGoal by remember(stepGoal) { mutableStateOf(stepGoal.coerceIn(2000, 20000).toFloat()) }
+
+    val defaultAlarms = remember {
+        listOf(Triple(false, 7, 0), Triple(false, 8, 30), Triple(false, 22, 0))
+    }
+
+    LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(DarkBackground)
-            .padding(16.dp),
+            .background(DarkBackground),
+        contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Text(
-            text = "HARDWARE CONTROLS",
-            color = AccentCyan,
-            fontSize = 20.sp,
-            fontWeight = FontWeight.Bold,
-            fontFamily = FontFamily.Monospace
-        )
-
-        if (!isConnected) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = CardBackground),
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Text(
-                    text = "Connect your boAt Xtend to configure device settings.",
-                    color = TextSecondary,
-                    modifier = Modifier.padding(16.dp)
-                )
-            }
-            return
+        item {
+            Text(
+                text = "HARDWARE CONTROLS",
+                color = AccentCyan,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace
+            )
         }
 
-        // Gesture & Display Card
-        Card(
-            colors = CardDefaults.cardColors(containerColor = CardBackground),
-            shape = RoundedCornerShape(12.dp)
-        ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Text(
-                    text = "WRIST GESTURES & MEDIA",
-                    color = TextSecondary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace
-                )
+        if (!isConnected) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = SurfaceDark),
+                    border = BorderStroke(1.dp, AccentRed.copy(alpha = 0.4f)),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.BluetoothDisabled,
+                            contentDescription = null,
+                            tint = AccentRed,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = "Connect your boAt Xtend to configure device settings.",
+                            color = TextSecondary,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+            }
+        }
 
-                Spacer(modifier = Modifier.height(12.dp))
-
+        // 1. Wrist Gestures & Display
+        item {
+            SectionCard(title = "WRIST GESTURES & DISPLAY") {
                 ControlSwitchRow(
                     icon = Icons.Default.ScreenRotation,
                     title = "Raise to Wake",
                     subtitle = "Turn display on automatically when lifting wrist",
                     checked = settings.raiseToWake,
+                    enabled = isConnected,
                     onCheckedChange = onToggleRaiseToWake
                 )
 
-                HorizontalDivider(color = SurfaceBorder, modifier = Modifier.padding(vertical = 12.dp))
+                SectionDivider()
 
                 ControlSwitchRow(
                     icon = Icons.Default.MusicNote,
                     title = "Music Control",
                     subtitle = "Control phone media playback from watch menu",
                     checked = settings.musicControl,
+                    enabled = isConnected,
                     onCheckedChange = onToggleMusicControl
+                )
+
+                SectionDivider()
+
+                // Brightness Slider
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.BrightnessHigh,
+                            contentDescription = null,
+                            tint = if (isConnected) AccentCyan else TextSecondary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            text = "Screen Brightness",
+                            color = TextPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 15.sp
+                        )
+                    }
+                    Text(
+                        text = "${draftBrightness.roundToInt()}%",
+                        color = if (isConnected) AccentCyan else TextSecondary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+                Slider(
+                    value = draftBrightness,
+                    onValueChange = { draftBrightness = it },
+                    onValueChangeFinished = {
+                        onChangeBrightness(draftBrightness.roundToInt().coerceIn(10, 100))
+                    },
+                    valueRange = 10f..100f,
+                    enabled = isConnected,
+                    colors = SliderDefaults.colors(
+                        thumbColor = AccentCyan,
+                        activeTrackColor = AccentCyan,
+                        inactiveTrackColor = SurfaceBorder,
+                        disabledThumbColor = TextSecondary,
+                        disabledActiveTrackColor = SurfaceBorder
+                    )
+                )
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                // Screen Timeout Chips
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Default.Timer,
+                        contentDescription = null,
+                        tint = if (isConnected) AccentCyan else TextSecondary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                        text = "Screen Timeout",
+                        color = TextPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                OptionChipRow(
+                    options = listOf(5, 10, 15, 30),
+                    selected = screenTimeoutSec,
+                    labelFor = { "${it}s" },
+                    enabled = isConnected,
+                    onSelect = onChangeScreenTimeout
+                )
+
+                SectionDivider()
+
+                // Left / Right Wrist
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Default.Watch,
+                        contentDescription = null,
+                        tint = if (isConnected) AccentCyan else TextSecondary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                        text = "Wearing Hand",
+                        color = TextPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                OptionChipRow(
+                    options = listOf(true, false),
+                    selected = isLeftWrist,
+                    labelFor = { if (it) "Left Wrist" else "Right Wrist" },
+                    enabled = isConnected,
+                    onSelect = onToggleLeftWrist
+                )
+
+                SectionDivider()
+
+                ControlSwitchRow(
+                    icon = Icons.Default.Schedule,
+                    title = "24-Hour Time",
+                    subtitle = "Use 24h clock format on the watch face",
+                    checked = is24Hour,
+                    enabled = isConnected,
+                    onCheckedChange = onToggle24Hour
+                )
+
+                SectionDivider()
+
+                ControlSwitchRow(
+                    icon = Icons.Default.Straighten,
+                    title = "Metric Units",
+                    subtitle = "km & °C when on, mi & °F when off",
+                    checked = isMetric,
+                    enabled = isConnected,
+                    onCheckedChange = onToggleMetric
                 )
             }
         }
 
-        // Weather Configuration Card
-        Card(
-            colors = CardDefaults.cardColors(containerColor = CardBackground),
-            shape = RoundedCornerShape(12.dp)
-        ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Text(
-                    text = "WEATHER & FORECAST",
-                    color = TextSecondary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace
+        // 2. Health Sensors & Daily Goal
+        item {
+            SectionCard(title = "HEALTH SENSORS & DAILY GOAL") {
+                ControlSwitchRow(
+                    icon = Icons.Default.Favorite,
+                    title = "Continuous Heart Rate",
+                    subtitle = "Periodic optical HR sampling throughout the day",
+                    checked = continuousHr,
+                    enabled = isConnected,
+                    onCheckedChange = onToggleContinuousHr
                 )
 
-                Spacer(modifier = Modifier.height(12.dp))
+                SectionDivider()
 
+                ControlSwitchRow(
+                    icon = Icons.Default.Bloodtype,
+                    title = "SpO2 Monitoring",
+                    subtitle = "Automated blood oxygen saturation tracking",
+                    checked = continuousSpo2,
+                    enabled = isConnected,
+                    onCheckedChange = onToggleContinuousSpo2
+                )
+
+                SectionDivider()
+
+                ControlSwitchRow(
+                    icon = Icons.Default.SelfImprovement,
+                    title = "Stress Monitoring",
+                    subtitle = "Continuous HRV-based stress level estimation",
+                    checked = stressMonitoring,
+                    enabled = isConnected,
+                    onCheckedChange = onToggleStressMonitoring
+                )
+
+                SectionDivider()
+
+                val snappedGoal = ((draftStepGoal / 500f).roundToInt() * 500).coerceIn(2000, 20000)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.DirectionsWalk,
+                            contentDescription = null,
+                            tint = if (isConnected) AccentCyan else TextSecondary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            text = "Daily Step Goal",
+                            color = TextPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 15.sp
+                        )
+                    }
+                    Text(
+                        text = String.format(Locale.US, "%,d steps", snappedGoal),
+                        color = if (isConnected) AccentGreen else TextSecondary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+                Slider(
+                    value = draftStepGoal,
+                    onValueChange = { draftStepGoal = it },
+                    onValueChangeFinished = {
+                        val finalGoal = ((draftStepGoal / 500f).roundToInt() * 500).coerceIn(2000, 20000)
+                        onChangeStepGoal(finalGoal)
+                    },
+                    valueRange = 2000f..20000f,
+                    steps = 35,
+                    enabled = isConnected,
+                    colors = SliderDefaults.colors(
+                        thumbColor = AccentGreen,
+                        activeTrackColor = AccentGreen,
+                        inactiveTrackColor = SurfaceBorder,
+                        activeTickColor = DarkBackground,
+                        inactiveTickColor = SurfaceBorder,
+                        disabledThumbColor = TextSecondary,
+                        disabledActiveTrackColor = SurfaceBorder
+                    )
+                )
+            }
+        }
+
+        // 3. Reminders & Do Not Disturb
+        item {
+            SectionCard(title = "REMINDERS & DO NOT DISTURB") {
+                ControlSwitchRow(
+                    icon = Icons.Default.EventSeat,
+                    title = "Sedentary Reminder",
+                    subtitle = "Vibrate if you stay inactive for too long",
+                    checked = sedentaryEnabled,
+                    enabled = isConnected,
+                    onCheckedChange = { checked -> onUpdateSedentary(checked, sedentaryIntervalMin) }
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                OptionChipRow(
+                    options = listOf(30, 45, 60, 90),
+                    selected = sedentaryIntervalMin,
+                    labelFor = { "${it}m" },
+                    enabled = isConnected && sedentaryEnabled,
+                    onSelect = { interval -> onUpdateSedentary(sedentaryEnabled, interval) }
+                )
+
+                SectionDivider()
+
+                ControlSwitchRow(
+                    icon = Icons.Default.WaterDrop,
+                    title = "Drink Water Reminder",
+                    subtitle = "Periodic hydration alerts on your wrist",
+                    checked = drinkWaterEnabled,
+                    enabled = isConnected,
+                    onCheckedChange = { checked -> onUpdateDrinkWater(checked, drinkWaterIntervalMin) }
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                OptionChipRow(
+                    options = listOf(30, 60, 90, 120),
+                    selected = drinkWaterIntervalMin,
+                    labelFor = { "${it}m" },
+                    enabled = isConnected && drinkWaterEnabled,
+                    onSelect = { interval -> onUpdateDrinkWater(drinkWaterEnabled, interval) }
+                )
+
+                SectionDivider()
+
+                ControlSwitchRow(
+                    icon = Icons.Default.DoNotDisturbOn,
+                    title = "Do Not Disturb",
+                    subtitle = "Mute watch alerts and raise-to-wake during quiet hours",
+                    checked = dndEnabled,
+                    enabled = isConnected,
+                    onCheckedChange = { checked -> onUpdateDnd(checked, dndStartHour, dndEndHour) }
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    HourStepper(
+                        label = "START",
+                        hour = dndStartHour,
+                        enabled = isConnected,
+                        onChangeHour = { newHour -> onUpdateDnd(dndEnabled, newHour, dndEndHour) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    HourStepper(
+                        label = "END",
+                        hour = dndEndHour,
+                        enabled = isConnected,
+                        onChangeHour = { newHour -> onUpdateDnd(dndEnabled, dndStartHour, newHour) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        // 4. Watch Alarms
+        item {
+            SectionCard(title = "WATCH ALARMS") {
+                for (index in 0 until 3) {
+                    val state = alarmStates.getOrElse(index) { defaultAlarms[index] }
+                    AlarmRow(
+                        index = index,
+                        initialEnabled = state.first,
+                        initialHour = state.second,
+                        initialMinute = state.third,
+                        enabled = isConnected,
+                        onApply = { alarmEnabled, hour, minute ->
+                            onUpdateAlarm(index, alarmEnabled, hour, minute)
+                        }
+                    )
+                    if (index < 2) {
+                        SectionDivider()
+                    }
+                }
+            }
+        }
+
+        // 5. Weather & Forecast
+        item {
+            SectionCard(title = "WEATHER & FORECAST") {
                 ControlSwitchRow(
                     icon = Icons.Default.WbSunny,
                     title = "Weather on Watch",
                     subtitle = "Enable real-time weather display on boAt Xtend",
                     checked = settings.weatherEnabled,
+                    enabled = isConnected,
                     onCheckedChange = onToggleWeather
                 )
 
@@ -125,13 +479,18 @@ fun ControlsScreen(
                 Button(
                     onClick = onPushWeather,
                     enabled = isConnected && settings.weatherEnabled,
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentCyan),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = AccentCyan,
+                        contentColor = DarkBackground,
+                        disabledContainerColor = SurfaceDark,
+                        disabledContentColor = TextSecondary
+                    ),
                     shape = RoundedCornerShape(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(Icons.Default.CloudSync, contentDescription = null, tint = DarkBackground)
+                    Icon(Icons.Default.CloudSync, contentDescription = null)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Push Current Weather Now", color = DarkBackground, fontWeight = FontWeight.Bold)
+                    Text("Push Current Weather Now", fontWeight = FontWeight.Bold)
                 }
 
                 if (weatherSummary.isNotBlank()) {
@@ -146,59 +505,167 @@ fun ControlsScreen(
             }
         }
 
-        // Hardware Power Card
-        Card(
-            colors = CardDefaults.cardColors(containerColor = CardBackground),
-            shape = RoundedCornerShape(12.dp)
-        ) {
-            Column(modifier = Modifier.padding(16.dp)) {
+        // 6. Quick Tools & Power
+        item {
+            SectionCard(title = "QUICK TOOLS & POWER") {
+                ControlSwitchRow(
+                    icon = Icons.Default.CameraAlt,
+                    title = "Camera Shutter Mode",
+                    subtitle = "Show remote shutter trigger button on watch screen",
+                    checked = cameraModeEnabled,
+                    enabled = isConnected,
+                    onCheckedChange = { checked ->
+                        cameraModeEnabled = checked
+                        onToggleCameraMode(checked)
+                    }
+                )
+
+                SectionDivider()
+
+                ControlSwitchRow(
+                    icon = Icons.Default.PhonelinkLock,
+                    title = "Anti-Lost Alert",
+                    subtitle = "Vibrate watch when BLE link moves out of range",
+                    checked = antiLostEnabled,
+                    enabled = isConnected,
+                    onCheckedChange = onToggleAntiLost
+                )
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                Button(
+                    onClick = onFindWatch,
+                    enabled = isConnected,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = AccentCyan.copy(alpha = 0.16f),
+                        contentColor = AccentCyan,
+                        disabledContainerColor = SurfaceDark,
+                        disabledContentColor = TextSecondary
+                    ),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isConnected) AccentCyan.copy(alpha = 0.4f) else SurfaceBorder
+                    ),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.Vibration, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Find Watch", fontWeight = FontWeight.Bold)
+                }
+
+                SectionDivider()
+
                 Text(
                     text = "DEVICE MANAGEMENT",
                     color = TextSecondary,
-                    fontSize = 12.sp,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace
                 )
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
-                Button(
-                    onClick = { showRebootDialog = true },
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentRed.copy(alpha = 0.2f), contentColor = AccentRed),
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(Icons.Default.RestartAlt, contentDescription = null)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Reboot Watch (F0 01)", fontWeight = FontWeight.Bold)
-                }
+                DangerActionButton(
+                    label = "Reboot Watch (F0 01)",
+                    icon = Icons.Default.RestartAlt,
+                    enabled = isConnected,
+                    onClick = { showRebootDialog = true }
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                DangerActionButton(
+                    label = "Shutdown Watch (F0 03)",
+                    icon = Icons.Default.PowerSettingsNew,
+                    enabled = isConnected,
+                    onClick = { showShutdownDialog = true }
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                DangerActionButton(
+                    label = "Factory Reset Watch (F0 02)",
+                    icon = Icons.Default.DeleteForever,
+                    enabled = isConnected,
+                    onClick = { showFactoryResetDialog = true }
+                )
             }
+        }
+
+        item {
+            Spacer(modifier = Modifier.height(8.dp))
         }
     }
 
     if (showRebootDialog) {
-        AlertDialog(
-            onDismissRequest = { showRebootDialog = false },
-            title = { Text("Reboot boAt Xtend?", color = TextPrimary) },
-            text = { Text("This will send a hardware reboot command to the Realtek MCU.", color = TextSecondary) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showRebootDialog = false
-                        onRebootWatch()
-                    }
-                ) {
-                    Text("Reboot", color = AccentRed, fontWeight = FontWeight.Bold)
-                }
+        ConfirmPowerDialog(
+            title = "Reboot boAt Xtend?",
+            message = "This sends hardware reboot command F0 01 to the Realtek MCU. The watch will disconnect briefly and restart.",
+            confirmLabel = "Reboot",
+            onConfirm = {
+                showRebootDialog = false
+                onRebootWatch()
             },
-            dismissButton = {
-                TextButton(onClick = { showRebootDialog = false }) {
-                    Text("Cancel", color = TextSecondary)
-                }
-            },
-            containerColor = CardBackground
+            onDismiss = { showRebootDialog = false }
         )
     }
+
+    if (showShutdownDialog) {
+        ConfirmPowerDialog(
+            title = "Shutdown boAt Xtend?",
+            message = "This sends power-off command F0 03. You will need to press the side button or connect the charger to turn the watch back on.",
+            confirmLabel = "Shutdown",
+            onConfirm = {
+                showShutdownDialog = false
+                onShutdownWatch()
+            },
+            onDismiss = { showShutdownDialog = false }
+        )
+    }
+
+    if (showFactoryResetDialog) {
+        ConfirmPowerDialog(
+            title = "Factory Reset boAt Xtend?",
+            message = "This sends wipe command F0 02 and erases all local watch data, alarms, and pairing state. This cannot be undone.",
+            confirmLabel = "Factory Reset",
+            onConfirm = {
+                showFactoryResetDialog = false
+                onFactoryResetWatch()
+            },
+            onDismiss = { showFactoryResetDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun SectionCard(
+    title: String,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = CardBackground),
+        border = BorderStroke(1.dp, SurfaceBorder),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(
+                text = title,
+                color = TextSecondary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            content()
+        }
+    }
+}
+
+@Composable
+private fun SectionDivider() {
+    HorizontalDivider(color = SurfaceBorder, modifier = Modifier.padding(vertical = 12.dp))
 }
 
 @Composable
@@ -207,6 +674,7 @@ private fun ControlSwitchRow(
     title: String,
     subtitle: String,
     checked: Boolean,
+    enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit
 ) {
     Row(
@@ -218,22 +686,357 @@ private fun ControlSwitchRow(
             modifier = Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(imageVector = icon, contentDescription = null, tint = AccentCyan, modifier = Modifier.size(24.dp))
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (enabled) AccentCyan else TextSecondary,
+                modifier = Modifier.size(22.dp)
+            )
             Spacer(modifier = Modifier.width(12.dp))
-            Column {
-                Text(text = title, color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                Text(text = subtitle, color = TextSecondary, fontSize = 12.sp)
+            Column(modifier = Modifier.padding(end = 8.dp)) {
+                Text(
+                    text = title,
+                    color = if (enabled) TextPrimary else TextSecondary,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.sp
+                )
+                Text(
+                    text = subtitle,
+                    color = TextSecondary,
+                    fontSize = 12.sp
+                )
             }
         }
 
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
+            enabled = enabled,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = DarkBackground,
                 checkedTrackColor = AccentCyan,
-                uncheckedTrackColor = SurfaceBorder
+                uncheckedThumbColor = TextSecondary,
+                uncheckedTrackColor = SurfaceBorder,
+                disabledCheckedThumbColor = DarkBackground,
+                disabledCheckedTrackColor = SurfaceBorder,
+                disabledUncheckedThumbColor = TextSecondary,
+                disabledUncheckedTrackColor = SurfaceDark
             )
         )
     }
+}
+
+@Composable
+private fun <T> OptionChipRow(
+    options: List<T>,
+    selected: T,
+    labelFor: (T) -> String,
+    enabled: Boolean,
+    onSelect: (T) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        options.forEach { option ->
+            val isSelected = option == selected
+            Surface(
+                onClick = { onSelect(option) },
+                enabled = enabled,
+                color = when {
+                    isSelected && enabled -> AccentCyan.copy(alpha = 0.2f)
+                    isSelected -> SurfaceDark
+                    else -> SurfaceDark
+                },
+                border = BorderStroke(
+                    1.dp,
+                    if (isSelected && enabled) AccentCyan else SurfaceBorder
+                ),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Box(
+                    modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = labelFor(option),
+                        color = if (isSelected && enabled) AccentCyan else TextSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HourStepper(
+    label: String,
+    hour: Int,
+    enabled: Boolean,
+    onChangeHour: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = SurfaceDark,
+        border = BorderStroke(1.dp, SurfaceBorder),
+        shape = RoundedCornerShape(8.dp),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = label,
+                color = TextSecondary,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CompactStepperButton(
+                    icon = Icons.Default.Remove,
+                    enabled = enabled,
+                    onClick = { onChangeHour((hour + 23) % 24) }
+                )
+                Text(
+                    text = String.format(Locale.US, "%02d:00", hour.coerceIn(0, 23)),
+                    color = if (enabled) TextPrimary else TextSecondary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace
+                )
+                CompactStepperButton(
+                    icon = Icons.Default.Add,
+                    enabled = enabled,
+                    onClick = { onChangeHour((hour + 1) % 24) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AlarmRow(
+    index: Int,
+    initialEnabled: Boolean,
+    initialHour: Int,
+    initialMinute: Int,
+    enabled: Boolean,
+    onApply: (Boolean, Int, Int) -> Unit
+) {
+    var draftEnabled by remember(index, initialEnabled) { mutableStateOf(initialEnabled) }
+    var draftHour by remember(index, initialHour) { mutableStateOf(initialHour.coerceIn(0, 23)) }
+    var draftMinute by remember(index, initialMinute) { mutableStateOf(initialMinute.coerceIn(0, 59)) }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Default.Alarm,
+                    contentDescription = null,
+                    tint = if (enabled && draftEnabled) AccentCyan else TextSecondary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Alarm ${index + 1}",
+                    color = if (enabled) TextPrimary else TextSecondary,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp
+                )
+            }
+
+            Switch(
+                checked = draftEnabled,
+                onCheckedChange = { draftEnabled = it },
+                enabled = enabled,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = DarkBackground,
+                    checkedTrackColor = AccentCyan,
+                    uncheckedThumbColor = TextSecondary,
+                    uncheckedTrackColor = SurfaceBorder
+                )
+            )
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                color = SurfaceDark,
+                border = BorderStroke(1.dp, SurfaceBorder),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    CompactStepperButton(
+                        icon = Icons.Default.Remove,
+                        enabled = enabled,
+                        onClick = { draftHour = (draftHour + 23) % 24 }
+                    )
+                    Text(
+                        text = String.format(Locale.US, "%02d", draftHour),
+                        color = if (enabled) TextPrimary else TextSecondary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    CompactStepperButton(
+                        icon = Icons.Default.Add,
+                        enabled = enabled,
+                        onClick = { draftHour = (draftHour + 1) % 24 }
+                    )
+
+                    Text(
+                        text = ":",
+                        color = AccentCyan,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+
+                    CompactStepperButton(
+                        icon = Icons.Default.Remove,
+                        enabled = enabled,
+                        onClick = { draftMinute = (draftMinute + 59) % 60 }
+                    )
+                    Text(
+                        text = String.format(Locale.US, "%02d", draftMinute),
+                        color = if (enabled) TextPrimary else TextSecondary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    CompactStepperButton(
+                        icon = Icons.Default.Add,
+                        enabled = enabled,
+                        onClick = { draftMinute = (draftMinute + 1) % 60 }
+                    )
+                }
+            }
+
+            Button(
+                onClick = { onApply(draftEnabled, draftHour, draftMinute) },
+                enabled = enabled,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = AccentCyan.copy(alpha = 0.2f),
+                    contentColor = AccentCyan,
+                    disabledContainerColor = SurfaceDark,
+                    disabledContentColor = TextSecondary
+                ),
+                border = BorderStroke(
+                    1.dp,
+                    if (enabled) AccentCyan.copy(alpha = 0.45f) else SurfaceBorder
+                ),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                shape = RoundedCornerShape(8.dp)
+            ) {
+                Text("Apply", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactStepperButton(
+    icon: ImageVector,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        color = CardBackground,
+        shape = RoundedCornerShape(6.dp),
+        border = BorderStroke(1.dp, SurfaceBorder),
+        modifier = Modifier.size(28.dp)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (enabled) AccentCyan else TextSecondary,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun DangerActionButton(
+    label: String,
+    icon: ImageVector,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = AccentRed.copy(alpha = 0.16f),
+            contentColor = AccentRed,
+            disabledContainerColor = SurfaceDark,
+            disabledContentColor = TextSecondary
+        ),
+        border = BorderStroke(
+            1.dp,
+            if (enabled) AccentRed.copy(alpha = 0.35f) else SurfaceBorder
+        ),
+        shape = RoundedCornerShape(8.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Icon(icon, contentDescription = null)
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(label, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun ConfirmPowerDialog(
+    title: String,
+    message: String,
+    confirmLabel: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title, color = TextPrimary) },
+        text = { Text(message, color = TextSecondary) },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(confirmLabel, color = AccentRed, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = TextSecondary)
+            }
+        },
+        containerColor = CardBackground
+    )
 }

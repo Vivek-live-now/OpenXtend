@@ -31,6 +31,8 @@ fun DashboardScreen(
     connectionStatus: ConnectionStatus,
     watchInfo: WatchInfo,
     discoveredDevices: List<BluetoothDevice>,
+    isFindPhoneRinging: Boolean = false,
+    onStopFindPhone: () -> Unit = {},
     onStartScan: () -> Unit,
     onStopScan: () -> Unit,
     onConnectDevice: (BluetoothDevice) -> Unit,
@@ -89,6 +91,46 @@ fun DashboardScreen(
                         fontFamily = FontFamily.Monospace,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                     )
+                }
+            }
+        }
+
+        if (isFindPhoneRinging) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = AccentRed.copy(alpha = 0.2f)),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, AccentRed)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "FIND PHONE ACTIVE",
+                                color = AccentRed,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                            Text(
+                                text = "Your watch is ringing this phone.",
+                                color = TextPrimary,
+                                fontSize = 12.sp
+                            )
+                        }
+                        Button(
+                            onClick = onStopFindPhone,
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentRed, contentColor = TextPrimary),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text("Stop", fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
             }
         }
@@ -400,6 +442,70 @@ fun DashboardScreen(
                                     fontFamily = FontFamily.Monospace
                                 )
                                 Text("BPM Heart Rate", color = TextSecondary, fontSize = 12.sp)
+                            }
+                        }
+
+                        HorizontalDivider(color = SurfaceBorder, modifier = Modifier.padding(vertical = 12.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (watchInfo.liveSpo2 > 0) "${watchInfo.liveSpo2}%" else "--",
+                                    color = AccentCyan,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                                Text("SpO2", color = TextSecondary, fontSize = 11.sp)
+                            }
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (watchInfo.liveStress > 0) "${watchInfo.liveStress}" else "--",
+                                    color = AccentGreen,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                                Text("Stress", color = TextSecondary, fontSize = 11.sp)
+                            }
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
+                                val sleepText = if (watchInfo.sleepMinutes > 0) {
+                                    "${watchInfo.sleepMinutes / 60}h ${watchInfo.sleepMinutes % 60}m"
+                                } else "--"
+                                Text(
+                                    text = sleepText,
+                                    color = TextPrimary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                                Text("Sleep", color = TextSecondary, fontSize = 11.sp)
+                            }
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (watchInfo.liveCalories > 0) "${watchInfo.liveCalories}" else "--",
+                                    color = TextPrimary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                                Text("kcal", color = TextSecondary, fontSize = 11.sp)
+                            }
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
+                                val distText = if (watchInfo.liveDistanceMeters > 0) {
+                                    "%.1fkm".format(watchInfo.liveDistanceMeters / 1000f)
+                                } else "--"
+                                Text(
+                                    text = distText,
+                                    color = TextPrimary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                                Text("Dist", color = TextSecondary, fontSize = 11.sp)
                             }
                         }
                     }

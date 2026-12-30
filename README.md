@@ -17,7 +17,10 @@ The official `com.boat.Xtend.two` ("boAt Wave") app and the OEM `VeryFit` app de
 * **Battery Telemetry:** Shows exact battery percentage, battery status, and raw cell voltage in millivolts (`mV`).
 * **Direct Notifications:** Native Android `NotificationListenerService` directly converts WhatsApp, Telegram, Signal, SMS, and incoming call alerts into raw IDO `0x05` BLE packets.
 * **Hardware Controls:** Configure Raise-to-Wake (`0x03 0x28`), Music Control (`0x03 0x2A`), Find My Watch (`0x03 0x26`), and Hardware Reboot (`0xF0 0x01`).
-* **Local Watch Face Sideloading:** Sideload custom `.iwf` and `.iwf.lz` watch faces directly over the bulk BLE characteristic without any cloud store.
+* **Local Watch Face Sideloading:** Fetch installed slots (`V3 0x0006`), switch/prepare replacement (`V3 0x0008`), validate native `iwf\0` containers, and upload via ACK-verified `0xD1` transfers over `0x0AF6`/`0x0AF7` with additive byte-sum verification (zero cloud).
+* **GATT & Audio Stream Diagnostics:** Full GATT service/characteristic/descriptor reader + capability table dump (`02 02`, `02 07`, `02 F0`, `V3 0x001A`) and live watch-mic audio monitor/recorder with hex dump export.
+
+> See [`docs/PROTOCOL_NOTES.md`](docs/PROTOCOL_NOTES.md) for the live **boAt Xtend** GATT dump, verified V3 CRC16 framing, `0xD1` ACK state machine, Alexa investigation status, and A200 opcode audit notes.
 
 ---
 
@@ -26,10 +29,10 @@ The official `com.boat.Xtend.two` ("boAt Wave") app and the OEM `VeryFit` app de
 OpenXtend communicates with the watch using the **Realtek / iDO BLE Protocol**:
 
 * **GATT Service:** `00000af0-0000-1000-8000-00805f9b34fb` (`0x0AF0`)
-* **Control Write (Phone -> Watch):** `00000af6-0000-1000-8000-00805f9b34fb` (`0x0AF6`)
-* **Control Notify (Watch -> Phone):** `00000af7-0000-1000-8000-00805f9b34fb` (`0x0AF7`)
-* **Bulk Write (Phone -> Watch):** `00000af1-0000-1000-8000-00805f9b34fb` (`0x0AF1`)
-* **Bulk Notify (Watch -> Phone):** `00000af2-0000-1000-8000-00805f9b34fb` (`0x0AF2`)
+* **Control Write (Phone -> Watch):** `00000af6-0000-1000-8000-00805f9b34fb` (`0x0AF6`) — GET/SET/BIND/MSG/short V3/`0xD1` watch faces
+* **Control Notify (Watch -> Phone):** `00000af7-0000-1000-8000-00805f9b34fb` (`0x0AF7`) — replies, events, `0xD1` ACKs
+* **Bulk Write (Phone -> Watch):** `00000af1-0000-1000-8000-00805f9b34fb` (`0x0AF1`) — large V3 frames (`>50 B`), OTA
+* **Bulk Notify (Watch -> Phone):** `00000af2-0000-1000-8000-00805f9b34fb` (`0x0AF2`) — bulk replies
 
 ### Packet Map:
 

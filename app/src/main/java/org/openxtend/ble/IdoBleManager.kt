@@ -14,8 +14,14 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.openxtend.model.AudioDecodeMode
+import org.openxtend.model.AudioPacketLogEntry
+import org.openxtend.model.AudioPacketSource
+import org.openxtend.model.AudioStreamState
 import org.openxtend.model.ConnectionStatus
+import org.openxtend.model.WatchAudioDebugState
 import org.openxtend.model.WatchInfo
+import org.openxtend.util.AudioUtils
 import java.util.LinkedList
 import java.util.Queue
 
@@ -27,6 +33,8 @@ class IdoBleManager(private val context: Context) {
         private const val PREFS_NAME = "openxtend_prefs"
         private const val KEY_LAST_DEVICE = "last_device_address"
         private const val KEY_PAIRED_PREFIX = "is_paired_"
+        private const val MAX_AUDIO_BYTES = 1_048_576 // 1 MB safety cap
+        private const val MAX_PACKET_LOGS = 40
     }
 
     private val bluetoothManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
@@ -47,21 +55,68 @@ class IdoBleManager(private val context: Context) {
     private val _discoveredDevices = MutableStateFlow<List<BluetoothDevice>>(emptyList())
     val discoveredDevices: StateFlow<List<BluetoothDevice>> = _discoveredDevices.asStateFlow()
 
+    private val _audioDebugState = MutableStateFlow(WatchAudioDebugState())
+    val audioDebugState: StateFlow<WatchAudioDebugState> = _audioDebugState.asStateFlow()
+
+    private val _gattDump = MutableStateFlow("Connect to your boAt Xtend to inspect all GATT services & UUIDs.")
+    val gattDump: StateFlow<String> = _gattDump.asStateFlow()
+
+    private val _gattSummary = MutableStateFlow("Not discovered yet")
+    val gattSummary: StateFlow<String> = _gattSummary.asStateFlow()
+
+    val bulkTransferManager = IdoBulkTransferManager()
+    val bulkTransferState: StateFlow<BulkTransferState> = bulkTransferManager.transferState
+
+    private val _installedDials = MutableStateFlow<List<WatchDialEntry>>(emptyList())
+    val installedDials: StateFlow<List<WatchDialEntry>> = _installedDials.asStateFlow()
+
+    private val _dialListMaxSize = MutableStateFlow(0L)
+    val dialListMaxSize: StateFlow<Long> = _dialListMaxSize.asStateFlow()
+
+    private val _dialListStatus = MutableStateFlow("Connect & tap Fetch Watch Faces first")
+    val dialListStatus: StateFlow<String> = _dialListStatus.asStateFlow()
+
+    private val _isFetchingDials = MutableStateFlow(false)
+    val isFetchingDials: StateFlow<Boolean> = _isFetchingDials.asStateFlow()
+
+    private val _hasFetchedDials = MutableStateFlow(false)
+    val hasFetchedDials: StateFlow<Boolean> = _hasFetchedDials.asStateFlow()
+
+    @Volatile
+    private var negotiatedMtu: Int = 23
+    private var v3SeqCounter: Int = 0x0010
+    private val v3NormalReassembler = IdoV3Protocol.FrameReassembler()
+    private val v3BulkReassembler = IdoV3Protocol.FrameReassembler()
+    private var pendingDialListAck: CompletableDeferred<WatchDialList?>? = null
+    private var pendingSetDialAck: CompletableDeferred<WatchDialSetResult?>? = null
+
     private val writeQueue: Queue<ByteArray> = LinkedList()
     private var isWriting = false
+    private var pendingWriteAck: CompletableDeferred<Boolean>? = null
+    private val pendingCccdQueue: Queue<BluetoothGattCharacteristic> = LinkedList()
+    private val pendingReadQueue: Queue<BluetoothGattCharacteristic> = LinkedList()
+    private val capabilityLines = LinkedList<String>()
+    private var baseGattDumpText: String = ""
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
     private var autoReconnectJob: Job? = null
     private var isManualDisconnect = false
 
-    // Event listener for incoming events like Find Phone & Voice Assistant
+    // Event listener for incoming events like Find Phone, Music, Camera & Voice Assistant
     var onFindPhoneRequested: (() -> Unit)? = null
+    var onMusicControlEvent: ((action: Int) -> Unit)? = null
+    var onCameraShutterTriggered: (() -> Unit)? = null
     var onVoiceAssistantTriggered: ((key: Int, payload: ByteArray) -> Unit)? = null
+    var onWatchAudioStreamStart: (() -> Unit)? = null
+    var onWatchAudioChunkReceived: ((chunk: ByteArray, source: AudioPacketSource) -> Unit)? = null
     var onWatchAudioReceived: ((ByteArray) -> Unit)? = null
     var onWatchVoiceStatus: ((String) -> Unit)? = null
     var onStatusMessage: ((String) -> Unit)? = null
 
     private val watchAudioBuffer = java.io.ByteArrayOutputStream()
+    private val capturedPackets = mutableListOf<ByteArray>()
+    private val packetLogEntries = ArrayDeque<AudioPacketLogEntry>()
+    private var captureStartTimeMs: Long = 0L
     private var isRecordingFromWatch = false
 
     private val scanCallback = object : ScanCallback() {
@@ -173,6 +228,9 @@ class IdoBleManager(private val context: Context) {
                     _connectionStatus.value = ConnectionStatus.DISCONNECTED
                     writeQueue.clear()
                     isWriting = false
+                    v3NormalReassembler.reset()
+                    v3BulkReassembler.reset()
+                    negotiatedMtu = 23
 
                     // Auto-reconnect if not manual disconnect
                     if (!isManualDisconnect) {
@@ -184,33 +242,79 @@ class IdoBleManager(private val context: Context) {
 
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
             if (status == BluetoothGatt.GATT_SUCCESS) {
+                inspectAndDumpGatt(gatt)
+
                 val service = gatt.getService(IdoGattAttributes.SERVICE_UUID)
                 if (service != null) {
                     writeCharNormal = service.getCharacteristic(IdoGattAttributes.CHAR_WRITE_NORMAL)
                     notifyCharNormal = service.getCharacteristic(IdoGattAttributes.CHAR_NOTIFY_NORMAL)
                     writeCharBulk = service.getCharacteristic(IdoGattAttributes.CHAR_WRITE_BULK)
                     notifyCharBulk = service.getCharacteristic(IdoGattAttributes.CHAR_NOTIFY_BULK)
-
-                    Log.i(TAG, "IDO Service & Characteristics discovered! Enabling normal notifications...")
-                    enableNotifications(gatt, notifyCharNormal)
                 } else {
                     Log.e(TAG, "IDO primary service 0x0AF0 not found!")
+                }
+
+                // Queue ALL notifiable/indicatable characteristics on 0x0AF0, 0xFE03 (AMA),
+                // and any vendor-specific service so we catch every Alexa/voice packet.
+                pendingCccdQueue.clear()
+                notifyCharNormal?.let { pendingCccdQueue.add(it) }
+                notifyCharBulk?.let { pendingCccdQueue.add(it) }
+
+                gatt.services.forEach { svc ->
+                    val shortSvc = IdoGattAttributes.shortUuid(svc.uuid)
+                    val isStandardSig = shortSvc == "0x1800" || shortSvc == "0x1801" || shortSvc == "0x180A"
+                    if (!isStandardSig) {
+                        svc.characteristics.forEach { ch ->
+                            val canNotify = (ch.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0
+                            val canIndicate = (ch.properties and BluetoothGattCharacteristic.PROPERTY_INDICATE) != 0
+                            if ((canNotify || canIndicate) &&
+                                ch.uuid != IdoGattAttributes.CHAR_NOTIFY_NORMAL &&
+                                ch.uuid != IdoGattAttributes.CHAR_NOTIFY_BULK &&
+                                ch.getDescriptor(IdoGattAttributes.CLIENT_CHARACTERISTIC_CONFIG) != null
+                            ) {
+                                pendingCccdQueue.add(ch)
+                            }
+                        }
+                    }
+                }
+
+                val firstChar = pendingCccdQueue.poll()
+                if (firstChar != null) {
+                    Log.i(TAG, "Subscribing to ${pendingCccdQueue.size + 1} notify/indicate characteristics...")
+                    enableNotifications(gatt, firstChar)
+                } else {
+                    Log.w(TAG, "No notifiable characteristics found on watch!")
+                    _connectionStatus.value = ConnectionStatus.CONNECTED
                 }
             }
         }
 
         override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
-            if (status == BluetoothGatt.GATT_SUCCESS) {
-                if (descriptor.characteristic.uuid == IdoGattAttributes.CHAR_NOTIFY_NORMAL && notifyCharBulk != null) {
-                    Log.i(TAG, "CHAR_NOTIFY_NORMAL enabled, now enabling CHAR_NOTIFY_BULK...")
-                    enableNotifications(gatt, notifyCharBulk)
-                } else {
-                    Log.i(TAG, "CCCD Notifications enabled! Connected & ready.")
-                    _connectionStatus.value = ConnectionStatus.CONNECTED
+            val shortCh = IdoGattAttributes.shortUuid(descriptor.characteristic.uuid)
+            Log.i(TAG, "CCCD write $shortCh status=$status")
 
-                    // Initial queries & start continuous keepalive sync
+            val nextChar = pendingCccdQueue.poll()
+            if (nextChar != null) {
+                enableNotifications(gatt, nextChar)
+            } else {
+                Log.i(TAG, "All CCCD notifications enabled! Reading all [R] characteristics...")
+                _connectionStatus.value = ConnectionStatus.CONNECTED
+
+                pendingReadQueue.clear()
+                capabilityLines.clear()
+                gatt.services.forEach { svc ->
+                    svc.characteristics.forEach { ch ->
+                        if ((ch.properties and BluetoothGattCharacteristic.PROPERTY_READ) != 0) {
+                            pendingReadQueue.add(ch)
+                        }
+                    }
+                }
+                if (pendingReadQueue.isNotEmpty()) {
+                    readNextCharacteristic(gatt)
+                } else {
+                    gatt.requestMtu(247)
                     scope.launch {
-                        delay(300)
+                        delay(450)
                         syncWatch()
                         startKeepAlive()
                     }
@@ -218,7 +322,41 @@ class IdoBleManager(private val context: Context) {
             }
         }
 
+        override fun onCharacteristicRead(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            value: ByteArray,
+            status: Int
+        ) {
+            recordCharacteristicRead(gatt, characteristic.uuid, value, status)
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun onCharacteristicRead(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            status: Int
+        ) {
+            @Suppress("DEPRECATION")
+            val value = characteristic.value ?: ByteArray(0)
+            recordCharacteristicRead(gatt, characteristic.uuid, value, status)
+        }
+
+        override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
+            Log.i(TAG, "MTU changed: mtu=$mtu status=$status")
+            if (status == BluetoothGatt.GATT_SUCCESS) {
+                negotiatedMtu = mtu
+            }
+            _gattSummary.value = "${_gattSummary.value} | MTU=$mtu"
+            appendCapabilityLine("Negotiated ATT MTU: $mtu (status=$status)")
+        }
+
         override fun onCharacteristicWrite(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
+            val ackOk = (status == BluetoothGatt.GATT_SUCCESS)
+            val deferred = pendingWriteAck
+            pendingWriteAck = null
+            deferred?.complete(ackOk)
+
             isWriting = false
             processQueue()
         }
@@ -228,30 +366,298 @@ class IdoBleManager(private val context: Context) {
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray
         ) {
-            if (characteristic.uuid == IdoGattAttributes.CHAR_NOTIFY_BULK) {
-                handleBulkData(value)
-            } else {
-                handleIncomingPacket(value)
-            }
+            routeIncomingCharacteristic(characteristic.uuid, value)
         }
 
         @Deprecated("Deprecated in Java")
         override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
             val data = characteristic.value ?: return
-            if (characteristic.uuid == IdoGattAttributes.CHAR_NOTIFY_BULK) {
-                handleBulkData(data)
-            } else {
-                handleIncomingPacket(data)
+            routeIncomingCharacteristic(characteristic.uuid, data)
+        }
+    }
+
+    private fun routeIncomingCharacteristic(uuid: java.util.UUID, data: ByteArray) {
+        when (uuid) {
+            IdoGattAttributes.CHAR_NOTIFY_BULK -> handleBulkData(data)
+            IdoGattAttributes.CHAR_NOTIFY_NORMAL -> handleIncomingPacket(data)
+            else -> {
+                // Capture traffic from ANY other characteristic (e.g. 0xFE03 AMA or extra 0x0AFx)!
+                val shortId = IdoGattAttributes.shortUuid(uuid)
+                val hex = AudioUtils.toHexPreview(data, 20)
+                Log.i(TAG, "EXTRA CHAR RX [$shortId] (${data.size} B): $hex")
+                logPacketEntryWithPrefix(AudioPacketSource.CONTROL, "[$shortId] $hex", data.size)
+                _audioDebugState.value = _audioDebugState.value.copy(
+                    lastStatusNote = "RX on $shortId (${data.size} B): $hex",
+                    recentPackets = snapshotPacketLogs()
+                )
+            }
+        }
+    }
+
+    private fun inspectAndDumpGatt(gatt: BluetoothGatt) {
+        val sb = StringBuilder()
+        var hasAma = false
+        val extra0AfChars = mutableListOf<String>()
+        val allServices = gatt.services
+
+        sb.appendLine("OpenXtend GATT Dump (${allServices.size} services)")
+        allServices.forEach { svc ->
+            if (svc.uuid == IdoGattAttributes.ALEXA_AMA_SERVICE_UUID) {
+                hasAma = true
+            }
+            sb.appendLine("SVC ${IdoGattAttributes.describeUuid(svc.uuid)}")
+            svc.characteristics.forEach { ch ->
+                val props = buildList {
+                    if ((ch.properties and BluetoothGattCharacteristic.PROPERTY_READ) != 0) add("R")
+                    if ((ch.properties and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0) add("W")
+                    if ((ch.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0) add("WNR")
+                    if ((ch.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0) add("N")
+                    if ((ch.properties and BluetoothGattCharacteristic.PROPERTY_INDICATE) != 0) add("I")
+                }.joinToString("/")
+                val shortCh = IdoGattAttributes.shortUuid(ch.uuid)
+                if (svc.uuid == IdoGattAttributes.SERVICE_UUID &&
+                    ch.uuid != IdoGattAttributes.CHAR_WRITE_NORMAL &&
+                    ch.uuid != IdoGattAttributes.CHAR_NOTIFY_NORMAL &&
+                    ch.uuid != IdoGattAttributes.CHAR_WRITE_BULK &&
+                    ch.uuid != IdoGattAttributes.CHAR_NOTIFY_BULK
+                ) {
+                    extra0AfChars.add("$shortCh($props)")
+                }
+                val descList = ch.descriptors.joinToString(",") { IdoGattAttributes.shortUuid(it.uuid) }
+                sb.appendLine("  CHR ${IdoGattAttributes.describeUuid(ch.uuid)} [$props] desc=[$descList]")
+            }
+        }
+
+        val summary = buildString {
+            append("${allServices.size} svcs")
+            append(if (hasAma) " • AMA 0xFE03 FOUND" else " • No AMA 0xFE03")
+            if (extra0AfChars.isNotEmpty()) {
+                append(" • Extra 0AFx: ${extra0AfChars.joinToString(", ")}")
+            }
+        }
+        val dumpText = sb.toString()
+        Log.i(TAG, dumpText)
+        baseGattDumpText = dumpText
+        _gattSummary.value = summary
+        rebuildFullGattDump()
+    }
+
+    private fun readNextCharacteristic(gatt: BluetoothGatt) {
+        val next = pendingReadQueue.poll()
+        if (next == null) {
+            gatt.requestMtu(247)
+            scope.launch {
+                delay(450)
+                syncWatch()
+                startKeepAlive()
+            }
+            return
+        }
+        val ok = gatt.readCharacteristic(next)
+        if (!ok) {
+            appendCapabilityLine("READ ${IdoGattAttributes.shortUuid(next.uuid)}: start failed")
+            readNextCharacteristic(gatt)
+        }
+    }
+
+    private fun recordCharacteristicRead(
+        gatt: BluetoothGatt,
+        uuid: java.util.UUID,
+        value: ByteArray,
+        status: Int
+    ) {
+        val shortId = IdoGattAttributes.shortUuid(uuid)
+        val hex = if (value.isNotEmpty()) AudioUtils.toHexPreview(value, 24) else "<empty>"
+        val ascii = value.take(24)
+            .map { b -> val c = b.toInt() and 0xFF; if (c in 32..126) c.toChar() else '.' }
+            .joinToString("")
+        appendCapabilityLine("READ $shortId (status=$status, ${value.size} B): $hex | \"$ascii\"")
+        readNextCharacteristic(gatt)
+    }
+
+    private fun appendCapabilityLine(line: String) {
+        synchronized(capabilityLines) {
+            if (!capabilityLines.contains(line)) {
+                capabilityLines.add(line)
+                while (capabilityLines.size > 40) {
+                    capabilityLines.removeFirst()
+                }
+            }
+        }
+        rebuildFullGattDump()
+    }
+
+    private fun rebuildFullGattDump() {
+        val capsSnapshot = synchronized(capabilityLines) { capabilityLines.toList() }
+        val sb = StringBuilder(baseGattDumpText)
+        if (capsSnapshot.isNotEmpty()) {
+            sb.appendLine("--- Read Values & iDO Capabilities ---")
+            capsSnapshot.forEach { sb.appendLine(it) }
+        }
+        _gattDump.value = sb.toString()
+    }
+
+    private fun nextV3Seq(): Int {
+        v3SeqCounter = (v3SeqCounter + 1) and 0xFFFF
+        if (v3SeqCounter == 0) v3SeqCounter = 1
+        return v3SeqCounter
+    }
+
+    private fun handleIncomingV3Frame(frame: V3Frame, source: AudioPacketSource) {
+        val payloadHex = AudioUtils.toHexPreview(frame.payload, 32)
+        Log.i(
+            TAG,
+            "V3 RX [${source.tag}] cmd=0x${"%04X".format(frame.cmd)} seq=0x${"%04X".format(frame.seq)} crcOk=${frame.crcValid} len=${frame.payload.size}: $payloadHex"
+        )
+        logPacketEntryWithPrefix(
+            AudioPacketSource.CONTROL,
+            "[V3 cmd=${"%04X".format(frame.cmd)} crc=${if (frame.crcValid) "OK" else "BAD"}] $payloadHex",
+            frame.payload.size
+        )
+        _audioDebugState.value = _audioDebugState.value.copy(recentPackets = snapshotPacketLogs())
+
+        when (frame.cmd) {
+            IdoV3Protocol.CMD_GET_FUNC_TABLE_V3 -> {
+                appendCapabilityLine("V3 0x001A (Func Table V3, ${frame.payload.size} B, crcOk=${frame.crcValid}): $payloadHex")
+            }
+            IdoV3Protocol.CMD_GET_DIAL_LIST -> {
+                val parsed = IdoV3Protocol.parseDialListPayload(frame.payload)
+                if (parsed != null) {
+                    _installedDials.value = parsed.dials
+                    _dialListMaxSize.value = parsed.fileMaxSize
+                    _hasFetchedDials.value = true
+                    _dialListStatus.value = "Found ${parsed.dials.size} face(s) • max=${parsed.fileMaxSize} • v${parsed.version}"
+                    appendCapabilityLine(
+                        "V3 0x0006 (Dial List): ${parsed.dials.joinToString(", ") { it.name }} (max=${parsed.fileMaxSize})"
+                    )
+                    pendingDialListAck?.complete(parsed)
+                    pendingDialListAck = null
+                } else {
+                    _dialListStatus.value = "Failed parsing V3 0x0006 dial list (${frame.payload.size} B)"
+                    pendingDialListAck?.complete(null)
+                    pendingDialListAck = null
+                }
+            }
+            IdoV3Protocol.CMD_SET_DIAL -> {
+                val parsed = IdoV3Protocol.parseSetDialPayload(frame.payload)
+                if (parsed != null) {
+                    _dialListStatus.value = if (parsed.isSuccess) {
+                        "Watch accepted dial op=${parsed.operate} for ${parsed.fileName}"
+                    } else {
+                        "Dial op=${parsed.operate} failed: err=${parsed.errCode} (${parsed.fileName})"
+                    }
+                    pendingSetDialAck?.complete(parsed)
+                    pendingSetDialAck = null
+                }
             }
         }
     }
 
     private fun handleBulkData(data: ByteArray) {
-        if (isRecordingFromWatch) {
-            synchronized(watchAudioBuffer) {
-                watchAudioBuffer.write(data)
+        if (data.isNotEmpty() && data[0] == IdoV3Protocol.START_BYTE) {
+            v3BulkReassembler.accept(data)?.let { frame ->
+                handleIncomingV3Frame(frame, AudioPacketSource.BULK)
             }
-            Log.d(TAG, "Bulk audio chunk from watch mic: ${data.size} B (Total buffer: ${watchAudioBuffer.size()} B)")
+        }
+        if (isRecordingFromWatch || _audioDebugState.value.isManualCapture) {
+            recordAudioChunk(data, AudioPacketSource.BULK)
+        } else {
+            // Log unexpected bulk packets even while idle so we can spot alternate voice triggers
+            logPacketEntry(AudioPacketSource.BULK, data)
+            val current = _audioDebugState.value
+            _audioDebugState.value = current.copy(
+                idleBulkPacketCount = current.idleBulkPacketCount + 1,
+                recentPackets = snapshotPacketLogs()
+            )
+            Log.d(TAG, "Idle bulk packet on 0x0AF2 (${data.size} B): ${AudioUtils.toHexPreview(data, 16)}")
+        }
+    }
+
+    private fun recordAudioChunk(chunk: ByteArray, source: AudioPacketSource) {
+        if (chunk.isEmpty()) return
+        val now = System.currentTimeMillis()
+        if (captureStartTimeMs == 0L) {
+            captureStartTimeMs = now
+        }
+
+        val totalBytes: Int
+        val packetCopy = chunk.copyOf()
+        synchronized(watchAudioBuffer) {
+            if (watchAudioBuffer.size() + packetCopy.size <= MAX_AUDIO_BYTES) {
+                watchAudioBuffer.write(packetCopy)
+                capturedPackets.add(packetCopy)
+            }
+            totalBytes = watchAudioBuffer.size()
+        }
+
+        logPacketEntry(source, packetCopy)
+
+        val current = _audioDebugState.value
+        val pcmPreview = AudioUtils.decodeToPcm16Le(
+            if (packetCopy.size > current.headerSkipPerPacket) {
+                packetCopy.copyOfRange(current.headerSkipPerPacket, packetCopy.size)
+            } else {
+                ByteArray(0)
+            },
+            if (current.decodeMode == AudioDecodeMode.IMA_ADPCM) AudioDecodeMode.PCM_16_LE else current.decodeMode
+        )
+        val level = AudioUtils.computePcm16LeRmsLevel(pcmPreview)
+
+        val isBulk = (source == AudioPacketSource.BULK)
+        _audioDebugState.value = current.copy(
+            streamState = AudioStreamState.RECORDING,
+            bulkPacketCount = current.bulkPacketCount + if (isBulk) 1 else 0,
+            bulkByteCount = current.bulkByteCount + if (isBulk) packetCopy.size else 0,
+            normalPacketCount = current.normalPacketCount + if (!isBulk) 1 else 0,
+            normalByteCount = current.normalByteCount + if (!isBulk) packetCopy.size else 0,
+            totalCapturedBytes = totalBytes,
+            captureDurationMs = (now - captureStartTimeMs).coerceAtLeast(0L),
+            liveLevel = level,
+            recentPackets = snapshotPacketLogs()
+        )
+
+        Log.d(TAG, "${source.tag} audio chunk: ${packetCopy.size} B (Total: $totalBytes B)")
+        onWatchAudioChunkReceived?.invoke(packetCopy, source)
+    }
+
+    private fun logPacketEntry(source: AudioPacketSource, data: ByteArray) {
+        logPacketEntryWithPrefix(source, AudioUtils.toHexPreview(data, 20), data.size)
+    }
+
+    private fun logPacketEntryWithPrefix(source: AudioPacketSource, preview: String, length: Int) {
+        val now = System.currentTimeMillis()
+        val elapsed = if (captureStartTimeMs > 0L) (now - captureStartTimeMs).coerceAtLeast(0L) else 0L
+        val entry = AudioPacketLogEntry(
+            timestampMs = now,
+            elapsedMs = elapsed,
+            source = source,
+            length = length,
+            hexPreview = preview
+        )
+        synchronized(packetLogEntries) {
+            packetLogEntries.addFirst(entry)
+            while (packetLogEntries.size > MAX_PACKET_LOGS) {
+                packetLogEntries.removeLast()
+            }
+        }
+    }
+
+    private fun snapshotPacketLogs(): List<AudioPacketLogEntry> {
+        synchronized(packetLogEntries) {
+            return packetLogEntries.toList()
+        }
+    }
+
+    private fun resetCaptureBuffers(keepLogs: Boolean = false) {
+        synchronized(watchAudioBuffer) {
+            watchAudioBuffer.reset()
+            capturedPackets.clear()
+        }
+        captureStartTimeMs = System.currentTimeMillis()
+        if (!keepLogs) {
+            synchronized(packetLogEntries) {
+                packetLogEntries.clear()
+            }
         }
     }
 
@@ -311,7 +717,49 @@ class IdoBleManager(private val context: Context) {
     }
 
     private fun handleIncomingPacket(data: ByteArray) {
-        Log.d(TAG, "Incoming packet (${data.size} B): ${data.joinToString(" ") { "%02X".format(it) }}")
+        val hex = AudioUtils.toHexPreview(data, 24)
+        Log.d(TAG, "Incoming packet on 0x0AF7 (${data.size} B): $hex")
+
+        // 1. Intercept D1 watch-face transfer ACKs on 0x0AF7
+        if (data.isNotEmpty() && data[0] == IdoBulkTransferManager.CMD_D1) {
+            bulkTransferManager.onIncomingD1Ack(data)
+            logPacketEntryWithPrefix(AudioPacketSource.CONTROL, "[D1] $hex", data.size)
+            _audioDebugState.value = _audioDebugState.value.copy(
+                lastStatusNote = "D1 ACK: $hex",
+                recentPackets = snapshotPacketLogs()
+            )
+            return
+        }
+
+        // 2. Intercept & reassemble V3 (0x33 DA AD DA AD) frames on 0x0AF7
+        if (data.isNotEmpty() && data[0] == IdoV3Protocol.START_BYTE) {
+            logPacketEntryWithPrefix(AudioPacketSource.CONTROL, "[V3] $hex", data.size)
+            _audioDebugState.value = _audioDebugState.value.copy(recentPackets = snapshotPacketLogs())
+            v3NormalReassembler.accept(data)?.let { frame ->
+                handleIncomingV3Frame(frame, AudioPacketSource.NORMAL)
+            }
+            return
+        }
+
+        // 3. Log func-table / MTU / unknown / watch-initiated packets so Copy Hex catches Alexa & events
+        val cmdByte = if (data.isNotEmpty()) data[0].toInt() and 0xFF else -1
+        val keyByte = if (data.size >= 2) data[1].toInt() and 0xFF else -1
+        val isRoutineKeepAlive = (cmdByte == 0x02 && (keyByte == 0xA0 || keyByte == 0x08 || keyByte == 0x05 || keyByte == 0x69))
+        if (!isRoutineKeepAlive && cmdByte != 0x12 && cmdByte != 0x13) {
+            logPacketEntryWithPrefix(AudioPacketSource.CONTROL, "[0AF7] $hex", data.size)
+            _audioDebugState.value = _audioDebugState.value.copy(recentPackets = snapshotPacketLogs())
+        }
+
+        // Capture func-table & MTU replies into the GATT/Capabilities Inspector dump
+        if (cmdByte == 0x02 && (keyByte == 0x02 || keyByte == 0x07 || keyByte == 0xF0)) {
+            val label = when (keyByte) {
+                0x02 -> "GET 02 02 (Func Table Base)"
+                0x07 -> "GET 02 07 (Func Table Ex / HR)"
+                else -> "GET 02 F0 (MTU/PHY)"
+            }
+            appendCapabilityLine("$label: $hex")
+        }
+
         val result = IdoPacketDecoder.decodePacket(data, _watchInfo.value)
         val current = _watchInfo.value
 
@@ -336,8 +784,27 @@ class IdoBleManager(private val context: Context) {
             is IdoPacketDecoder.DecodeResult.LiveDataUpdate -> {
                 _watchInfo.value = current.copy(
                     liveSteps = result.steps,
-                    liveHeartRate = result.heartRate
+                    liveHeartRate = result.heartRate,
+                    liveCalories = result.calories,
+                    liveDistanceMeters = result.distanceMeters
                 )
+            }
+            is IdoPacketDecoder.DecodeResult.Spo2Update -> {
+                _watchInfo.value = current.copy(liveSpo2 = result.percent)
+            }
+            is IdoPacketDecoder.DecodeResult.StressUpdate -> {
+                _watchInfo.value = current.copy(liveStress = result.level)
+            }
+            is IdoPacketDecoder.DecodeResult.SleepUpdate -> {
+                _watchInfo.value = current.copy(sleepMinutes = result.totalMinutes)
+            }
+            is IdoPacketDecoder.DecodeResult.MusicControlEvent -> {
+                Log.i(TAG, "Watch music control event: action=${result.action}")
+                onMusicControlEvent?.invoke(result.action)
+            }
+            is IdoPacketDecoder.DecodeResult.CameraShutterTriggered -> {
+                Log.i(TAG, "Watch camera shutter triggered!")
+                onCameraShutterTriggered?.invoke()
             }
             is IdoPacketDecoder.DecodeResult.BindResult -> {
                 if (result.success) {
@@ -367,6 +834,8 @@ class IdoBleManager(private val context: Context) {
             }
             is IdoPacketDecoder.DecodeResult.AlexaConfigAck -> {
                 Log.d(TAG, "Watch acknowledged Alexa config/state: 0x${"%02X".format(result.key)}")
+                logPacketEntry(AudioPacketSource.CONTROL, byteArrayOf(0x12, result.key.toByte()))
+                _audioDebugState.value = _audioDebugState.value.copy(recentPackets = snapshotPacketLogs())
             }
             is IdoPacketDecoder.DecodeResult.VoiceAssistantTriggered -> {
                 val key = result.key
@@ -378,40 +847,84 @@ class IdoBleManager(private val context: Context) {
                         Log.i(TAG, "WATCH MIC START: User activated mic on watch!")
                         enqueueCommand(IdoPacketEncoder.buildAlexaVoiceAck(0x01))
                         enqueueCommand(IdoPacketEncoder.buildAlexaState(0x01)) // UI: Listening (wave)
-                        synchronized(watchAudioBuffer) {
-                            watchAudioBuffer.reset()
-                        }
+                        resetCaptureBuffers(keepLogs = true)
+                        logPacketEntry(AudioPacketSource.CONTROL, payload)
                         isRecordingFromWatch = true
+                        val debugState = _audioDebugState.value
+                        _audioDebugState.value = debugState.copy(
+                            streamState = AudioStreamState.RECORDING,
+                            isManualCapture = false,
+                            bulkPacketCount = 0,
+                            bulkByteCount = 0,
+                            normalPacketCount = 0,
+                            normalByteCount = 0,
+                            totalCapturedBytes = 0,
+                            captureDurationMs = 0L,
+                            liveLevel = 0f,
+                            formatHint = "Listening for watch mic packets...",
+                            lastStatusNote = "0x12 0x01 received — streaming",
+                            recentPackets = snapshotPacketLogs()
+                        )
                         _watchInfo.value = current.copy(lastSyncStatus = "Watch Mic: Listening...")
                         onWatchVoiceStatus?.invoke("Listening to watch microphone...")
+                        onWatchAudioStreamStart?.invoke()
                         onVoiceAssistantTriggered?.invoke(key, payload)
                     }
                     0x02 -> { // Voice audio chunk on normal pipe
                         enqueueCommand(IdoPacketEncoder.buildAlexaVoiceAck(0x02))
-                        if (payload.size > 2 && isRecordingFromWatch) {
-                            synchronized(watchAudioBuffer) {
-                                watchAudioBuffer.write(payload, 2, payload.size - 2)
-                            }
+                        if (payload.size > 2 && (isRecordingFromWatch || _audioDebugState.value.isManualCapture)) {
+                            recordAudioChunk(payload.copyOfRange(2, payload.size), AudioPacketSource.NORMAL)
+                        } else {
+                            logPacketEntry(AudioPacketSource.NORMAL, payload)
+                            _audioDebugState.value = _audioDebugState.value.copy(recentPackets = snapshotPacketLogs())
                         }
                     }
                     0x03 -> { // User finished speaking / released watch button
                         Log.i(TAG, "WATCH MIC STOP: User finished speaking into watch.")
                         enqueueCommand(IdoPacketEncoder.buildAlexaVoiceAck(0x03))
-                        enqueueCommand(IdoPacketEncoder.buildAlexaState(0x02)) // UI: Thinking (spinner)
+                        val debugOnly = _audioDebugState.value.debugOnlyMode
+                        if (debugOnly) {
+                            enqueueCommand(IdoPacketEncoder.buildAlexaState(0x00)) // Return to idle in debug mode
+                        } else {
+                            enqueueCommand(IdoPacketEncoder.buildAlexaState(0x02)) // UI: Thinking (spinner)
+                        }
                         isRecordingFromWatch = false
-                        _watchInfo.value = current.copy(lastSyncStatus = "Watch Mic: Thinking...")
-                        onWatchVoiceStatus?.invoke("Thinking... (Querying Gemini)")
+                        logPacketEntry(AudioPacketSource.CONTROL, payload)
 
                         val audioBytes: ByteArray
                         synchronized(watchAudioBuffer) {
                             audioBytes = watchAudioBuffer.toByteArray()
                         }
+                        val elapsed = if (captureStartTimeMs > 0L) (System.currentTimeMillis() - captureStartTimeMs).coerceAtLeast(0L) else 0L
+                        _audioDebugState.value = _audioDebugState.value.copy(
+                            streamState = if (audioBytes.isNotEmpty()) AudioStreamState.COMPLETE else AudioStreamState.IDLE,
+                            isManualCapture = false,
+                            totalCapturedBytes = audioBytes.size,
+                            captureDurationMs = elapsed,
+                            liveLevel = 0f,
+                            formatHint = AudioUtils.detectFormatHint(audioBytes),
+                            lastStatusNote = if (debugOnly) {
+                                "Captured ${audioBytes.size} B (Debug mode — Gemini skipped)"
+                            } else {
+                                "Captured ${audioBytes.size} B — sending to Gemini..."
+                            },
+                            recentPackets = snapshotPacketLogs()
+                        )
+                        _watchInfo.value = current.copy(
+                            lastSyncStatus = if (debugOnly) "Watch Mic: Captured ${audioBytes.size} B" else "Watch Mic: Thinking..."
+                        )
+                        onWatchVoiceStatus?.invoke(
+                            if (debugOnly) "Captured ${audioBytes.size} B (Debug Only)" else "Thinking... (Querying Gemini)"
+                        )
+
                         Log.i(TAG, "Total audio captured from watch mic: ${audioBytes.size} bytes")
                         onWatchAudioReceived?.invoke(audioBytes)
                         onVoiceAssistantTriggered?.invoke(key, payload)
                     }
                     else -> {
                         Log.d(TAG, "Ignored watch voice event key: 0x${"%02X".format(key)}")
+                        logPacketEntry(AudioPacketSource.CONTROL, payload)
+                        _audioDebugState.value = _audioDebugState.value.copy(recentPackets = snapshotPacketLogs())
                     }
                 }
             }
@@ -481,16 +994,99 @@ class IdoBleManager(private val context: Context) {
             lastSyncEpoch = System.currentTimeMillis(),
             lastSyncStatus = "Syncing..."
         )
+        // Required VeryFit connect prelude so V3 commands (dial list, switch, func table) respond
+        IdoV3Protocol.buildConnectPrelude(seqFuncTableV3 = nextV3Seq()).forEach { enqueueCommand(it) }
         enqueueCommand(IdoPacketEncoder.buildSetTime())
         enqueueCommand(IdoPacketEncoder.buildSetContinuousHeartRate(true))
         enqueueCommand(IdoPacketEncoder.buildSetWeatherSwitch(true))
         enqueueCommand(IdoPacketEncoder.buildSetAlexaVoiceState(true))
         enqueueCommand(IdoPacketEncoder.buildSetAlexaReady())
-        enqueueCommand(IdoPacketEncoder.buildGetDeviceInfo())
         enqueueCommand(IdoPacketEncoder.buildGetBatteryInfo())
         enqueueCommand(IdoPacketEncoder.buildGetLiveActivity())
         enqueueCommand(IdoPacketEncoder.buildGetLiveData())
         enqueueCommand(IdoPacketEncoder.buildGetHeartRate())
+        enqueueCommand(IdoPacketEncoder.buildGetLiveSpo2())
+        enqueueCommand(IdoPacketEncoder.buildGetStress())
+        enqueueCommand(IdoPacketEncoder.buildGetSleepSummary())
+    }
+
+    /**
+     * Re-runs GATT service discovery and re-reads all readable characteristics + capability tables.
+     */
+    fun refreshGattDump() {
+        val gatt = bluetoothGatt ?: return
+        capabilityLines.clear()
+        gatt.discoverServices()
+    }
+
+    /**
+     * Fetches the installed watch faces from the watch using verified V3 `0x0006`.
+     * Automatically sends the V3 connect prelude first if needed.
+     */
+    fun fetchWatchFaces() {
+        scope.launch {
+            if (_connectionStatus.value != ConnectionStatus.CONNECTED) {
+                _dialListStatus.value = "Connect watch first to fetch watch faces"
+                return@launch
+            }
+            _isFetchingDials.value = true
+            _dialListStatus.value = "Querying watch faces (V3 0x0006)..."
+            val deferred = CompletableDeferred<WatchDialList?>()
+            pendingDialListAck = deferred
+            try {
+                // Ensure connect prelude ran before querying V3 dial list
+                IdoV3Protocol.buildConnectPrelude(seqFuncTableV3 = nextV3Seq()).forEach {
+                    writeNormalSuspended(it)
+                    delay(40)
+                }
+                val req = IdoV3Protocol.buildGetDialList(nextV3Seq())
+                val sent = writeNormalSuspended(req)
+                if (!sent) {
+                    _dialListStatus.value = "Failed writing V3 0x0006 request"
+                    return@launch
+                }
+                val result = withTimeoutOrNull(4500L) { deferred.await() }
+                if (result == null && pendingDialListAck === deferred) {
+                    _dialListStatus.value = "No V3 0x0006 reply from watch (timeout)"
+                }
+            } finally {
+                if (pendingDialListAck === deferred) {
+                    pendingDialListAck = null
+                }
+                _isFetchingDials.value = false
+            }
+        }
+    }
+
+    /**
+     * Switches the active watch face using verified V3 `0x0008` (`operate = 1`).
+     */
+    fun switchWatchFace(name: String) {
+        scope.launch {
+            if (_connectionStatus.value != ConnectionStatus.CONNECTED || name.isBlank()) return@launch
+            _dialListStatus.value = "Switching to $name (V3 0x0008)..."
+            val deferred = CompletableDeferred<WatchDialSetResult?>()
+            pendingSetDialAck = deferred
+            try {
+                val req = IdoV3Protocol.buildSetDial(nextV3Seq(), name, IdoV3Protocol.DIAL_OPERATE_SET)
+                if (!writeNormalSuspended(req)) {
+                    _dialListStatus.value = "Failed writing V3 0x0008 switch command"
+                    return@launch
+                }
+                val reply = withTimeoutOrNull(4000L) { deferred.await() }
+                if (reply == null) {
+                    _dialListStatus.value = "No V3 0x0008 ACK for $name (timeout)"
+                } else if (reply.isSuccess) {
+                    onStatusMessage?.invoke("Switched watch face to $name (check screen)")
+                } else {
+                    onStatusMessage?.invoke("Switch failed (err=${reply.errCode})")
+                }
+            } finally {
+                if (pendingSetDialAck === deferred) {
+                    pendingSetDialAck = null
+                }
+            }
+        }
     }
 
     fun setRaiseToWake(enabled: Boolean) {
@@ -499,6 +1095,212 @@ class IdoBleManager(private val context: Context) {
 
     fun setMusicControl(enabled: Boolean) {
         enqueueCommand(IdoPacketEncoder.buildSetMusicControl(enabled))
+    }
+
+    fun setDisplayBrightness(levelPercent: Int) {
+        enqueueCommand(IdoPacketEncoder.buildSetDisplayBrightness(levelPercent))
+    }
+
+    fun setScreenTimeout(seconds: Int) {
+        enqueueCommand(IdoPacketEncoder.buildSetScreenTimeout(seconds))
+    }
+
+    fun setUnits(isMetric: Boolean, is24Hour: Boolean) {
+        enqueueCommand(IdoPacketEncoder.buildSetUnits(isMetric, is24Hour))
+    }
+
+    fun setWristHand(isLeftHand: Boolean) {
+        enqueueCommand(IdoPacketEncoder.buildSetWristHand(isLeftHand))
+    }
+
+    fun setStepGoal(targetSteps: Int) {
+        enqueueCommand(IdoPacketEncoder.buildSetStepGoal(targetSteps))
+    }
+
+    fun setContinuousSpo2(enabled: Boolean) {
+        enqueueCommand(IdoPacketEncoder.buildSetContinuousSpo2(enabled))
+        if (enabled) enqueueCommand(IdoPacketEncoder.buildGetLiveSpo2())
+    }
+
+    fun setStressMonitoring(enabled: Boolean) {
+        enqueueCommand(IdoPacketEncoder.buildSetStressMonitoring(enabled))
+        if (enabled) enqueueCommand(IdoPacketEncoder.buildGetStress())
+    }
+
+    fun setHeartRateWarning(enabled: Boolean, maxBpm: Int = 180, minBpm: Int = 45) {
+        enqueueCommand(IdoPacketEncoder.buildSetHeartRateWarning(enabled, maxBpm, minBpm))
+    }
+
+    fun setSedentaryReminder(
+        enabled: Boolean,
+        intervalMinutes: Int = 60,
+        startHour: Int = 9,
+        startMin: Int = 0,
+        endHour: Int = 21,
+        endMin: Int = 0
+    ) {
+        enqueueCommand(
+            IdoPacketEncoder.buildSetSedentaryReminder(
+                enabled = enabled,
+                intervalMinutes = intervalMinutes,
+                startHour = startHour,
+                startMin = startMin,
+                endHour = endHour,
+                endMin = endMin
+            )
+        )
+    }
+
+    fun setDrinkWaterReminder(
+        enabled: Boolean,
+        intervalMinutes: Int = 90,
+        startHour: Int = 8,
+        startMin: Int = 0,
+        endHour: Int = 22,
+        endMin: Int = 0
+    ) {
+        enqueueCommand(
+            IdoPacketEncoder.buildSetDrinkWaterReminder(
+                enabled = enabled,
+                intervalMinutes = intervalMinutes,
+                startHour = startHour,
+                startMin = startMin,
+                endHour = endHour,
+                endMin = endMin
+            )
+        )
+    }
+
+    fun setDoNotDisturb(
+        enabled: Boolean,
+        startHour: Int = 22,
+        startMin: Int = 0,
+        endHour: Int = 7,
+        endMin: Int = 0
+    ) {
+        enqueueCommand(IdoPacketEncoder.buildSetDoNotDisturb(enabled, startHour, startMin, endHour, endMin))
+    }
+
+    fun setAlarm(index: Int, enabled: Boolean, hour: Int, minute: Int, repeatMask: Int = 0x7F) {
+        enqueueCommand(IdoPacketEncoder.buildSetAlarm(index, enabled, hour, minute, repeatMask))
+    }
+
+    fun setAntiLost(enabled: Boolean) {
+        enqueueCommand(IdoPacketEncoder.buildSetAntiLost(enabled))
+    }
+
+    fun setCameraMode(enabled: Boolean) {
+        enqueueCommand(IdoPacketEncoder.buildSetCameraMode(enabled))
+    }
+
+    fun pushMusicPlaybackState(isPlaying: Boolean, title: String) {
+        enqueueCommand(IdoPacketEncoder.buildMusicPlaybackState(isPlaying, title))
+    }
+
+    fun stopFindPhone() {
+        enqueueCommand(IdoPacketEncoder.buildFindPhoneStop())
+    }
+
+    fun shutdownWatch() {
+        enqueueCommand(IdoPacketEncoder.buildShutdown())
+    }
+
+    fun factoryResetWatch() {
+        enqueueCommand(IdoPacketEncoder.buildFactoryReset())
+    }
+
+    fun flashWatchFace(
+        fileName: String,
+        data: ByteArray,
+        targetSlot: String = "",
+        prepareSlotReplace: Boolean = true
+    ) {
+        scope.launch {
+            stopKeepAlive()
+            try {
+                // Optional V3 0x0008 operate=3 dynamic-size prepare for the slot being replaced
+                if (prepareSlotReplace && targetSlot.isNotBlank()) {
+                    _dialListStatus.value = "Preparing slot replacement for $targetSlot (V3 0x0008 op=3)..."
+                    val prepReq = IdoV3Protocol.buildSetDial(
+                        seq = nextV3Seq(),
+                        fileName = targetSlot,
+                        operate = IdoV3Protocol.DIAL_OPERATE_REPLACE_PREPARE
+                    )
+                    val deferred = CompletableDeferred<WatchDialSetResult?>()
+                    pendingSetDialAck = deferred
+                    writeNormalSuspended(prepReq)
+                    withTimeoutOrNull(2500L) { deferred.await() }
+                    if (pendingSetDialAck === deferred) pendingSetDialAck = null
+                    delay(120)
+                }
+
+                val safeChunk = IdoBulkTransferManager.safeChunkSizeForMtu(negotiatedMtu)
+                val verified = bulkTransferManager.flashFile(
+                    data = data,
+                    fileName = fileName,
+                    targetSlot = targetSlot,
+                    chunkSize = safeChunk,
+                    writeNormalSuspended = { frame -> writeNormalSuspended(frame) }
+                )
+
+                if (verified && _connectionStatus.value == ConnectionStatus.CONNECTED) {
+                    delay(500)
+                    fetchWatchFaces()
+                }
+            } finally {
+                if (_connectionStatus.value == ConnectionStatus.CONNECTED) {
+                    startKeepAlive()
+                }
+            }
+        }
+    }
+
+    fun cancelWatchFaceTransfer() {
+        bulkTransferManager.cancel()
+    }
+
+    private suspend fun writeNormalSuspended(frame: ByteArray, timeoutMs: Long = 3000L): Boolean {
+        val gatt = bluetoothGatt ?: return false
+        val char = writeCharNormal ?: return false
+
+        // Wait briefly for any queued write already in flight to complete
+        var waited = 0L
+        while (isWriting && waited < 1000L) {
+            delay(15)
+            waited += 15
+        }
+
+        val deferred = CompletableDeferred<Boolean>()
+        val started = synchronized(writeQueue) {
+            if (isWriting) return@synchronized false
+            isWriting = true
+            pendingWriteAck = deferred
+            val ok = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                gatt.writeCharacteristic(char, frame, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) == BluetoothStatusCodes.SUCCESS
+            } else {
+                @Suppress("DEPRECATION")
+                char.value = frame
+                char.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                @Suppress("DEPRECATION")
+                gatt.writeCharacteristic(char)
+            }
+            if (!ok) {
+                isWriting = false
+                pendingWriteAck = null
+            }
+            ok
+        }
+
+        if (!started) return false
+        return try {
+            withTimeoutOrNull(timeoutMs) { deferred.await() } ?: false
+        } finally {
+            if (pendingWriteAck === deferred) {
+                pendingWriteAck = null
+                isWriting = false
+                processQueue()
+            }
+        }
     }
 
     fun setWeatherSwitch(enabled: Boolean) {
@@ -592,4 +1394,114 @@ class IdoBleManager(private val context: Context) {
         val chunks = IdoPacketEncoder.buildNotificationPackets(typeId, sender, message)
         chunks.forEach { enqueueCommand(it) }
     }
+
+    fun startManualAudioCapture() {
+        resetCaptureBuffers(keepLogs = true)
+        isRecordingFromWatch = false
+        _audioDebugState.value = _audioDebugState.value.copy(
+            streamState = AudioStreamState.RECORDING,
+            isManualCapture = true,
+            bulkPacketCount = 0,
+            bulkByteCount = 0,
+            normalPacketCount = 0,
+            normalByteCount = 0,
+            totalCapturedBytes = 0,
+            captureDurationMs = 0L,
+            liveLevel = 0f,
+            formatHint = "Manual capture active — speak into watch...",
+            lastStatusNote = "Recording incoming BULK (0x0AF2) & 0x12 0x02 packets",
+            recentPackets = snapshotPacketLogs()
+        )
+        onWatchAudioStreamStart?.invoke()
+    }
+
+    fun stopManualAudioCapture(): ByteArray {
+        val raw = getCapturedRawBytes(0)
+        val elapsed = if (captureStartTimeMs > 0L) (System.currentTimeMillis() - captureStartTimeMs).coerceAtLeast(0L) else 0L
+        _audioDebugState.value = _audioDebugState.value.copy(
+            streamState = if (raw.isNotEmpty()) AudioStreamState.COMPLETE else AudioStreamState.IDLE,
+            isManualCapture = false,
+            totalCapturedBytes = raw.size,
+            captureDurationMs = elapsed,
+            liveLevel = 0f,
+            formatHint = AudioUtils.detectFormatHint(raw),
+            lastStatusNote = "Manual capture stopped (${raw.size} B)"
+        )
+        return raw
+    }
+
+    fun clearAudioCapture() {
+        isRecordingFromWatch = false
+        resetCaptureBuffers(keepLogs = false)
+        captureStartTimeMs = 0L
+        _audioDebugState.value = _audioDebugState.value.copy(
+            streamState = AudioStreamState.IDLE,
+            isManualCapture = false,
+            bulkPacketCount = 0,
+            bulkByteCount = 0,
+            normalPacketCount = 0,
+            normalByteCount = 0,
+            idleBulkPacketCount = 0,
+            totalCapturedBytes = 0,
+            captureDurationMs = 0L,
+            liveLevel = 0f,
+            formatHint = "No audio captured yet",
+            lastStatusNote = "Cleared capture buffer & logs",
+            recentPackets = emptyList()
+        )
+    }
+
+    fun getCapturedRawBytes(headerSkipBytes: Int = 0): ByteArray {
+        val packetsSnapshot: List<ByteArray>
+        val flatSnapshot: ByteArray
+        synchronized(watchAudioBuffer) {
+            packetsSnapshot = capturedPackets.toList()
+            flatSnapshot = watchAudioBuffer.toByteArray()
+        }
+        return if (headerSkipBytes > 0 && packetsSnapshot.isNotEmpty()) {
+            AudioUtils.stripPacketHeaders(packetsSnapshot, headerSkipBytes)
+        } else {
+            flatSnapshot
+        }
+    }
+
+    fun updateAudioDebugSettings(
+        liveMonitorEnabled: Boolean = _audioDebugState.value.liveMonitorEnabled,
+        debugOnlyMode: Boolean = _audioDebugState.value.debugOnlyMode,
+        sampleRate: Int = _audioDebugState.value.sampleRate,
+        decodeMode: AudioDecodeMode = _audioDebugState.value.decodeMode,
+        headerSkipPerPacket: Int = _audioDebugState.value.headerSkipPerPacket
+    ) {
+        _audioDebugState.value = _audioDebugState.value.copy(
+            liveMonitorEnabled = liveMonitorEnabled,
+            debugOnlyMode = debugOnlyMode,
+            sampleRate = sampleRate,
+            decodeMode = decodeMode,
+            headerSkipPerPacket = headerSkipPerPacket
+        )
+    }
+
+    fun setAudioPlaybackState(isPlaying: Boolean) {
+        _audioDebugState.value = _audioDebugState.value.copy(isPlayingBack = isPlaying)
+    }
+
+    fun setAudioStatusNote(note: String) {
+        _audioDebugState.value = _audioDebugState.value.copy(lastStatusNote = note)
+    }
+
+    fun buildAudioHexDump(): String {
+        val state = _audioDebugState.value
+        val sb = StringBuilder()
+        sb.appendLine("OpenXtend Watch Audio Debug Dump")
+        sb.appendLine("State=${state.streamState} Total=${state.totalCapturedBytes}B Duration=${state.captureDurationMs}ms")
+        sb.appendLine("Bulk=${state.bulkPacketCount}pkts/${state.bulkByteCount}B Normal=${state.normalPacketCount}pkts/${state.normalByteCount}B IdleBulk=${state.idleBulkPacketCount}")
+        sb.appendLine("Mode=${state.decodeMode.label} Rate=${state.sampleRate}Hz Skip=${state.headerSkipPerPacket}B/pkt")
+        sb.appendLine("Hint=${state.formatHint}")
+        sb.appendLine("--- Recent Packets (newest first) ---")
+        snapshotPacketLogs().forEach { entry ->
+            sb.appendLine("[+${entry.elapsedMs}ms][${entry.source.tag}][${entry.length}B] ${entry.hexPreview}")
+        }
+        return sb.toString()
+    }
 }
+

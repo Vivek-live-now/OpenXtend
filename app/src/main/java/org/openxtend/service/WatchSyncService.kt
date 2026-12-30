@@ -4,20 +4,42 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.media.AudioManager
+import android.media.Ringtone
+import android.media.RingtoneManager
 import android.os.Binder
 import android.os.Build
+import android.os.Environment
 import android.os.IBinder
+import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.provider.MediaStore
+import android.view.KeyEvent
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import org.openxtend.R
 import org.openxtend.ble.IdoBleManager
+import org.openxtend.data.WatchSettingsRepository
 import org.openxtend.model.ConnectionStatus
+import org.openxtend.util.AudioUtils
+import org.openxtend.util.WatchAudioPlayer
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
 class WatchSyncService : Service() {
 
@@ -32,8 +54,17 @@ class WatchSyncService : Service() {
     private val binder = LocalBinder()
     lateinit var bleManager: IdoBleManager
         private set
+    lateinit var settingsRepository: WatchSettingsRepository
+        private set
+    val audioPlayer = WatchAudioPlayer()
+
+    private val _isFindPhoneRinging = MutableStateFlow(false)
+    val isFindPhoneRinging: StateFlow<Boolean> = _isFindPhoneRinging.asStateFlow()
+    private var findPhoneRingtone: Ringtone? = null
+    private var findPhoneAutoStopJob: Job? = null
 
     private val serviceScope = CoroutineScope(Dispatchers.Main + Job())
+    private lateinit var geminiService: org.openxtend.ai.GeminiService
 
     inner class LocalBinder : Binder() {
         fun getService(): WatchSyncService = this@WatchSyncService
@@ -42,7 +73,30 @@ class WatchSyncService : Service() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        settingsRepository = WatchSettingsRepository(applicationContext)
         bleManager = IdoBleManager(applicationContext)
+        geminiService = org.openxtend.ai.GeminiService(applicationContext)
+
+        // Hook NotificationCollectorService filtering to persisted settings & DND window
+        NotificationCollectorService.isAppAllowed = { app ->
+            app.name in settingsRepository.enabledNotificationAppNames
+        }
+        NotificationCollectorService.isDndActive = {
+            val cal = Calendar.getInstance()
+            settingsRepository.isCurrentlyInDnd(cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE))
+        }
+
+        // Hook Find Phone alarm & vibration
+        bleManager.onFindPhoneRequested = {
+            serviceScope.launch {
+                startFindPhoneAlarm()
+            }
+        }
+
+        // Hook Watch Music Control events (Play/Pause, Next, Prev, Vol+/Vol-)
+        bleManager.onMusicControlEvent = { action ->
+            handleWatchMusicControl(action)
+        }
 
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, buildForegroundNotification("Disconnected"))
@@ -75,33 +129,210 @@ class WatchSyncService : Service() {
             }
         }
 
-        // Automatic Watch Microphone -> Gemini AI Voice Assistant Pipeline
-        val geminiService = org.openxtend.ai.GeminiService(applicationContext)
-        bleManager.onWatchAudioReceived = { audioBytes ->
-            serviceScope.launch {
-                try {
-                    android.util.Log.i("WatchSyncService", "Watch mic audio received (${audioBytes.size} B). Processing with Gemini...")
-                    val replyResult = if (audioBytes.isNotEmpty()) {
-                        val wav = org.openxtend.util.AudioUtils.wrapPcmToWav(audioBytes, sampleRate = 16000)
-                        geminiService.askGeminiAudio(wav, "audio/wav")
-                    } else {
-                        geminiService.askGemini("The user pressed the voice assistant button on their boAt Xtend watch. Give a friendly 10-word tactical prompt.")
-                    }
-
-                    replyResult.onSuccess { answer ->
-                        android.util.Log.i("WatchSyncService", "Gemini answered for watch: $answer")
-                        bleManager.pushVoiceResponse(answer)
-                        bleManager.enqueueCommand(org.openxtend.ble.IdoPacketEncoder.buildAlexaState(0x00)) // Idle / Display answer
-                    }.onFailure { err ->
-                        android.util.Log.e("WatchSyncService", "Gemini error: ${err.message}")
-                        bleManager.pushVoiceResponse("AI Error: ${err.message?.take(28)}")
-                        bleManager.enqueueCommand(org.openxtend.ble.IdoPacketEncoder.buildAlexaState(0x03)) // Error state
-                    }
-                } catch (e: Exception) {
-                    android.util.Log.e("WatchSyncService", "Exception in watch voice processing", e)
-                }
+        // Live Watch Microphone Monitor -> Speaker Streaming
+        bleManager.onWatchAudioStreamStart = {
+            audioPlayer.stopPlayback()
+            val dbg = bleManager.audioDebugState.value
+            if (dbg.liveMonitorEnabled) {
+                audioPlayer.startLiveStream(dbg.sampleRate)
             }
         }
+
+        bleManager.onWatchAudioChunkReceived = { chunk, _ ->
+            val dbg = bleManager.audioDebugState.value
+            if (dbg.liveMonitorEnabled) {
+                audioPlayer.writeLiveChunk(
+                    rawChunk = chunk,
+                    sampleRate = dbg.sampleRate,
+                    mode = dbg.decodeMode,
+                    headerSkipBytes = dbg.headerSkipPerPacket
+                )
+            }
+        }
+
+        // Automatic Watch Microphone -> Gemini AI Voice Assistant Pipeline
+        bleManager.onWatchAudioReceived = { audioBytes ->
+            audioPlayer.stopLiveStream()
+            if (bleManager.audioDebugState.value.debugOnlyMode) {
+                android.util.Log.i("WatchSyncService", "Debug-only mode ON: captured ${audioBytes.size} B, skipping Gemini auto-send.")
+            } else {
+                sendAudioToGemini(audioBytes)
+            }
+        }
+    }
+
+    fun playLastCapture() {
+        val dbg = bleManager.audioDebugState.value
+        val raw = bleManager.getCapturedRawBytes(dbg.headerSkipPerPacket)
+        if (raw.isEmpty()) {
+            bleManager.setAudioStatusNote("Nothing captured to play yet")
+            return
+        }
+        audioPlayer.stopLiveStream()
+        val pcm = AudioUtils.decodeToPcm16Le(raw, dbg.decodeMode)
+        if (pcm.isEmpty()) {
+            bleManager.setAudioStatusNote("Decoded PCM buffer is empty")
+            return
+        }
+        bleManager.setAudioStatusNote("Playing ${pcm.size} B @ ${dbg.sampleRate}Hz (${dbg.decodeMode.label})")
+        audioPlayer.playPcm(pcm, dbg.sampleRate) { isPlaying ->
+            bleManager.setAudioPlaybackState(isPlaying)
+        }
+    }
+
+    fun stopAudioPlayback() {
+        audioPlayer.stopLiveStream()
+        audioPlayer.stopPlayback()
+        bleManager.setAudioPlaybackState(false)
+    }
+
+    fun sendLastCaptureToGemini() {
+        val dbg = bleManager.audioDebugState.value
+        val raw = bleManager.getCapturedRawBytes(dbg.headerSkipPerPacket)
+        val pcm = AudioUtils.decodeToPcm16Le(raw, dbg.decodeMode)
+        bleManager.setAudioStatusNote("Sending ${pcm.size} B PCM WAV to Gemini...")
+        sendAudioToGemini(pcm, sampleRate = dbg.sampleRate)
+    }
+
+    private fun sendAudioToGemini(pcmBytes: ByteArray, sampleRate: Int = bleManager.audioDebugState.value.sampleRate) {
+        serviceScope.launch {
+            try {
+                android.util.Log.i("WatchSyncService", "Watch mic audio received (${pcmBytes.size} B). Processing with Gemini...")
+                val replyResult = if (pcmBytes.isNotEmpty()) {
+                    val wav = AudioUtils.wrapPcmToWav(pcmBytes, sampleRate = sampleRate)
+                    geminiService.askGeminiAudio(wav, "audio/wav")
+                } else {
+                    geminiService.askGemini("The user pressed the voice assistant button on their boAt Xtend watch. Give a friendly 10-word tactical prompt.")
+                }
+
+                replyResult.onSuccess { answer ->
+                    android.util.Log.i("WatchSyncService", "Gemini answered for watch: $answer")
+                    bleManager.setAudioStatusNote("Gemini replied: ${answer.take(60)}")
+                    bleManager.pushVoiceResponse(answer)
+                    bleManager.enqueueCommand(org.openxtend.ble.IdoPacketEncoder.buildAlexaState(0x00)) // Idle / Display answer
+                }.onFailure { err ->
+                    android.util.Log.e("WatchSyncService", "Gemini error: ${err.message}")
+                    bleManager.setAudioStatusNote("Gemini error: ${err.message?.take(60)}")
+                    bleManager.pushVoiceResponse("AI Error: ${err.message?.take(28)}")
+                    bleManager.enqueueCommand(org.openxtend.ble.IdoPacketEncoder.buildAlexaState(0x03)) // Error state
+                }
+            } catch (e: Exception) {
+                android.util.Log.e("WatchSyncService", "Exception in watch voice processing", e)
+                bleManager.setAudioStatusNote("Voice exception: ${e.message}")
+            }
+        }
+    }
+
+    fun saveLastCapture(asWav: Boolean): Result<String> {
+        return try {
+            val dbg = bleManager.audioDebugState.value
+            val raw = bleManager.getCapturedRawBytes(dbg.headerSkipPerPacket)
+            if (raw.isEmpty()) {
+                return Result.failure(IllegalStateException("No captured audio bytes to save."))
+            }
+            val payload = if (asWav) {
+                val pcm = AudioUtils.decodeToPcm16Le(raw, dbg.decodeMode)
+                AudioUtils.wrapPcmToWav(pcm, sampleRate = dbg.sampleRate)
+            } else {
+                // Save exact unmodified bytes when exporting RAW for reverse engineering
+                bleManager.getCapturedRawBytes(0)
+            }
+            val ext = if (asWav) "wav" else "raw"
+            val mime = if (asWav) "audio/wav" else "application/octet-stream"
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+            val fileName = "openxtend_watch_${stamp}.${ext}"
+
+            val location = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                    put(MediaStore.Downloads.MIME_TYPE, mime)
+                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/OpenXtend")
+                }
+                val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: return Result.failure(IllegalStateException("Could not create MediaStore entry."))
+                contentResolver.openOutputStream(uri)?.use { it.write(payload) }
+                    ?: return Result.failure(IllegalStateException("Could not open output stream."))
+                "Downloads/OpenXtend/$fileName"
+            } else {
+                val dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir
+                val outFile = File(dir, fileName)
+                outFile.writeBytes(payload)
+                outFile.absolutePath
+            }
+
+            bleManager.setAudioStatusNote("Saved ${payload.size} B -> $location")
+            Result.success(location)
+        } catch (e: Exception) {
+            bleManager.setAudioStatusNote("Save failed: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    fun startFindPhoneAlarm() {
+        stopFindPhoneAlarm()
+        _isFindPhoneRinging.value = true
+        try {
+            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+            findPhoneRingtone = RingtoneManager.getRingtone(applicationContext, uri)?.also {
+                it.play()
+            }
+        } catch (_: Exception) {
+        }
+        try {
+            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+            val pattern = longArrayOf(0, 500, 300, 500, 300, 500)
+            vibrator?.vibrate(VibrationEffect.createWaveform(pattern, 0))
+        } catch (_: Exception) {
+        }
+        findPhoneAutoStopJob = serviceScope.launch {
+            kotlinx.coroutines.delay(30_000L)
+            stopFindPhoneAlarm()
+        }
+    }
+
+    fun stopFindPhoneAlarm() {
+        findPhoneAutoStopJob?.cancel()
+        findPhoneAutoStopJob = null
+        _isFindPhoneRinging.value = false
+        try {
+            findPhoneRingtone?.stop()
+        } catch (_: Exception) {
+        }
+        findPhoneRingtone = null
+        try {
+            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+            vibrator?.cancel()
+        } catch (_: Exception) {
+        }
+        bleManager.stopFindPhone()
+    }
+
+    private fun handleWatchMusicControl(action: Int) {
+        val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        when (action) {
+            0x01, 0x00 -> dispatchMediaKey(audioManager, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+            0x02 -> dispatchMediaKey(audioManager, KeyEvent.KEYCODE_MEDIA_NEXT)
+            0x03 -> dispatchMediaKey(audioManager, KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+            0x04 -> audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
+            0x05 -> audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
+        }
+    }
+
+    private fun dispatchMediaKey(audioManager: AudioManager, keyCode: Int) {
+        val now = SystemClock.uptimeMillis()
+        audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
+        audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -121,6 +352,10 @@ class WatchSyncService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         instance = null
+        stopFindPhoneAlarm()
+        NotificationCollectorService.isAppAllowed = null
+        NotificationCollectorService.isDndActive = null
+        audioPlayer.release()
         bleManager.disconnect()
     }
 
