@@ -283,6 +283,85 @@ class NativeIwfBuilderTest {
         assertFalse(msg.contains("D1 02"))
     }
 
+    @Test
+    fun previewDimensionsAndExtendedWidgetsCompileCleanly() {
+        assertEquals(120, NativeIwfBuilder.PREVIEW_WIDTH)
+        assertEquals(140, NativeIwfBuilder.PREVIEW_HEIGHT)
+
+        val photoPreset = presetConfig(WatchFacePreset.PHOTO_STUDIO)
+        assertEquals(WatchFaceStyle.PHOTO_WALLPAPER, photoPreset.style)
+        assertTrue(WatchFaceWidget.CALORIES in photoPreset.enabledWidgets || WatchFaceWidget.WEATHER in photoPreset.enabledWidgets)
+
+        val nekoPreset = presetConfig(WatchFacePreset.NEKO_PEEK)
+        assertTrue(WatchFaceWidget.CALORIES in nekoPreset.enabledWidgets)
+        assertFalse(nekoPreset.animateArtwork)
+
+        val bg = IntArray(24 * 28) { 0xFF0A0A14.toInt() }
+        val prev = IntArray(NativeIwfBuilder.PREVIEW_WIDTH * NativeIwfBuilder.PREVIEW_HEIGHT) { 0xFFFFD54F.toInt() }
+        val glyph = NativeIwfBuilder.encodeRawImage(
+            width = 4,
+            height = 6,
+            argbPixels = IntArray(24) { 0xFFFFFFFF.toInt() }
+        )
+        val catFrame = NativeIwfBuilder.encodeRawImage(
+            width = 8,
+            height = 4,
+            argbPixels = IntArray(32) { 0xFFFF8A80.toInt() }
+        )
+        val iwfJson = """{"version":1,"clouddialversion":3,"preview":"preview.png","name":"wallpaper.z","bkground":"bg.png","item":[""" +
+            """{"widget":"custom","type":"calorie","x":0,"y":0,"w":20,"h":12,"fgcolor":"0xFFFFFFFF","fgrender":"0x0","font":"f_cal","fontnum":10},""" +
+            """{"widget":"custom","type":"distance","x":0,"y":12,"w":20,"h":12,"metricinch":1,"fgcolor":"0xFFFFFFFF","fgrender":"0x0","font":"f_dist","fontnum":11},""" +
+            """{"widget":"custom","type":"progressbar","typebar":"step","x":0,"y":24,"w":20,"h":6,"fgcolor":"0xFFFFD54F","bgcolor":"0xFF333333"},""" +
+            """{"widget":"custom","type":"anima","x":4,"y":4,"w":8,"h":4,"time":550,"count":4,"anima":["cat_0","cat_1","cat_2","cat_3"]}""" +
+            """]}"""
+        val bundle = NativeIwfBuilder.buildDigitalBundle(
+            baseName = "wallpaper.z",
+            iwfJson = iwfJson,
+            fontJson = """{"item":[{"name":"f_cal","bpp":16,"format":"png"}]}""",
+            width = 24,
+            height = 28,
+            bgArgb = bg,
+            previewWidth = NativeIwfBuilder.PREVIEW_WIDTH,
+            previewHeight = NativeIwfBuilder.PREVIEW_HEIGHT,
+            previewArgb = prev,
+            extraRawEntries = listOf(
+                "cat_0" to catFrame,
+                "cat_1" to catFrame,
+                "cat_2" to catFrame,
+                "cat_3" to catFrame,
+                "num_cal_0" to glyph
+            ),
+            blockSize = 1024
+        )
+        assertEquals(9, bundle.fileCount)
+        assertTrue(iwfJson.contains("\"type\":\"calorie\""))
+        assertTrue(iwfJson.contains("\"type\":\"distance\""))
+        assertTrue(iwfJson.contains("\"type\":\"progressbar\""))
+        assertTrue(iwfJson.contains("\"type\":\"anima\""))
+
+        // Verify preview.png entry in TOC has exact 120x140 RAW header (for switcher carousel budget)
+        val count = (bundle.rawIwf[6].toInt() and 0xFF) or ((bundle.rawIwf[7].toInt() and 0xFF) shl 8)
+        var previewOffset = -1
+        for (i in 0 until count) {
+            val entryOff = 8 + i * 40
+            val nameBytes = bundle.rawIwf.copyOfRange(entryOff, entryOff + 30)
+            val zeroIdx = nameBytes.indexOf(0)
+            val entryName = String(nameBytes, 0, if (zeroIdx >= 0) zeroIdx else 30, StandardCharsets.US_ASCII)
+            if (entryName == "preview.png") {
+                previewOffset = readU32LE(bundle.rawIwf, entryOff + 32)
+            }
+        }
+        assertTrue("preview.png entry missing from TOC", previewOffset > 0)
+        assertEquals('R'.code.toByte(), bundle.rawIwf[previewOffset])
+        assertEquals('A'.code.toByte(), bundle.rawIwf[previewOffset + 1])
+        assertEquals('W'.code.toByte(), bundle.rawIwf[previewOffset + 2])
+        val pw = (bundle.rawIwf[previewOffset + 4].toInt() and 0xFF) or ((bundle.rawIwf[previewOffset + 5].toInt() and 0xFF) shl 8)
+        val ph = (bundle.rawIwf[previewOffset + 6].toInt() and 0xFF) or ((bundle.rawIwf[previewOffset + 7].toInt() and 0xFF) shl 8)
+        assertEquals(120, pw)
+        assertEquals(140, ph)
+        assertEquals(IwfFormatKind.NATIVE_IWF_FASTLZ, IdoBulkTransferManager.validateIwfContainer(bundle.compressedIwfLz).kind)
+    }
+
     private fun readU32LE(data: ByteArray, offset: Int): Int {
         return (data[offset].toInt() and 0xFF) or
             ((data[offset + 1].toInt() and 0xFF) shl 8) or

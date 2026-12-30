@@ -45,8 +45,8 @@ object NativeIwfBuilder {
 
     const val ID206_WIDTH = 240
     const val ID206_HEIGHT = 280
-    private const val PREVIEW_WIDTH = 160
-    private const val PREVIEW_HEIGHT = 186
+    const val PREVIEW_WIDTH = 120
+    const val PREVIEW_HEIGHT = 140
 
     const val CONTAINER_VERSION = 1
     const val TOC_ENTRY_SIZE = 40
@@ -287,14 +287,16 @@ object NativeIwfBuilder {
      */
     fun buildFromWatchFaceConfig(
         config: WatchFaceConfig,
-        blockSize: Int = FastLz.DEFAULT_BLOCK_SIZE
+        blockSize: Int = FastLz.DEFAULT_BLOCK_SIZE,
+        customPhoto: Bitmap? = null
     ): NativeIwfBundle {
         return when (config.style) {
             WatchFaceStyle.ANALOG_CLASSIC -> buildNativeAnalogFromConfig(config, blockSize)
             WatchFaceStyle.DESIGNER_SHOWCASE,
+            WatchFaceStyle.PHOTO_WALLPAPER,
             WatchFaceStyle.DIGITAL_STACKED,
             WatchFaceStyle.DIGITAL_CENTER,
-            WatchFaceStyle.HUD_TACTICAL -> buildNativeDigitalFromConfig(config, blockSize)
+            WatchFaceStyle.HUD_TACTICAL -> buildNativeDigitalFromConfig(config, blockSize, customPhoto)
         }
     }
 
@@ -337,7 +339,8 @@ object NativeIwfBuilder {
 
     private fun buildNativeDigitalFromConfig(
         config: WatchFaceConfig,
-        blockSize: Int
+        blockSize: Int,
+        customPhoto: Bitmap? = null
     ): NativeIwfBundle {
         val w = ID206_WIDTH
         val h = ID206_HEIGHT
@@ -351,16 +354,27 @@ object NativeIwfBuilder {
         val bgBottom = parseColorSafe(config.bgBottomHex, Color.BLACK)
         val mutedColor = Color.rgb(139, 148, 158)
         val heartRed = Color.rgb(255, 88, 110)
+        val flameOrange = Color.rgb(255, 168, 76)
+        val distCyan = Color.rgb(100, 232, 255)
 
         val showDate = WatchFaceWidget.DATE in config.enabledWidgets
         val showSteps = WatchFaceWidget.STEPS in config.enabledWidgets
         val showHr = WatchFaceWidget.HEART_RATE in config.enabledWidgets
         val showBattery = WatchFaceWidget.BATTERY in config.enabledWidgets
         val showWeather = WatchFaceWidget.WEATHER in config.enabledWidgets
+        val showCalories = WatchFaceWidget.CALORIES in config.enabledWidgets
+        val showDistance = WatchFaceWidget.DISTANCE in config.enabledWidgets
         val showSeconds = config.showSeconds
         val showAmPm = !config.is24Hour
         val isDesigner = config.style == WatchFaceStyle.DESIGNER_SHOWCASE
-        val label = config.customLabel.trim().take(14).uppercase().ifBlank { if (isDesigner) "NEKO" else "OPENXTEND" }
+        val isPhoto = config.style == WatchFaceStyle.PHOTO_WALLPAPER
+        val label = config.customLabel.trim().take(14).uppercase().ifBlank {
+            when {
+                isDesigner -> "NEKO"
+                isPhoto -> "MOMENT"
+                else -> "OPENXTEND"
+            }
+        }
 
         val bgBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bgBmp)
@@ -378,13 +392,21 @@ object NativeIwfBuilder {
         val batX: Int; val batY: Int
         val stepX: Int; val stepY: Int
         val hrX: Int; val hrY: Int
-        val wxX: Int; val wxY: Int
+        var calX: Int = -1; var calY: Int = -1
+        var distX: Int = -1; var distY: Int = -1
+        var wxX: Int = -1; var wxY: Int = -1
         val previewHourPos: Pair<Float, Float>
         val previewMinPos: Pair<Float, Float>
         val previewTimeSize: Float
 
         when (config.style) {
             WatchFaceStyle.DESIGNER_SHOWCASE -> {
+                val trayRight = when {
+                    showCalories -> 1
+                    showWeather -> 2
+                    showDistance -> 3
+                    else -> 0
+                }
                 drawNekoPeekArtwork(
                     canvas = canvas,
                     width = w,
@@ -397,7 +419,10 @@ object NativeIwfBuilder {
                     showSteps = showSteps,
                     showHr = showHr,
                     showBattery = showBattery,
-                    showWeather = showWeather
+                    showWeather = trayRight == 2,
+                    showCalories = trayRight == 1,
+                    showDistance = trayRight == 3,
+                    animFrame = 0
                 )
                 digitW = 38; digitH = 58
                 hourX = 18; hourY = 48
@@ -409,9 +434,60 @@ object NativeIwfBuilder {
                 batX = 176; batY = 14
                 stepX = 36; stepY = 236
                 hrX = 114; hrY = 236
-                wxX = 184; wxY = 236
+                if (trayRight == 1) { calX = 184; calY = 236 }
+                if (trayRight == 2) { wxX = 184; wxY = 236 }
+                if (trayRight == 3) { distX = 184; distY = 236 }
                 previewHourPos = 56f to 95f
                 previewMinPos = 146f to 95f
+                previewTimeSize = 44f
+            }
+
+            WatchFaceStyle.PHOTO_WALLPAPER -> {
+                val pillTop = when (config.photoPosition) {
+                    1 -> 98f
+                    2 -> 154f
+                    else -> 40f
+                }
+                val trayRight = when {
+                    showCalories -> 1
+                    showWeather -> 2
+                    showDistance -> 3
+                    else -> 0
+                }
+                drawPhotoWallpaperArtwork(
+                    canvas = canvas,
+                    width = w,
+                    height = h,
+                    primary = primary,
+                    secondary = secondary,
+                    bgTop = bgTop,
+                    bgBottom = bgBottom,
+                    label = label,
+                    customPhoto = customPhoto,
+                    photoPosition = config.photoPosition,
+                    showSteps = showSteps,
+                    showHr = showHr,
+                    showBattery = showBattery,
+                    showWeather = trayRight == 2,
+                    showCalories = trayRight == 1,
+                    showDistance = trayRight == 3
+                )
+                val py = pillTop.toInt()
+                digitW = 38; digitH = 56
+                hourX = 20; hourY = py + 8
+                minX = 110; minY = py + 8
+                secX = 192; secY = py + 32; secW = 14; secH = 22
+                apmX = 192; apmY = py + 12
+                dateX = 18; dateY = 14
+                weekX = 86; weekY = 14
+                batX = 176; batY = 14
+                stepX = 34; stepY = 238
+                hrX = 112; hrY = 238
+                if (trayRight == 1) { calX = 182; calY = 238 }
+                if (trayRight == 2) { wxX = 182; wxY = 238 }
+                if (trayRight == 3) { distX = 182; distY = 238 }
+                previewHourPos = 58f to (pillTop + 53f)
+                previewMinPos = 148f to (pillTop + 53f)
                 previewTimeSize = 44f
             }
 
@@ -424,14 +500,6 @@ object NativeIwfBuilder {
                         color = withAlpha(primary, 95)
                     }
                 )
-                if (showSteps) {
-                    canvas.drawLine(16f, 64f, 16f, 184f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        strokeWidth = 3f; strokeCap = Paint.Cap.ROUND; color = withAlpha(primary, 55)
-                    })
-                    canvas.drawLine(16f, 108f, 16f, 184f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        strokeWidth = 3f; strokeCap = Paint.Cap.ROUND; color = primary
-                    })
-                }
                 canvas.drawRoundRect(
                     RectF(cx - 38f, 127f, cx + 38f, 130f), 2f, 2f,
                     Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(primary, 160) }
@@ -445,9 +513,11 @@ object NativeIwfBuilder {
                 }
                 if (showSteps) drawFootprintIcon(canvas, 28f, 224f, primary)
                 if (showHr) drawHeartIcon(canvas, 102f, 224f, heartRed)
-                if (showWeather) drawSunIcon(canvas, 174f, 224f, secondary)
+                if (showCalories) drawFlameIcon(canvas, 174f, 224f, flameOrange)
+                else if (showWeather) drawSunIcon(canvas, 174f, 224f, secondary)
+                else if (showDistance) drawPinIcon(canvas, 174f, 224f, distCyan)
                 if (showBattery) drawMiniBatteryFrame(canvas, 166f, 20f, secondary)
-                canvas.drawText(label, cx, 263f, labelPaint(10.5f, withAlpha(primary, 215), boldMono, 0.14f))
+                canvas.drawText(label, cx, 260f, labelPaint(10.5f, withAlpha(primary, 215), boldMono, 0.14f))
 
                 digitW = 54; digitH = 68
                 hourX = 56; hourY = 52
@@ -459,7 +529,9 @@ object NativeIwfBuilder {
                 batX = 184; batY = 16
                 stepX = 40; stepY = 216
                 hrX = 114; hrY = 216
-                wxX = 186; wxY = 216
+                if (showCalories) { calX = 186; calY = 216 }
+                else if (showWeather) { wxX = 186; wxY = 216 }
+                else if (showDistance) { distX = 186; distY = 216 }
                 previewHourPos = 110f to 110f
                 previewMinPos = 110f to 196f
                 previewTimeSize = 66f
@@ -479,7 +551,9 @@ object NativeIwfBuilder {
                 canvas.drawCircle(cx, 148f, 4f, colonPaint)
                 if (showSteps) drawFootprintIcon(canvas, 34f, 206f, primary)
                 if (showHr) drawHeartIcon(canvas, 112f, 206f, heartRed)
-                if (showWeather) drawSunIcon(canvas, 174f, 206f, secondary)
+                if (showCalories) drawFlameIcon(canvas, 174f, 206f, flameOrange)
+                else if (showWeather) drawSunIcon(canvas, 174f, 206f, secondary)
+                else if (showDistance) drawPinIcon(canvas, 174f, 206f, distCyan)
                 if (showBattery) drawMiniBatteryFrame(canvas, 96f, 232f, primary)
 
                 digitW = 40; digitH = 60
@@ -492,7 +566,9 @@ object NativeIwfBuilder {
                 batX = 114; batY = 228
                 stepX = 46; stepY = 198
                 hrX = 124; hrY = 198
-                wxX = 186; wxY = 198
+                if (showCalories) { calX = 186; calY = 198 }
+                else if (showWeather) { wxX = 186; wxY = 198 }
+                else if (showDistance) { distX = 186; distY = 198 }
                 previewHourPos = 70f to 160f
                 previewMinPos = 170f to 160f
                 previewTimeSize = 52f
@@ -550,9 +626,14 @@ object NativeIwfBuilder {
                     drawHeartIcon(canvas, 138f, 186f, heartRed)
                     canvas.drawText("BPM", 148f, 190f, labelPaint(8.5f, mutedColor, boldMono, 0.08f).apply { textAlign = Paint.Align.LEFT })
                 }
-                if (showWeather) {
+                if (showCalories || showWeather || showDistance) {
+                    val slotTitle = when {
+                        showCalories -> "KCAL"
+                        showDistance -> "DIST"
+                        else -> "TEMP"
+                    }
                     canvas.drawRoundRect(r3, 8f, 8f, cardFill); canvas.drawRoundRect(r3, 8f, 8f, cardStroke2)
-                    canvas.drawText("TEMP", 24f, 237f, labelPaint(8.5f, mutedColor, boldMono, 0.08f).apply { textAlign = Paint.Align.LEFT })
+                    canvas.drawText(slotTitle, 24f, 237f, labelPaint(8.5f, mutedColor, boldMono, 0.08f).apply { textAlign = Paint.Align.LEFT })
                 }
                 if (showBattery) {
                     canvas.drawRoundRect(r4, 8f, 8f, cardFill); canvas.drawRoundRect(r4, 8f, 8f, cardStroke1)
@@ -569,7 +650,9 @@ object NativeIwfBuilder {
                 batX = 168; batY = 238
                 stepX = 56; stepY = 192
                 hrX = 172; hrY = 192
-                wxX = 62; wxY = 238
+                if (showCalories) { calX = 56; calY = 238 }
+                else if (showDistance) { distX = 54; distY = 238 }
+                else if (showWeather) { wxX = 62; wxY = 238 }
                 previewHourPos = 58f to 142f
                 previewMinPos = 140f to 142f
                 previewTimeSize = 44f
@@ -581,9 +664,9 @@ object NativeIwfBuilder {
         val pBot = darkenColor(primary, 0.14f)
         val sTop = lightenColor(secondary, 0.25f)
         val sBot = darkenColor(secondary, 0.10f)
-        val glowH = if (isDesigner) withAlpha(primary, 130) else 0
-        val glowM = if (isDesigner) withAlpha(secondary, 115) else 0
-        val shadow = if (isDesigner) Color.rgb(26, 8, 18) else Color.argb(170, 0, 0, 0)
+        val glowH = if (isDesigner || isPhoto) withAlpha(primary, 130) else 0
+        val glowM = if (isDesigner || isPhoto) withAlpha(secondary, 115) else 0
+        val shadow = if (isDesigner || isPhoto) Color.rgb(20, 8, 16) else Color.argb(170, 0, 0, 0)
 
         val extraEntries = mutableListOf<Pair<String, ByteArray>>()
         val fontItems = mutableListOf<String>()
@@ -664,20 +747,69 @@ object NativeIwfBuilder {
             items.add("""{"widget":"custom","type":"battery","x":$batX,"y":$batY,"w":46,"h":$smH,"fgcolor":"0xFFFFFFFF","fgrender":"0x0","align":"right","font":"num_bat","fontnum":11}""")
         }
 
-        if (showWeather) {
+        if (calX >= 0) {
+            val cTop = lightenColor(flameOrange, 0.25f)
+            val cBot = darkenColor(flameOrange, 0.10f)
+            fontItems.add("""{"name":"num_cal","bpp":16,"format":"png"}""")
+            for (d in 0..9) {
+                extraEntries.add("num_cal_$d" to renderColoredGlyphRaw(d.toString(), smW, smH, 13.5f, boldMono, cTop, cBot, shadow, 0))
+            }
+            items.add("""{"widget":"custom","type":"calorie","x":$calX,"y":$calY,"w":42,"h":$smH,"fgcolor":"0xFFFFFFFF","fgrender":"0x0","align":"left","font":"num_cal","fontnum":10}""")
+        }
+
+        if (distX >= 0) {
+            val dTop = lightenColor(distCyan, 0.20f)
+            val dBot = darkenColor(distCyan, 0.12f)
+            fontItems.add("""{"name":"num_dist","bpp":16,"format":"png"}""")
+            for (d in 0..9) {
+                extraEntries.add("num_dist_$d" to renderColoredGlyphRaw(d.toString(), smW, smH, 13.5f, boldMono, dTop, dBot, shadow, 0))
+            }
+            extraEntries.add("num_dist_10" to renderColoredGlyphRaw(".", 6, smH, 13.5f, boldMono, dTop, dBot, shadow, 0))
+            items.add("""{"widget":"custom","type":"distance","x":$distX,"y":$distY,"w":44,"h":$smH,"fgcolor":"0xFFFFFFFF","fgrender":"0x0","align":"left","metricinch":1,"font":"num_dist","fontnum":11}""")
+        }
+
+        if (wxX >= 0) {
             fontItems.add("""{"name":"num_wx","bpp":16,"format":"png"}""")
             for (d in 0..9) {
                 extraEntries.add("num_wx_$d" to renderColoredGlyphRaw(d.toString(), smW, smH, 13.5f, boldMono, sTop, sBot, shadow, 0))
             }
-            extraEntries.add("num_wx_10" to renderColoredGlyphRaw("°", 10, smH, 14f, boldMono, sTop, sBot, shadow, 0))
-            items.add("""{"widget":"custom","type":"weather","x":$wxX,"y":$wxY,"w":40,"h":$smH,"fgcolor":"0xFFFFFFFF","fgrender":"0x0","align":"left","font":"num_wx","fontnum":11}""")
+            items.add("""{"widget":"custom","type":"weather","x":$wxX,"y":$wxY,"w":36,"h":$smH,"fgcolor":"0xFFFFFFFF","fgrender":"0x0","align":"left","font":"num_wx","fontnum":10}""")
+        }
+
+        // Native firmware progressbar (verified in witch2.iwf)
+        if (config.style == WatchFaceStyle.DIGITAL_STACKED && showSteps) {
+            items.add("""{"widget":"progressbar","type":"step","x":24,"y":267,"w":192,"h":4,"fgcolor":"${toIwfColor(primary)}","bgcolor":"0xFF141822","ring_width":4,"ring_round":1,"style":0}""")
+        } else if (config.style == WatchFaceStyle.HUD_TACTICAL && showSteps) {
+            items.add("""{"widget":"progressbar","type":"step","x":24,"y":265,"w":192,"h":4,"fgcolor":"${toIwfColor(primary)}","bgcolor":"0xFF121820","ring_width":4,"ring_round":1,"style":0}""")
+        }
+
+        // Experimental 4-frame blinking/winking cyber-cat eye sprite ('anima')
+        if (isDesigner && config.animateArtwork) {
+            val animW = 112
+            val animH = 36
+            val furMid = Color.rgb(54, 38, 66)
+            val furDark = Color.rgb(34, 24, 42)
+            fontItems.add("""{"name":"cat","bpp":16,"format":"png"}""")
+            for (frame in 0 until 4) {
+                val fBmp = Bitmap.createBitmap(animW, animH, Bitmap.Config.ARGB_8888)
+                val fCanvas = Canvas(fBmp)
+                // Fur fill matching head at (x=64..176, y=154..190) so corners stay transparent
+                val furPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = LinearGradient(0f, -36f, 0f, 60f, furMid, furDark, Shader.TileMode.CLAMP)
+                }
+                fCanvas.drawRoundRect(RectF(2f, 0f, animW - 2f, animH.toFloat()), 12f, 12f, furPaint)
+                drawNekoEyePair(fCanvas, animW / 2f, 20f, 28f, primary, Color.rgb(20, 12, 24), frame)
+                extraEntries.add("cat_$frame" to encodeRawImage(animW, animH, bitmapToArgb(fBmp), forceOpaque = false))
+                fBmp.recycle()
+            }
+            items.add("""{"widget":"custom","type":"anima","x":64,"y":154,"w":$animW,"h":$animH,"time":550,"turn":0,"animatype":"normal","animaicon":"cat","frame":4,"animabpp":16,"animaformat":"png"}""")
         }
 
         val iwfJson =
             """{"version":1,"clouddialversion":3,"preview":"preview.png","name":"$safeName","author":"OpenXtend","description":"ID206","deviceId":"ID206","bluetooth":false,"disturb":false,"battery":$showBattery,"environment":"Production","bkground":"bg.png","item":[${items.joinToString(",")}]}"""
         val fontJson = """{"item":[${fontItems.joinToString(",")}]}"""
 
-        // Render preview thumbnail (sample 10:08)
+        // Render preview thumbnail (120x140 sample 10:08)
         val previewFull = bgBmp.copy(Bitmap.Config.ARGB_8888, true)
         val pCanvas = Canvas(previewFull)
         pCanvas.drawText("10", previewHourPos.first, previewHourPos.second, labelPaint(previewTimeSize, primary, boldMono, 0.02f))
@@ -691,7 +823,9 @@ object NativeIwfBuilder {
         if (showSteps) pCanvas.drawText("6842", stepX + 22f, stepY + 13f, labelPaint(12f, primary, boldMono, 0.02f))
         if (showHr) pCanvas.drawText("74", hrX + 14f, hrY + 13f, labelPaint(12f, heartRed, boldMono, 0.02f))
         if (showBattery) pCanvas.drawText("86%", batX + 24f, batY + 13f, labelPaint(12f, primary, boldMono, 0.02f))
-        if (showWeather) pCanvas.drawText("24°", wxX + 18f, wxY + 13f, labelPaint(12f, secondary, boldMono, 0.02f))
+        if (calX >= 0) pCanvas.drawText("248", calX + 18f, calY + 13f, labelPaint(12f, flameOrange, boldMono, 0.02f))
+        if (distX >= 0) pCanvas.drawText("4.8", distX + 18f, distY + 13f, labelPaint(12f, distCyan, boldMono, 0.02f))
+        if (wxX >= 0) pCanvas.drawText("24", wxX + 16f, wxY + 13f, labelPaint(12f, secondary, boldMono, 0.02f))
         val previewBmp = Bitmap.createScaledBitmap(previewFull, PREVIEW_WIDTH, PREVIEW_HEIGHT, true)
         previewFull.recycle()
 
@@ -912,7 +1046,10 @@ object NativeIwfBuilder {
         showSteps: Boolean,
         showHr: Boolean,
         showBattery: Boolean,
-        showWeather: Boolean
+        showWeather: Boolean,
+        showCalories: Boolean = false,
+        showDistance: Boolean = false,
+        animFrame: Int = 0
     ) {
         val w = width.toFloat()
         val h = height.toFloat()
@@ -1020,20 +1157,7 @@ object NativeIwfBuilder {
             Paint(Paint.ANTI_ALIAS_FLAG).apply { color = primary })
 
         // Huge expressive glowing golden eyes!
-        val eyeGlow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(primary, 65) }
-        val eyeBase = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(0f, 158f, 0f, 190f, lightenColor(primary, 0.3f), darkenColor(primary, 0.1f), Shader.TileMode.CLAMP)
-        }
-        val pupilP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(20, 12, 24) }
-        val glintP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
-
-        for (ex in listOf(92f, 148f)) {
-            canvas.drawCircle(ex, 174f, 19f, eyeGlow)
-            canvas.drawOval(RectF(ex - 16f, 157f, ex + 16f, 191f), eyeBase)
-            canvas.drawOval(RectF(ex - 7.5f, 160f, ex + 7.5f, 188f), pupilP)
-            canvas.drawCircle(ex - 5f, 165f, 4.2f, glintP)
-            canvas.drawCircle(ex + 5f, 178f, 2.0f, Paint(glintP).apply { alpha = 210 })
-        }
+        drawNekoEyePair(canvas, cx, 92f - cx + 92f, 174f, primary, Color.rgb(20, 12, 24), animFrame)
         // Rosy blush cheeks
         canvas.drawOval(RectF(63f, 186f, 83f, 196f), Paint(Paint.ANTI_ALIAS_FLAG).apply { color = cheekColor })
         canvas.drawOval(RectF(157f, 186f, 177f, 196f), Paint(Paint.ANTI_ALIAS_FLAG).apply { color = cheekColor })
@@ -1094,7 +1218,9 @@ object NativeIwfBuilder {
         })
         if (showSteps) drawFootprintIcon(canvas, 24f, 244f, primary)
         if (showHr) drawHeartIcon(canvas, 102f, 244f, Color.rgb(255, 88, 110))
-        if (showWeather) drawSunIcon(canvas, 172f, 244f, secondary)
+        if (showCalories) drawFlameIcon(canvas, 172f, 244f, Color.rgb(255, 168, 76))
+        else if (showWeather) drawSunIcon(canvas, 172f, 244f, secondary)
+        else if (showDistance) drawPinIcon(canvas, 172f, 244f, Color.rgb(100, 232, 255))
         if (showBattery) drawMiniBatteryFrame(canvas, 158f, 19f, primary)
 
         // Subtle label badge engraved under tray
@@ -1104,6 +1230,181 @@ object NativeIwfBuilder {
             274f,
             labelPaint(9.5f, withAlpha(primary, 200), Typeface.create(Typeface.MONOSPACE, Typeface.BOLD), 0.24f)
         )
+    }
+
+    /**
+     * Center-crops and scales any user photo into a crisp `240×280` ID206 bitmap.
+     */
+    fun cropPhotoTo240x280(source: Bitmap): Bitmap {
+        val targetW = ID206_WIDTH
+        val targetH = ID206_HEIGHT
+        val srcW = source.width.toFloat().coerceAtLeast(1f)
+        val srcH = source.height.toFloat().coerceAtLeast(1f)
+        val scale = maxOf(targetW / srcW, targetH / srcH)
+        val drawW = srcW * scale
+        val drawH = srcH * scale
+        val dx = (targetW - drawW) / 2f
+        val dy = (targetH - drawH) / 2f
+        val out = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+        val c = Canvas(out)
+        c.drawBitmap(source, null, RectF(dx, dy, dx + drawW, dy + drawH), Paint(Paint.FILTER_BITMAP_FLAG))
+        return out
+    }
+
+    internal fun drawPhotoWallpaperArtwork(
+        canvas: Canvas,
+        width: Int,
+        height: Int,
+        primary: Int,
+        secondary: Int,
+        bgTop: Int,
+        bgBottom: Int,
+        label: String,
+        customPhoto: Bitmap?,
+        photoPosition: Int,
+        showSteps: Boolean,
+        showHr: Boolean,
+        showBattery: Boolean,
+        showWeather: Boolean,
+        showCalories: Boolean,
+        showDistance: Boolean
+    ) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val cx = w / 2f
+
+        if (customPhoto != null) {
+            val cropped = if (customPhoto.width == width && customPhoto.height == height) {
+                customPhoto
+            } else {
+                cropPhotoTo240x280(customPhoto)
+            }
+            canvas.drawBitmap(cropped, 0f, 0f, null)
+            if (cropped !== customPhoto) cropped.recycle()
+        } else {
+            // Built-in dreamy aurora twilight mountain backdrop when no custom photo is chosen yet
+            drawBgGradient(canvas, width, height, bgTop, bgBottom)
+            canvas.drawCircle(
+                cx, 92f, 90f,
+                Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = android.graphics.RadialGradient(
+                        cx, 92f, 90f,
+                        intArrayOf(withAlpha(primary, 95), withAlpha(secondary, 45), Color.TRANSPARENT),
+                        floatArrayOf(0f, 0.55f, 1f),
+                        Shader.TileMode.CLAMP
+                    )
+                }
+            )
+            drawSparkle(canvas, 42f, 68f, 5f, secondary)
+            drawSparkle(canvas, 198f, 84f, 6f, primary)
+            val m1 = Path().apply {
+                moveTo(0f, 200f); lineTo(58f, 134f); lineTo(126f, 184f); lineTo(186f, 126f); lineTo(w, 186f); lineTo(w, h); lineTo(0f, h); close()
+            }
+            canvas.drawPath(m1, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(18, 28, 48) })
+            val m2 = Path().apply {
+                moveTo(0f, 224f); lineTo(88f, 174f); lineTo(156f, 212f); lineTo(w, 168f); lineTo(w, h); lineTo(0f, h); close()
+            }
+            canvas.drawPath(m2, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(10, 14, 24) })
+        }
+
+        // Top & bottom contrast vignettes for legible telemetry over any photo
+        canvas.drawRect(
+            0f, 0f, w, 46f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(0f, 0f, 0f, 46f, Color.argb(170, 6, 8, 14), Color.TRANSPARENT, Shader.TileMode.CLAMP)
+            }
+        )
+        canvas.drawRect(
+            0f, h - 62f, w, h,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(0f, h - 62f, 0f, h, Color.TRANSPARENT, Color.argb(195, 6, 8, 14), Shader.TileMode.CLAMP)
+            }
+        )
+
+        // Translucent frosted bezel around time at Top / Center / Bottom
+        val pillTop = when (photoPosition) {
+            1 -> 98f
+            2 -> 154f
+            else -> 40f
+        }
+        val pillRect = RectF(12f, pillTop, w - 12f, pillTop + 72f)
+        canvas.drawRoundRect(pillRect, 16f, 16f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(138, 10, 14, 22) })
+        canvas.drawRoundRect(
+            pillRect, 16f, 16f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE; strokeWidth = 1.4f; color = withAlpha(primary, 170)
+            }
+        )
+        canvas.drawCircle(103f, pillTop + 28f, 3.4f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = primary })
+        canvas.drawCircle(103f, pillTop + 46f, 3.4f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = secondary })
+
+        if (showSteps) drawFootprintIcon(canvas, 22f, 246f, primary)
+        if (showHr) drawHeartIcon(canvas, 100f, 246f, Color.rgb(255, 88, 110))
+        if (showCalories) drawFlameIcon(canvas, 170f, 246f, Color.rgb(255, 168, 76))
+        else if (showWeather) drawSunIcon(canvas, 170f, 246f, secondary)
+        else if (showDistance) drawPinIcon(canvas, 170f, 246f, Color.rgb(100, 232, 255))
+        if (showBattery) drawMiniBatteryFrame(canvas, 158f, 19f, primary)
+        canvas.drawText(
+            label,
+            cx,
+            274f,
+            labelPaint(9.5f, withAlpha(secondary, 210), Typeface.create(Typeface.MONOSPACE, Typeface.BOLD), 0.22f)
+        )
+    }
+
+    private fun drawNekoEyePair(
+        canvas: Canvas,
+        cx: Float,
+        offsetX: Float,
+        ey: Float,
+        primary: Int,
+        pupilColor: Int,
+        frame: Int
+    ) {
+        val eyeGlow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(primary, 65) }
+        val eyeBase = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(0f, ey - 16f, 0f, ey + 16f, lightenColor(primary, 0.3f), darkenColor(primary, 0.1f), Shader.TileMode.CLAMP)
+        }
+        val pupilP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = pupilColor }
+        val glintP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+        val lidStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE; strokeWidth = 3.0f; strokeCap = Paint.Cap.ROUND; color = lightenColor(primary, 0.3f)
+        }
+
+        val leftX = cx - offsetX
+        val rightX = cx + offsetX
+        val drawWideEye: (Float) -> Unit = { ex ->
+            canvas.drawCircle(ex, ey, 19f, eyeGlow)
+            canvas.drawOval(RectF(ex - 16f, ey - 17f, ex + 16f, ey + 17f), eyeBase)
+            canvas.drawOval(RectF(ex - 7.5f, ey - 14f, ex + 7.5f, ey + 14f), pupilP)
+            canvas.drawCircle(ex - 5f, ey - 9f, 4.2f, glintP)
+            canvas.drawCircle(ex + 5f, ey + 4f, 2.0f, Paint(glintP).apply { alpha = 210 })
+        }
+        val drawHappyArc: (Float) -> Unit = { ex ->
+            canvas.drawArc(RectF(ex - 14f, ey - 8f, ex + 14f, ey + 14f), 195f, 150f, false, lidStroke)
+        }
+
+        when (frame % 4) {
+            1 -> {
+                for (ex in listOf(leftX, rightX)) {
+                    canvas.drawOval(RectF(ex - 16f, ey - 6f, ex + 16f, ey + 8f), eyeBase)
+                    canvas.drawOval(RectF(ex - 7f, ey - 5f, ex + 7f, ey + 7f), pupilP)
+                    canvas.drawCircle(ex - 4f, ey - 2f, 2.2f, glintP)
+                }
+            }
+            2 -> {
+                drawHappyArc(leftX)
+                drawHappyArc(rightX)
+            }
+            3 -> {
+                drawWideEye(leftX)
+                drawHappyArc(rightX)
+            }
+            else -> {
+                drawWideEye(leftX)
+                drawWideEye(rightX)
+            }
+        }
     }
 
     private fun drawBgGradient(canvas: Canvas, w: Int, h: Int, bgTop: Int, bgBottom: Int) {
@@ -1147,6 +1448,30 @@ object NativeIwfBuilder {
         }
         canvas.drawPath(path, p)
     }
+
+    private fun drawFlameIcon(canvas: Canvas, cx: Float, cy: Float, color: Int) {
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color }
+        val outer = Path().apply {
+            moveTo(cx, cy - 6f)
+            cubicTo(cx + 5f, cy - 1f, cx + 5f, cy + 5f, cx, cy + 6f)
+            cubicTo(cx - 5f, cy + 5f, cx - 5f, cy - 1f, cx, cy - 6f)
+            close()
+        }
+        canvas.drawPath(outer, p)
+        canvas.drawCircle(cx, cy + 2f, 1.8f, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = Color.rgb(255, 238, 170) })
+    }
+
+    private fun drawPinIcon(canvas: Canvas, cx: Float, cy: Float, color: Int) {
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE; strokeWidth = 1.6f; strokeCap = Paint.Cap.ROUND; this.color = color
+        }
+        canvas.drawLine(cx - 5f, cy + 3f, cx + 5f, cy - 3f, p)
+        canvas.drawCircle(cx - 5f, cy + 3f, 2f, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color })
+        canvas.drawCircle(cx + 5f, cy - 3f, 2f, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color })
+    }
+
+    private fun toIwfColor(color: Int): String =
+        "0xFF%06X".format(color and 0x00FFFFFF)
 
     private fun drawSunIcon(canvas: Canvas, cx: Float, cy: Float, color: Int) {
         val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color }

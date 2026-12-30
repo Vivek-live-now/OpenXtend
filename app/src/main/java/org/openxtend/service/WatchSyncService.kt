@@ -145,8 +145,15 @@ class WatchSyncService : Service() {
                         try {
                             val weatherService = org.openxtend.weather.WeatherService(applicationContext)
                             if (settingsRepository.weatherEnabled) {
-                                kotlinx.coroutines.delay(1800)
-                                weatherService.syncWeatherToWatch(bleManager)
+                                kotlinx.coroutines.delay(3500)
+                                val first = weatherService.syncWeatherToWatch(bleManager)
+                                if (first.isFailure) {
+                                    android.util.Log.w("WatchSyncService", "Initial weather sync failed (${first.exceptionOrNull()?.message}), retrying once in 6s...")
+                                    kotlinx.coroutines.delay(6000)
+                                    if (bleManager.connectionStatus.value == ConnectionStatus.CONNECTED) {
+                                        weatherService.syncWeatherToWatch(bleManager)
+                                    }
+                                }
                             }
                         } catch (e: Exception) {
                             android.util.Log.w("WatchSyncService", "Auto weather sync skipped: ${e.message}")

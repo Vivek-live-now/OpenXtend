@@ -352,6 +352,9 @@ object IdoV3Protocol {
     fun buildGetDialList(seq: Int): ByteArray =
         buildFrame(CMD_GET_DIAL_LIST, seq)
 
+    fun buildGetScreenInfo(seq: Int): ByteArray =
+        buildFrame(CMD_WRITE_DIAL_META, seq)
+
     /**
      * Build V3 `0x0016` (`protocol_v3_voice_reply_txt_send` / `IDOV3SetVoiceReplyTxt`, evt `5025`).
      *

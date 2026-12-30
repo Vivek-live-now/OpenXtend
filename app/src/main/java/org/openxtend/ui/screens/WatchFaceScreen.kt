@@ -1,7 +1,11 @@
 package org.openxtend.ui.screens
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -68,6 +72,7 @@ fun WatchFaceScreen(
     watchHeartRate: Int = 0,
     watchBattery: Int = 0,
     watchTempC: Int? = null,
+    watchIs24Hour: Boolean = true,
     transferState: BulkTransferState = BulkTransferState(),
     installedDials: List<WatchDialEntry> = emptyList(),
     dialListStatus: String = "Connect & tap Fetch Faces first",
@@ -77,6 +82,8 @@ fun WatchFaceScreen(
     onFetchDials: (() -> Unit)? = null,
     onSwitchDial: ((String) -> Unit)? = null,
     onDeleteDial: ((String) -> Unit)? = null,
+    onSyncTimeFormat: ((Boolean) -> Unit)? = null,
+    onSyncWeatherNow: (() -> Unit)? = null,
     onProbeD1: ((fileName: String, payloadSize: Int, targetSlot: String, compression: Int, fileType: Int, prepareSlot: Boolean, onResult: (Boolean, String) -> Unit) -> Unit)? = null,
     onFlashBytes: ((fileName: String, data: ByteArray, targetSlot: String, sendSetFileInfo: Boolean, compression: Int, fileType: Int, prepareSlot: Boolean) -> Unit)? = null,
     onCancelFlash: (() -> Unit)? = null,
@@ -95,12 +102,13 @@ fun WatchFaceScreen(
     var d1Compression by remember { mutableIntStateOf(0x02) }
     var d1FileType by remember { mutableIntStateOf(0xFF) }
     var fastLzBlockSize by remember { mutableIntStateOf(FastLz.DEFAULT_BLOCK_SIZE) }
-    var probeNameMode by remember { mutableIntStateOf(4) } // 4=Auto Unique, 0=custom1.iwf.lz, 1=iwf.lz, 2=custom1.iwf, 3=selectedSlot
+    var probeNameMode by remember { mutableIntStateOf(4) } // 4=Auto Unique, 5=wallpaper.z, 0=custom1.iwf.lz, 1=iwf.lz, 2=custom1.iwf, 3=selectedSlot
     var probePrepareSlot by remember { mutableStateOf(false) }
     var probeResult by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     var showNativeFlashDialog by remember { mutableStateOf(false) }
     var pendingDeleteDial by remember { mutableStateOf<String?>(null) }
     var pendingUnsafeFile by remember { mutableStateOf<Triple<String, ByteArray, String>?>(null) }
+    var customPhotoBitmap by remember { mutableStateOf<Bitmap?>(null) }
 
     LaunchedEffect(installedDials) {
         if (installedDials.isNotEmpty() && installedDials.none { it.name == selectedTargetSlot }) {
@@ -122,6 +130,7 @@ fun WatchFaceScreen(
     }
     val resolvedUploadName = when (probeNameMode) {
         4 -> autoUniqueName
+        5 -> "wallpaper.z"
         0 -> "custom1.iwf.lz"
         1 -> "iwf.lz"
         2 -> "custom1.iwf"
@@ -136,23 +145,76 @@ fun WatchFaceScreen(
         TransferState.VERIFYING
     )
 
-    // Tick the live OLED preview every second (or 15s when seconds are hidden)
-    LaunchedEffect(config.showSeconds) {
-        val intervalMs = if (config.showSeconds) 1000L else 15_000L
+    // Tick the live OLED preview (600ms for animated eyes, 1s with seconds, 15s idle)
+    LaunchedEffect(config.showSeconds, config.animateArtwork, config.style) {
+        val intervalMs = when {
+            config.animateArtwork && config.style == WatchFaceStyle.DESIGNER_SHOWCASE -> 600L
+            config.showSeconds -> 1000L
+            else -> 15_000L
+        }
         while (true) {
             delay(intervalMs)
             clockTick++
         }
     }
 
-    val previewBitmap = remember(config, clockTick, displaySteps, displayHr, displayBattery, displayTempC) {
+    val previewBitmap = remember(
+        config,
+        clockTick,
+        displaySteps,
+        displayHr,
+        displayBattery,
+        displayTempC,
+        customPhotoBitmap
+    ) {
+        val animFrame = if (config.animateArtwork && config.style == WatchFaceStyle.DESIGNER_SHOWCASE) {
+            clockTick % 4
+        } else {
+            0
+        }
         WatchFaceGenerator.renderPreviewBitmap(
             config = config,
             steps = displaySteps,
             heartRate = displayHr,
             batteryPercent = displayBattery,
-            tempC = displayTempC
+            tempC = displayTempC,
+            customPhoto = customPhotoBitmap,
+            animFrame = animFrame
         )
+    }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            isWorking = true
+            try {
+                val cropped = withContext(Dispatchers.IO) {
+                    val decoded = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        val src = ImageDecoder.createSource(context.contentResolver, uri)
+                        ImageDecoder.decodeBitmap(src) { decoder, _, _ ->
+                            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                            decoder.isMutableRequired = true
+                        }
+                    } else {
+                        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+                    } ?: throw IllegalStateException("Unable to decode image")
+                    NativeIwfBuilder.cropPhotoTo240x280(decoded)
+                }
+                customPhotoBitmap = cropped
+                if (config.style != WatchFaceStyle.PHOTO_WALLPAPER) {
+                    val photoPreset = presets.firstOrNull { it.style == WatchFaceStyle.PHOTO_WALLPAPER }
+                    config = photoPreset ?: config.copy(style = WatchFaceStyle.PHOTO_WALLPAPER)
+                }
+                probeNameMode = 5 // auto-select wallpaper.z (3rd slot)
+                actionMessage = "Photo cropped to 240×280 for wallpaper.z (3rd slot)!" to false
+            } catch (e: Exception) {
+                actionMessage = "Photo load failed: ${e.message}" to true
+            } finally {
+                isWorking = false
+            }
+        }
     }
 
     val filePickerLauncher = rememberLauncherForActivityResult(
@@ -575,6 +637,7 @@ fun WatchFaceScreen(
                 val slotLabel = selectedTargetSlot.ifBlank { "slot" }
                 listOf(
                     4 to "Auto Unique ($autoUniqueName)",
+                    5 to "wallpaper.z (3rd Photo Slot)",
                     0 to "custom1.iwf.lz",
                     1 to "iwf.lz",
                     2 to "custom1.iwf",
@@ -623,7 +686,11 @@ fun WatchFaceScreen(
                     scope.launch {
                         isWorking = true
                         val built = withContext(Dispatchers.IO) {
-                            NativeIwfBuilder.buildFromWatchFaceConfig(config, blockSize = fastLzBlockSize)
+                            NativeIwfBuilder.buildFromWatchFaceConfig(
+                                config = config,
+                                blockSize = fastLzBlockSize,
+                                customPhoto = customPhotoBitmap
+                            )
                         }
                         val useBytes = if (d1Compression == 0x02) built.compressedIwfLz else built.rawIwf
                         val pName = resolvedUploadName
@@ -687,7 +754,14 @@ fun WatchFaceScreen(
                         ),
                         modifier = Modifier
                             .width(146.dp)
-                            .clickable { config = preset }
+                            .clickable {
+                                config = preset
+                                if (preset.style == WatchFaceStyle.PHOTO_WALLPAPER) {
+                                    probeNameMode = 5
+                                } else if (probeNameMode == 5) {
+                                    probeNameMode = 4
+                                }
+                            }
                     ) {
                         Column(
                             modifier = Modifier.padding(10.dp),
@@ -725,7 +799,7 @@ fun WatchFaceScreen(
             }
         }
 
-        // Style Chips (Designer Showcase full-width + 2x2 grid)
+        // Style Chips (Designer Showcase full-width + 2-column grid)
         SectionCard(title = "LAYOUT STYLE") {
             val featuredStyle = WatchFaceStyle.DESIGNER_SHOWCASE
             val otherStyles = WatchFaceStyle.entries.filter { it != featuredStyle }
@@ -735,33 +809,92 @@ fun WatchFaceScreen(
                     selected = config.style == featuredStyle,
                     accent = Color(0xFFFFD54F),
                     modifier = Modifier.fillMaxWidth(),
-                    onClick = { config = config.copy(style = featuredStyle) }
+                    onClick = {
+                        config = config.copy(style = featuredStyle)
+                        if (probeNameMode == 5) probeNameMode = 4
+                    }
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    otherStyles.take(2).forEach { style ->
-                        StudioToggleChip(
-                            label = style.displayName,
-                            selected = config.style == style,
-                            accent = AccentCyan,
-                            modifier = Modifier.weight(1f),
-                            onClick = { config = config.copy(style = style) }
-                        )
+                otherStyles.chunked(2).forEach { rowStyles ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        rowStyles.forEach { style ->
+                            StudioToggleChip(
+                                label = style.displayName,
+                                selected = config.style == style,
+                                accent = AccentCyan,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    config = config.copy(style = style)
+                                    if (style == WatchFaceStyle.PHOTO_WALLPAPER) {
+                                        probeNameMode = 5
+                                    } else if (probeNameMode == 5) {
+                                        probeNameMode = 4
+                                    }
+                                }
+                            )
+                        }
+                        if (rowStyles.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
                     }
                 }
+            }
+
+            if (config.style == WatchFaceStyle.PHOTO_WALLPAPER) {
+                Spacer(modifier = Modifier.height(10.dp))
+                HorizontalDivider(color = SurfaceBorder, thickness = 1.dp)
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "CUSTOM PHOTO (3RD SLOT: wallpaper.z)",
+                    color = AccentCyan,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace
+                )
+                Spacer(modifier = Modifier.height(6.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    otherStyles.drop(2).forEach { style ->
+                    OutlinedButton(
+                        onClick = { photoPickerLauncher.launch("image/*") },
+                        border = BorderStroke(1.dp, AccentCyan),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.PhotoLibrary, contentDescription = null, tint = AccentCyan, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (customPhotoBitmap == null) "Pick Gallery Photo" else "Change Photo",
+                            color = AccentCyan,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    if (customPhotoBitmap != null) {
+                        OutlinedButton(
+                            onClick = { customPhotoBitmap = null },
+                            border = BorderStroke(1.dp, SurfaceBorder),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text("Reset", color = TextSecondary, fontSize = 11.5.sp)
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(0 to "Time: Top", 1 to "Time: Mid", 2 to "Time: Low").forEach { (pos, label) ->
                         StudioToggleChip(
-                            label = style.displayName,
-                            selected = config.style == style,
-                            accent = AccentCyan,
+                            label = label,
+                            selected = config.photoPosition == pos,
+                            accent = AccentGreen,
                             modifier = Modifier.weight(1f),
-                            onClick = { config = config.copy(style = style) }
+                            onClick = { config = config.copy(photoPosition = pos) }
                         )
                     }
                 }
@@ -841,42 +974,28 @@ fun WatchFaceScreen(
         SectionCard(title = "WIDGETS & CLOCK") {
             val widgets = WatchFaceWidget.entries
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    widgets.take(3).forEach { widget ->
-                        val enabled = widget in config.enabledWidgets
-                        StudioToggleChip(
-                            label = widget.displayName,
-                            selected = enabled,
-                            accent = AccentGreen,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                val next = if (enabled) config.enabledWidgets - widget else config.enabledWidgets + widget
-                                config = config.copy(enabledWidgets = next)
-                            }
-                        )
+                widgets.chunked(3).forEach { rowWidgets ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        rowWidgets.forEach { widget ->
+                            val enabled = widget in config.enabledWidgets
+                            StudioToggleChip(
+                                label = widget.displayName,
+                                selected = enabled,
+                                accent = AccentGreen,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    val next = if (enabled) config.enabledWidgets - widget else config.enabledWidgets + widget
+                                    config = config.copy(enabledWidgets = next)
+                                }
+                            )
+                        }
+                        repeat(3 - rowWidgets.size) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
                     }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    widgets.drop(3).forEach { widget ->
-                        val enabled = widget in config.enabledWidgets
-                        StudioToggleChip(
-                            label = widget.displayName,
-                            selected = enabled,
-                            accent = AccentGreen,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                val next = if (enabled) config.enabledWidgets - widget else config.enabledWidgets + widget
-                                config = config.copy(enabledWidgets = next)
-                            }
-                        )
-                    }
-                    Spacer(modifier = Modifier.weight(1f))
                 }
             }
 
@@ -890,9 +1009,9 @@ fun WatchFaceScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "24-Hour Clock",
+                    text = "24-Hour Clock (pushes 0x03 0x11 on flash)",
                     color = TextPrimary,
-                    fontSize = 13.sp,
+                    fontSize = 12.sp,
                     fontFamily = FontFamily.Monospace
                 )
                 Switch(
@@ -931,6 +1050,80 @@ fun WatchFaceScreen(
                     )
                 )
             }
+
+            if (config.style == WatchFaceStyle.DESIGNER_SHOWCASE) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Animate Cat Eyes ('anima')",
+                            color = Color(0xFFFFD54F),
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Text(
+                            text = "Experimental 4-frame eye blink/wink sprite",
+                            color = TextSecondary,
+                            fontSize = 10.sp
+                        )
+                    }
+                    Switch(
+                        checked = config.animateArtwork,
+                        onCheckedChange = { config = config.copy(animateArtwork = it) },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = DarkBackground,
+                            checkedTrackColor = Color(0xFFFFD54F),
+                            uncheckedThumbColor = TextSecondary,
+                            uncheckedTrackColor = SurfaceDark,
+                            uncheckedBorderColor = SurfaceBorder
+                        )
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+            Surface(
+                color = SurfaceDark,
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, SurfaceBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "Watch: HR=${if (watchHeartRate > 0) "$watchHeartRate" else "--"} • Steps=$watchSteps • Weather=${watchTempC?.let { "${it}°C" } ?: "Not synced"} • Format=${if (watchIs24Hour) "24h" else "12h"}",
+                        color = TextSecondary,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            onSyncTimeFormat?.invoke(config.is24Hour)
+                            onSyncWeatherNow?.invoke()
+                            actionMessage = "Pushed ${if (config.is24Hour) "24h" else "12h"} format + syncing live weather..." to false
+                        },
+                        enabled = isConnected && !isWorking && !isTransferring,
+                        border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.7f)),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Sync, contentDescription = null, tint = AccentCyan, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Sync ${if (config.is24Hour) "24h" else "12h"} Clock & Weather Now",
+                            color = AccentCyan,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
         }
 
         // Actions Card
@@ -959,7 +1152,11 @@ fun WatchFaceScreen(
                     scope.launch {
                         isWorking = true
                         val res = withContext(Dispatchers.IO) {
-                            val bundle = NativeIwfBuilder.buildFromWatchFaceConfig(config, blockSize = fastLzBlockSize)
+                            val bundle = NativeIwfBuilder.buildFromWatchFaceConfig(
+                                config = config,
+                                blockSize = fastLzBlockSize,
+                                customPhoto = customPhotoBitmap
+                            )
                             val saved = NativeIwfBuilder.saveBundleToDownloads(context, bundle)
                             saved.map { Triple(bundle, it.first, it.second) }
                         }
@@ -1039,14 +1236,19 @@ fun WatchFaceScreen(
                                 scope.launch {
                                     isWorking = true
                                     val (pName, bytes) = withContext(Dispatchers.IO) {
-                                        val bundle = NativeIwfBuilder.buildFromWatchFaceConfig(config, blockSize = fastLzBlockSize)
+                                        val bundle = NativeIwfBuilder.buildFromWatchFaceConfig(
+                                            config = config,
+                                            blockSize = fastLzBlockSize,
+                                            customPhoto = customPhotoBitmap
+                                        )
                                         val data = if (d1Compression == 0x02) bundle.compressedIwfLz else bundle.rawIwf
                                         resolvedUploadName to data
                                     }
                                     isWorking = false
+                                    onSyncTimeFormat?.invoke(config.is24Hour)
                                     if (onFlashBytes != null) {
                                         val slot = if (probePrepareSlot) selectedTargetSlot.ifBlank { installedDials.lastOrNull()?.name.orEmpty() } else ""
-                                        actionMessage = "Flashing native $pName (${bytes.size} B, blk=${fastLzBlockSize}B, type=0x${"%02X".format(d1FileType)}, comp=0x${"%02X".format(d1Compression)}, op3=${if (probePrepareSlot) "ON" else "OFF"})..." to false
+                                        actionMessage = "Flashing native $pName (${bytes.size} B, ${if (config.is24Hour) "24h" else "12h"}, blk=${fastLzBlockSize}B, type=0x${"%02X".format(d1FileType)}, comp=0x${"%02X".format(d1Compression)}, op3=${if (probePrepareSlot) "ON" else "OFF"})..." to false
                                         onFlashBytes(pName, bytes, slot, sendD1SetFileInfo, d1Compression, d1FileType, probePrepareSlot)
                                     }
                                 }

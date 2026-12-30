@@ -577,6 +577,7 @@ class IdoBleManager(private val context: Context) {
         val fullPayloadHex = AudioUtils.toHexPreview(frame.payload, frame.payload.size)
         val logHex = if (frame.cmd == IdoV3Protocol.CMD_GET_FUNC_TABLE_V3 ||
             frame.cmd == IdoV3Protocol.CMD_GET_DIAL_LIST ||
+            frame.cmd == IdoV3Protocol.CMD_WRITE_DIAL_META ||
             frame.cmd == IdoV3Protocol.CMD_SET_DIAL ||
             frame.cmd == IdoV3Protocol.CMD_VOICE_REPLY_TXT ||
             frame.cmd == IdoV3Protocol.CMD_HEALTH_SYNC
@@ -638,6 +639,9 @@ class IdoBleManager(private val context: Context) {
             }
             IdoV3Protocol.CMD_GET_FUNC_TABLE_V3 -> {
                 appendCapabilityLine("V3 0x001A (Func Table V3, ${frame.payload.size} B, crcOk=${frame.crcValid}): $fullPayloadHex")
+            }
+            IdoV3Protocol.CMD_WRITE_DIAL_META -> {
+                appendCapabilityLine("V3 0x0007 (Screen Info, ${frame.payload.size} B, crcOk=${frame.crcValid}): $fullPayloadHex")
             }
             IdoV3Protocol.CMD_GET_DIAL_LIST -> {
                 val parsed = IdoV3Protocol.parseDialListPayload(frame.payload)
@@ -1336,6 +1340,7 @@ class IdoBleManager(private val context: Context) {
         )
         // Required VeryFit connect prelude so V3 commands (dial list, switch, func table, 0x0004 health) respond
         IdoV3Protocol.buildConnectPrelude(seqFuncTableV3 = nextV3Seq()).forEach { enqueueCommand(it) }
+        enqueueCommand(IdoV3Protocol.buildGetScreenInfo(seq = nextV3Seq()))
         enqueueCommand(IdoPacketEncoder.buildSetTime())
         enqueueCommand(IdoPacketEncoder.buildSetContinuousHeartRate(continuousHr))
         enqueueCommand(IdoPacketEncoder.buildSetWeatherSwitch(weatherEnabled))

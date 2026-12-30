@@ -487,14 +487,40 @@ object IdoPacketEncoder {
     }
 
     /**
-     * SET 0x03 0x11: Set measurement and clock units (6 bytes).
-     * Format: 03 11 [distance] [weight] [temperature] [timeFormat]
-     * Values: 0x01 = metric (km / kg / C) or 24-hour, 0x02 = imperial (mi / lb / F) or 12-hour.
+     * SET 0x03 0x11: Set measurement and clock units (17 bytes).
+     *
+     * Verified byte-for-byte against unstripped `protocol_c` (`0x81764..0x818e8`),
+     * `IDOSetUint.html`, and live VeryFit capture (`app_fresh_launch.txt`):
+     * `03 11 [dist] [weight] [temp] [stride] [language] [is_12hour_format] [stride_run]
+     *        [stride_gps_cal] [week_start] [cal_unit] [pool_unit] [cycle_unit] [walk_unit]
+     *        [stride_len_unit] [height_unit]`
+     *
+     * Values:
+     * - `dist / weight / temp`: `0x01` = metric (km / kg / °C), `0x02` = imperial (mi / lb / °F)
+     * - `byte[6] language`: `0x02` = English
+     * - `byte[7] is_12hour_format`: `0x01` = 24-hour clock, `0x02` = 12-hour clock
      */
     fun buildSetUnits(isMetric: Boolean, is24Hour: Boolean): ByteArray {
         val unitByte = if (isMetric) 0x01.toByte() else 0x02.toByte()
         val timeByte = if (is24Hour) 0x01.toByte() else 0x02.toByte()
-        return byteArrayOf(0x03, 0x11, unitByte, unitByte, unitByte, timeByte)
+        return byteArrayOf(
+            0x03, 0x11,
+            unitByte,   // [2] dist_unit (1=km, 2=mi)
+            unitByte,   // [3] weight_unit (1=kg, 2=lb)
+            unitByte,   // [4] temp (1=°C, 2=°F)
+            0x00,       // [5] walking stride (0 = unchanged)
+            0x02,       // [6] language (2 = English)
+            timeByte,   // [7] is_12hour_format (1 = 24-hour, 2 = 12-hour)
+            0x00,       // [8] stride_run
+            0x00,       // [9] stride_gps_cal
+            0x00,       // [10] week_start_date (0 = Monday)
+            0x01,       // [11] calorie_unit (1 = kcal)
+            0x01,       // [12] swim_pool_unit (1 = meters)
+            unitByte,   // [13] cycling_unit (1=km, 2=mi)
+            unitByte,   // [14] walking_running_unit (1=km, 2=mi)
+            0x00,       // [15] stride_length_unit
+            0x00        // [16] height_unit
+        )
     }
 
     /**

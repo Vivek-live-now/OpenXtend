@@ -287,7 +287,19 @@ class MainActivity : ComponentActivity() {
                         onConnectDevice = { device -> boundService?.bleManager?.connect(device) },
                         onDisconnect = { boundService?.bleManager?.disconnect() },
                         onPairWatch = { boundService?.bleManager?.pairWatch() },
-                        onSyncNow = { boundService?.bleManager?.syncWatch(settings.continuousHr, settings.weatherEnabled) },
+                        onSyncNow = {
+                            val ble = boundService?.bleManager
+                            if (ble != null) {
+                                ble.syncWatch(settings.continuousHr, settings.weatherEnabled)
+                                ble.setUnits(settings.isMetric, settings.is24Hour)
+                                if (settings.weatherEnabled) {
+                                    coroutineScope.launch {
+                                        weatherService.syncWeatherToWatch(ble)
+                                            .onSuccess { msg -> weatherSummary = msg }
+                                    }
+                                }
+                            }
+                        },
                         onFindWatch = { boundService?.bleManager?.findWatch() },
                         onStopFindWatch = { boundService?.bleManager?.stopFindWatch() }
                     )
@@ -576,6 +588,18 @@ class MainActivity : ComponentActivity() {
                         watchHeartRate = watchInfo.liveHeartRate,
                         watchBattery = watchInfo.batteryPercent,
                         watchTempC = watchInfo.lastWeatherTempC,
+                        watchIs24Hour = settings.is24Hour,
+                        onSyncTimeFormat = { is24 ->
+                            settings = settings.copy(is24Hour = is24)
+                            settingsRepo.is24Hour = is24
+                            boundService?.bleManager?.setUnits(settings.isMetric, is24)
+                        },
+                        onSyncWeatherNow = {
+                            coroutineScope.launch {
+                                val ble = boundService?.bleManager ?: return@launch
+                                weatherService.syncWeatherToWatch(ble)
+                            }
+                        },
                         transferState = bulkTransferState,
                         installedDials = installedDials,
                         dialListStatus = dialListStatus,

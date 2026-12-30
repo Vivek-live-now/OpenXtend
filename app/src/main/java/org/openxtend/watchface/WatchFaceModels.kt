@@ -2,6 +2,7 @@ package org.openxtend.watchface
 
 enum class WatchFacePreset(val displayName: String, val subtitle: String) {
     NEKO_PEEK("Neko Peek", "Designer cat"),
+    PHOTO_STUDIO("Photo Dial", "wallpaper.z"),
     CYBER_OLED("Cyber OLED", "Neon stacked"),
     MINIMAL_ANALOG("Minimal Analog", "Precision dial"),
     FITNESS_HUD("Fitness HUD", "Telemetry grid"),
@@ -10,6 +11,7 @@ enum class WatchFacePreset(val displayName: String, val subtitle: String) {
 
 enum class WatchFaceStyle(val displayName: String) {
     DESIGNER_SHOWCASE("Neko Designer"),
+    PHOTO_WALLPAPER("Photo Wallpaper"),
     DIGITAL_STACKED("Digital Stacked"),
     DIGITAL_CENTER("Digital Center"),
     ANALOG_CLASSIC("Analog Classic"),
@@ -21,7 +23,9 @@ enum class WatchFaceWidget(val displayName: String, val shortLabel: String) {
     STEPS("Steps", "STP"),
     HEART_RATE("Heart Rate", "HR"),
     BATTERY("Battery", "BAT"),
-    WEATHER("Weather", "WX")
+    WEATHER("Weather", "WX"),
+    CALORIES("Calories", "CAL"),
+    DISTANCE("Distance", "DST")
 }
 
 data class WatchFaceConfig(
@@ -36,11 +40,13 @@ data class WatchFaceConfig(
     val is24Hour: Boolean,
     val enabledWidgets: Set<WatchFaceWidget>,
     val customLabel: String,
-    val sizePx: Int = 240
+    val sizePx: Int = 240,
+    val animateArtwork: Boolean = false,
+    val photoPosition: Int = 0 // 0=Top, 1=Center, 2=Bottom
 )
 
 /**
- * Returns the 5 built-in, high-contrast 240x240 OLED watch face presets.
+ * Returns the 6 built-in, high-contrast 240x240 OLED watch face presets.
  */
 fun presetConfigs(): List<WatchFaceConfig> = listOf(
     WatchFaceConfig(
@@ -58,10 +64,31 @@ fun presetConfigs(): List<WatchFaceConfig> = listOf(
             WatchFaceWidget.STEPS,
             WatchFaceWidget.HEART_RATE,
             WatchFaceWidget.BATTERY,
-            WatchFaceWidget.WEATHER
+            WatchFaceWidget.CALORIES
         ),
         customLabel = "NEKO",
-        sizePx = 240
+        sizePx = 240,
+        animateArtwork = false
+    ),
+    WatchFaceConfig(
+        name = "Photo Dial",
+        preset = WatchFacePreset.PHOTO_STUDIO,
+        style = WatchFaceStyle.PHOTO_WALLPAPER,
+        primaryColorHex = "#00E5FF",
+        secondaryColorHex = "#F0F4F8",
+        bgTopHex = "#10203A",
+        bgBottomHex = "#070912",
+        showSeconds = true,
+        is24Hour = false,
+        enabledWidgets = setOf(
+            WatchFaceWidget.DATE,
+            WatchFaceWidget.STEPS,
+            WatchFaceWidget.HEART_RATE,
+            WatchFaceWidget.BATTERY
+        ),
+        customLabel = "MOMENT",
+        sizePx = 240,
+        photoPosition = 2
     ),
     WatchFaceConfig(
         name = "Cyber OLED",

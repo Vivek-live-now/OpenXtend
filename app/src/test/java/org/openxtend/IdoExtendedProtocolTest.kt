@@ -67,14 +67,28 @@ class IdoExtendedProtocolTest {
     @Test
     fun testBuildSetUnits() {
         val metric24 = IdoPacketEncoder.buildSetUnits(isMetric = true, is24Hour = true)
-        assertEquals(6, metric24.size)
-        assertArrayEquals(byteArrayOf(0x03, 0x11, 0x01, 0x01, 0x01, 0x01), metric24)
+        assertEquals(17, metric24.size)
+        assertArrayEquals(
+            byteArrayOf(
+                0x03, 0x11, 0x01, 0x01, 0x01, 0x00, 0x02, 0x01,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+            ),
+            metric24
+        )
 
         val imperial12 = IdoPacketEncoder.buildSetUnits(isMetric = false, is24Hour = false)
-        assertArrayEquals(byteArrayOf(0x03, 0x11, 0x02, 0x02, 0x02, 0x02), imperial12)
+        assertEquals(17, imperial12.size)
+        assertArrayEquals(
+            byteArrayOf(
+                0x03, 0x11, 0x02, 0x02, 0x02, 0x00, 0x02, 0x02,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+            ),
+            imperial12
+        )
 
         val metric12 = IdoPacketEncoder.buildSetUnits(isMetric = true, is24Hour = false)
-        assertArrayEquals(byteArrayOf(0x03, 0x11, 0x01, 0x01, 0x01, 0x02), metric12)
+        assertEquals(17, metric12.size)
+        assertEquals(0x02.toByte(), metric12[7])
     }
 
     @Test
