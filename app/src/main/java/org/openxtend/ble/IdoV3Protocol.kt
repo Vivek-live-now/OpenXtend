@@ -41,6 +41,15 @@ data class WatchDialSetResult(
 }
 
 /**
+ * Result of V3 command `0x0016` (`protocol_v3_voice_reply_txt_send` / evt `5025`).
+ */
+data class VoiceReplyTxtResult(
+    val errCode: Int
+) {
+    val isSuccess: Boolean get() = errCode == 0
+}
+
+/**
  * Decoded V3 response frame after reassembly and CRC validation.
  */
 data class V3Frame(
@@ -107,7 +116,12 @@ object IdoV3Protocol {
     const val CMD_SET_DIAL = 0x0008
     const val CMD_SET_HR_MODE = 0x0009
     const val CMD_GET_ALARMS = 0x000F
+    const val CMD_VOICE_REPLY_TXT = 0x0016
     const val CMD_GET_FUNC_TABLE_V3 = 0x001A
+
+    const val VOICE_REPLY_DEFAULT_VERSION = 0x02
+    const val MAX_VOICE_REPLY_TITLE_BYTES = 31
+    const val MAX_VOICE_REPLY_TEXT_BYTES = 511
 
     const val DIAL_OPERATE_QUERY = 0x00
     const val DIAL_OPERATE_SET = 0x01
@@ -332,6 +346,99 @@ object IdoV3Protocol {
 
     fun buildGetDialList(seq: Int): ByteArray =
         buildFrame(CMD_GET_DIAL_LIST, seq)
+
+    /**
+     * Build V3 `0x0016` (`protocol_v3_voice_reply_txt_send` / `IDOV3SetVoiceReplyTxt`, evt `5025`).
+     *
+     * Verified byte-for-byte from unstripped `protocol_c` (`_protocol_v3_voice_reply_txt_send` at
+     * `0x19ccc8`, `_send_packet` at `0x196d64`, JSON handler at `0x91638..0x959d4`):
+     * ```
+     * [0]       version:u8           (official doc: 2)
+     * [1]       flag_is_continue:u8  (0 = stop/final answer, 1 = continue listening)
+     * [2]       title_len:u8         (max 31 UTF-8 bytes)
+     * [3..4]    text_len:u16 LE      (max 511 UTF-8 bytes)
+     * [5..]     title UTF-8 bytes
+     * [5+tLen.] text_content UTF-8 bytes
+     * ```
+     * Use [splitFrameForTx] before writing over `0x0AF6` so frames longer than the watch TX MTU
+     * are split with a leading `0x33` byte on every chunk (matching `_process_tx_buff` `0x164334`).
+     */
+    fun buildVoiceReplyTxt(
+        seq: Int,
+        title: String,
+        text: String,
+        version: Int = VOICE_REPLY_DEFAULT_VERSION,
+        flagIsContinue: Boolean = false
+    ): ByteArray {
+        val titleBytes = truncateUtf8(title.trim(), MAX_VOICE_REPLY_TITLE_BYTES)
+        val textBytes = truncateUtf8(text.trim(), MAX_VOICE_REPLY_TEXT_BYTES)
+        val payload = ByteArray(5 + titleBytes.size + textBytes.size)
+        payload[0] = (version and 0xFF).toByte()
+        payload[1] = if (flagIsContinue) 0x01 else 0x00
+        payload[2] = (titleBytes.size and 0xFF).toByte()
+        writeU16LE(payload, 3, textBytes.size)
+        if (titleBytes.isNotEmpty()) {
+            System.arraycopy(titleBytes, 0, payload, 5, titleBytes.size)
+        }
+        if (textBytes.isNotEmpty()) {
+            System.arraycopy(textBytes, 0, payload, 5 + titleBytes.size, textBytes.size)
+        }
+        return buildFrame(CMD_VOICE_REPLY_TXT, seq, payload)
+    }
+
+    /**
+     * Parse payload of V3 `0x0016` (`protocol_v3_voice_reply_txt_cmd_evt_cb_handle` at `0x19ce64`).
+     * `payload[0]` is `protocol_set_reply.err_code` (`0` = success).
+     */
+    fun parseVoiceReplyTxtPayload(payload: ByteArray): VoiceReplyTxtResult? {
+        if (payload.isEmpty()) return null
+        return VoiceReplyTxtResult(errCode = payload[0].toInt() and 0xFF)
+    }
+
+    /**
+     * Split a V3 frame built by [buildFrame] into BLE write packets matching `_process_tx_buff`
+     * (`0x164334`): every packet begins with `0x33` followed by up to `maxPacketSize - 1` bytes
+     * of the frame body (excluding the single logical leading `0x33`).
+     *
+     * On boAt Xtend (`mtu = 140`, `02 F0` `txMax = 132`): `maxPacketSize = 132`, `maxBody = 131`.
+     */
+    fun splitFrameForTx(frame: ByteArray, mtu: Int, f0TxMax: Int = 0): List<ByteArray> {
+        if (frame.isEmpty()) return emptyList()
+        val attPayloadMax = if (mtu > 23) mtu - 3 else 20
+        val maxPacketSize = if (f0TxMax > 4) minOf(attPayloadMax, f0TxMax) else attPayloadMax
+        val safeMaxPacket = maxPacketSize.coerceAtLeast(20)
+        if (frame.size <= safeMaxPacket) return listOf(frame)
+
+        val hasLeadingStart = frame[0] == START_BYTE
+        val bodyStart = if (hasLeadingStart) 1 else 0
+        val maxBody = (safeMaxPacket - 1).coerceAtLeast(16)
+        val packets = mutableListOf<ByteArray>()
+        var offset = bodyStart
+        while (offset < frame.size) {
+            val len = (frame.size - offset).coerceAtMost(maxBody)
+            val pkt = ByteArray(1 + len)
+            pkt[0] = START_BYTE
+            System.arraycopy(frame, offset, pkt, 1, len)
+            packets.add(pkt)
+            offset += len
+        }
+        return packets
+    }
+
+    /**
+     * Truncates [value] on a valid UTF-8 character boundary so the encoded byte count is `<= maxBytes`.
+     */
+    internal fun truncateUtf8(value: String, maxBytes: Int): ByteArray {
+        if (maxBytes <= 0 || value.isEmpty()) return ByteArray(0)
+        val full = value.toByteArray(StandardCharsets.UTF_8)
+        if (full.size <= maxBytes) return full
+        var end = maxBytes
+        // Back off past UTF-8 continuation bytes (10xxxxxx) to stay on a codepoint start
+        while (end > 0 && (full[end].toInt() and 0xC0) == 0x80) {
+            end--
+        }
+        return full.copyOf(end)
+    }
 
     /**
      * Build V3 `0x0008` request to switch (`operate = 1`) or request dynamic size change /

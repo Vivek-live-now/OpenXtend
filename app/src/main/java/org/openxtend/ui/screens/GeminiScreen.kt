@@ -49,6 +49,7 @@ fun GeminiScreen(
     onToggleLiveMonitor: (Boolean) -> Unit = {},
     onToggleDebugOnly: (Boolean) -> Unit = {},
     onToggleSpeakReply: (Boolean) -> Unit = {},
+    onToggleNativeAlexaReply: (Boolean) -> Unit = {},
     onToggleMirrorReply: (Boolean) -> Unit = {},
     onClearVoiceHistory: () -> Unit = {},
     onChangeSampleRate: (Int) -> Unit = {},
@@ -149,7 +150,7 @@ fun GeminiScreen(
                     }
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "1. Swipe to Alexa on your boAt Xtend (uses 0x11 0x10 login reply + 0x11 0x02 mSBC 16kHz mic stream).\n2. Speak your question — Gemini Flash-Lite transcribes and answers automatically.\n3. Enable Banner Mirror or Phone TTS below to get answers on your wrist or out loud.",
+                        text = "1. Swipe to Alexa on your boAt Xtend (uses 0x11 0x10 login reply + 0x11 0x02 mSBC 16kHz mic stream).\n2. Speak your question — Gemini Flash-Lite transcribes and answers automatically.\n3. Replies send directly to the watch's Alexa screen via V3 0x0016 (not as a notification banner unless enabled below).",
                         color = TextPrimary,
                         fontSize = 12.sp,
                         lineHeight = 18.sp
@@ -214,7 +215,7 @@ fun GeminiScreen(
                     )
 
                     Text(
-                        text = "Confirmed on boAt Xtend (ID206): NO 0xFE03 AMA service — voice runs over 0x0AF0 using 0x11 (11 10 -> 11 02 mSBC -> 11 03 -> 11 08). Replies mirror via verified 0x05 0x03 banner (0x13 is SBC audio only).",
+                        text = "Confirmed on boAt Xtend (ID206): NO 0xFE03 AMA service — voice runs over 0x0AF0 using 0x11 (11 10 -> 11 02 mSBC -> 11 03 -> 11 08). Replies use native V3 0x0016 (protocol_v3_voice_reply_txt_send from protocol_c); 0x05 0x03 banner is optional fallback.",
                         color = TextSecondary,
                         fontSize = 10.sp,
                         lineHeight = 14.sp
@@ -252,6 +253,7 @@ fun GeminiScreen(
                 onToggleLiveMonitor = onToggleLiveMonitor,
                 onToggleDebugOnly = onToggleDebugOnly,
                 onToggleSpeakReply = onToggleSpeakReply,
+                onToggleNativeAlexaReply = onToggleNativeAlexaReply,
                 onToggleMirrorReply = onToggleMirrorReply,
                 onChangeSampleRate = onChangeSampleRate,
                 onChangeDecodeMode = onChangeDecodeMode,
@@ -629,6 +631,7 @@ private fun WatchAudioDebugCard(
     onToggleLiveMonitor: (Boolean) -> Unit,
     onToggleDebugOnly: (Boolean) -> Unit,
     onToggleSpeakReply: (Boolean) -> Unit,
+    onToggleNativeAlexaReply: (Boolean) -> Unit,
     onToggleMirrorReply: (Boolean) -> Unit,
     onChangeSampleRate: (Int) -> Unit,
     onChangeDecodeMode: (AudioDecodeMode) -> Unit,
@@ -741,8 +744,24 @@ private fun WatchAudioDebugCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Mirror Reply to Watch (Banner)", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    Text("Send Gemini answer via verified 0x05 0x03 notification", color = TextSecondary, fontSize = 10.sp)
+                    Text("Native Alexa Screen (V3 0x0016)", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Text("Send reply directly to the watch Alexa screen (not notification)", color = TextSecondary, fontSize = 10.sp)
+                }
+                Switch(
+                    checked = state.nativeAlexaReplyEnabled,
+                    onCheckedChange = onToggleNativeAlexaReply,
+                    colors = SwitchDefaults.colors(checkedTrackColor = AccentGreen, checkedThumbColor = DarkBackground)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Notification Banner Fallback (0x05 0x03)", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Text("Optional: also push answer as a generic notification banner", color = TextSecondary, fontSize = 10.sp)
                 }
                 Switch(
                     checked = state.mirrorReplyToWatch,

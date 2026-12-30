@@ -392,7 +392,7 @@ fun WatchFaceScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Send D1 08 pre-info before D1 01",
+                    text = "Send D1 08 pre-info (off: fw 15 bit=0)",
                     color = TextSecondary,
                     fontSize = 10.5.sp,
                     fontFamily = FontFamily.Monospace

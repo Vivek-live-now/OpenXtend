@@ -309,7 +309,7 @@ class MainActivity : ComponentActivity() {
                             Toast.makeText(this@MainActivity, "Refreshing GATT & capabilities...", Toast.LENGTH_SHORT).show()
                         },
                         onSendToWatch = { replyText ->
-                            syncService?.bleManager?.pushVoiceResponse(replyText)
+                            syncService?.bleManager?.pushVoiceResponse(replyText, forceNative = true)
                         },
                         onToggleLiveMonitor = { enabled ->
                             settingsRepo.voiceLiveMonitor = enabled
@@ -323,6 +323,10 @@ class MainActivity : ComponentActivity() {
                         onToggleSpeakReply = { enabled ->
                             settingsRepo.speakReplyEnabled = enabled
                             boundService?.bleManager?.updateAudioDebugSettings(speakReplyEnabled = enabled)
+                        },
+                        onToggleNativeAlexaReply = { enabled ->
+                            settingsRepo.nativeAlexaReplyEnabled = enabled
+                            boundService?.bleManager?.updateAudioDebugSettings(nativeAlexaReplyEnabled = enabled)
                         },
                         onToggleMirrorReply = { enabled ->
                             settingsRepo.mirrorReplyToWatch = enabled

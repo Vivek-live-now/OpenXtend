@@ -182,9 +182,13 @@ class WatchSettingsRepository(context: Context) {
         get() = prefs.getBoolean(KEY_SPEAK_REPLY, false)
         set(value) = prefs.edit().putBoolean(KEY_SPEAK_REPLY, value).apply()
 
+    var nativeAlexaReplyEnabled: Boolean
+        get() = prefs.getBoolean(KEY_NATIVE_ALEXA_REPLY, true)
+        set(value) = prefs.edit().putBoolean(KEY_NATIVE_ALEXA_REPLY, value).apply()
+
     var mirrorReplyToWatch: Boolean
-        get() = prefs.getBoolean(KEY_MIRROR_REPLY_TO_WATCH, true)
-        set(value) = prefs.edit().putBoolean(KEY_MIRROR_REPLY_TO_WATCH, value).apply()
+        get() = prefs.getBoolean(KEY_BANNER_FALLBACK_REPLY, false)
+        set(value) = prefs.edit().putBoolean(KEY_BANNER_FALLBACK_REPLY, value).apply()
 
     var voiceDebugOnly: Boolean
         get() = prefs.getBoolean(KEY_VOICE_DEBUG_ONLY, false)
@@ -351,7 +355,8 @@ class WatchSettingsRepository(context: Context) {
         private const val KEY_ENABLED_NOTIFICATION_APPS = "enabled_notification_app_names"
         private const val KEY_NOTIF_PREFS_INITIALIZED = "notif_prefs_initialized"
         private const val KEY_SPEAK_REPLY = "voice_speak_reply"
-        private const val KEY_MIRROR_REPLY_TO_WATCH = "voice_mirror_reply_to_watch"
+        private const val KEY_NATIVE_ALEXA_REPLY = "voice_native_alexa_reply"
+        private const val KEY_BANNER_FALLBACK_REPLY = "voice_banner_fallback_reply"
         private const val KEY_VOICE_DEBUG_ONLY = "voice_debug_only"
         private const val KEY_VOICE_LIVE_MONITOR = "voice_live_monitor"
 

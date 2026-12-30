@@ -89,6 +89,7 @@ class WatchSyncService : Service() {
             liveMonitorEnabled = settingsRepository.voiceLiveMonitor,
             debugOnlyMode = settingsRepository.voiceDebugOnly,
             speakReplyEnabled = settingsRepository.speakReplyEnabled,
+            nativeAlexaReplyEnabled = settingsRepository.nativeAlexaReplyEnabled,
             mirrorReplyToWatch = settingsRepository.mirrorReplyToWatch
         )
 
@@ -269,13 +270,18 @@ class WatchSyncService : Service() {
                     bleManager.setLastGeminiReply(answer, src)
                     val dbg = bleManager.audioDebugState.value
                     val extra = buildList {
+                        if (dbg.nativeAlexaReplyEnabled) add("sending V3 0x0016")
                         if (dbg.mirrorReplyToWatch) add("sent banner")
                         if (dbg.speakReplyEnabled) add("speaking")
                     }.joinToString(", ")
                     val extraNote = if (extra.isNotEmpty()) " • $extra" else ""
                     bleManager.setAudioStatusNote("Gemini replied (${answer.length} chars)$statusSuffix$extraNote")
-                    if (dbg.mirrorReplyToWatch) {
-                        bleManager.pushVoiceResponse(answer)
+                    if (dbg.nativeAlexaReplyEnabled || dbg.mirrorReplyToWatch) {
+                        bleManager.pushVoiceResponse(
+                            replyText = answer,
+                            useNativeV3 = dbg.nativeAlexaReplyEnabled,
+                            useBannerFallback = dbg.mirrorReplyToWatch
+                        )
                     }
                     if (dbg.speakReplyEnabled) {
                         speakReplyAloud(answer)

@@ -115,7 +115,8 @@ V3 0x001A (116 B frame, 102 B payload, crc=OK — full live capture from 91f0e46
 - **`03 35` conn-param prelude** replied `03 35 02 07` and `03 35 02 00` (matches official VeryFit capture).
 - **`D1 01` rejected cleanly with `D1 01 0E`** (`TX D1 01 FF 5C C3 01 00 02 "cyber_oled.iwf"` → `RX D1 01 0E`).
   - Per official `idoosmart/Flutter_GitBook` `IDODeviceErrorCode.md`, `0x0E` (14) = `ERROR_CODE_NULL` (or firmware-specific reject for non-native `IWF1`, filename/extension, or compression flag).
-  - **Because `V3 0x001A` bytes `18..101` are all zero on `fw 15`, `D1 08` (`table17.support_send_original_size_D1_08`) is confirmed unsupported** (timed out with no ACK on `0x0AF7`).
+  - **Disassembly-confirmed from unstripped `protocol_c` (`_protocol_func_table_data_tran_support_send_original_size` at `0x133084`):** reads `table[0x11]` bit 1 (`0x02`). On boAt Xtend `V3 0x001A` payload (`01 24 BE 3F 0A C0 ... 28 01 00 00 ...`, where struct starts at `payload[1]`), both `payload[17]` (`0x01`) and `payload[18]` (`0x00`) have bit 1 = `0`, confirming **`D1 08` is unsupported on `fw 15`** (timed out with no ACK on `0x0AF7` for both `compression=0x02` and `0x00`).
+  - Likewise `_protocol_func_table_support_app_send_voice_to_ble_13` (`0x132ed4`) reads `table[0x04]` bit 4 (`0x10`), which is `0` in `payload[5] = 0xC0`, confirming `0x13` audio upload is unsupported on `fw 15`.
 
 ### Alexa / Voice Status — **FULL `0x11` mSBC MIC STREAMING SOLVED & HARDWARE-VERIFIED! ✅**
 - **Camera-confirmed on real boAt Xtend (`84afc71`):**
@@ -133,7 +134,14 @@ V3 0x001A (116 B frame, 102 B payload, crc=OK — full live capture from 91f0e46
   5. When speaking ends, watch displays **`Thinking...`** and emits **`[0AF7] 11 03 <lastSeq:u8> 01`** (retried every ~500 ms until phone sends **`[TX 0AF6] 11 08`** = `stopReceiveVoiceDataFromBle()`).
   6. **Confirmed live (`623a8fe`):** watch ACKs `11 08` with **`[0AF7] 11 08 01`**, retries `11 03` ~4–5× more before stopping (handled cleanly via debounce), and emits `[0AF7] 07 40 05 00 00 00` on exit/timeout.
   7. **End-to-end verified captures:** `96,786 B` (`1,698 × 57 B` pure mSBC frames, `12.735 s`, zero dropped bytes, clearly audible `"hello..."`, `Peak=2773 / 32767` ≈ 8.5% FS — OpenXtend now applies peak normalization up to `6×`) and `62,472 B` (`548 pkts`, `1,096` mSBC frames, `8.220 s`, `CRC-8 OK`, accurately transcribed by Gemini as `"What time it is?"`).
-  8. **Open item — watch-screen reply text:** Native `IDOV3SetVoiceReplyTxt` (evt `5025`) raw wire bytes live inside closed-source `protocol_c` / `libVeryFitMulti.so` and are NOT publicly documented (`event_type_ext.dart` uses `"00 00"` placeholder). **`0x13`** (`support_app_send_voice_to_ble_13`) is strictly compressed **SBC audio file transfer**, NOT text display — OpenXtend no longer emits `0x13 0x01`/`0x13 0x02`. Instead, replies mirror cleanly via verified **`0x05 0x03`** notification banners (`typeId = 0x18` Other, UTF-8 `[type, msgLen, phoneLen, senderLen]`, 1-based serial ACKs) plus optional Android TTS readout.
+  8. **Native watch-screen reply text — CRACKED via unstripped `protocol_c` disassembly! (`V3 CMD 0x0016` / evt `5025`):**
+     - Disassembled `_protocol_v3_voice_reply_txt_send` (`0x19ccc8`), `_send_packet` (`0x196d64`), `_process_tx_buff` (`0x164334`), `_protocol_v3_voice_reply_txt_cmd_evt_cb_handle` (`0x19ce64`), and JSON parser (`0x91638..0x959d4`) from `idoosmart/Flutter_Demo`'s unstripped `protocol_c`:
+       - **Cmd ID:** `0x0016` (`22`) (adjacent to `0x0017` voice alarm and `0x0018` voice reminder).
+       - **Payload (after internal 4-byte length prefix stripped by `_send_packet`):**
+         `[version:1B (=2)] [flag_is_continue:1B (0=stop, 1=continue)] [title_len:1B (max 31 UTF-8 B)] [text_len:u16 LE (max 511 UTF-8 B)] [title UTF-8] [text_content UTF-8]`
+       - **Framing & Chunking:** standard V3 frame (`len = frame.size - 3` + CRC16-CCITT-FALSE LE). `_process_tx_buff` prepends `0x33` to **every** chunk of size `<= tx_mtu - 1` (on boAt Xtend `mtu=140, f0TxMax=132` → `maxPacket=132 B`, `maxBody=131 B`, matching live `0x0006` 132B+4B captures).
+       - **ACK:** `payload[0]` is `protocol_set_reply.err_code` (`0` = success).
+     - Implemented in `IdoV3Protocol.kt` (`buildVoiceReplyTxt`, `splitFrameForTx`, `parseVoiceReplyTxtPayload`) and enabled by default in `IdoBleManager.pushVoiceResponse()` (pending live hardware verification on `fw 15`). `0x05 0x03` notification banner mirroring is now an opt-in fallback (default OFF). **`0x13`** remains strictly unused (SBC audio only).
   9. **`0x07 0x40 05 00 00 00` confirmed:** Per `IDODeviceControlDataUpdate.md`, `data_type = 5` means **"Exited Alexa recognition process"** (`07 40` ACK echoes the incoming frame).
 - **`0x12` / `0x13` exist in iDO's func-table schema, with different meanings than prior comments**:
   - `12 01` = `alexa_set_jump_sport_ui_12_01` (NOT watch mic start)
@@ -152,11 +160,10 @@ V3 0x001A (116 B frame, 102 B payload, crc=OK — full live capture from 91f0e46
 - **V3 `0x0004` Health Sync (HR / SpO2 / Stress / Sleep) implemented:**
   - Verified against all 4 official VeryFit Android btsnoop captures: **100%** of `0x0004` (and `0x0005`) traffic runs on **`0x0AF6`/`0x0AF7`**, NOT `0x0AF1`/`0x0AF2`.
   - **CRITICAL quirk:** `0x0004` **RX** frames have **NO trailing 2-byte CRC16** and use **`len = total_wire_len - 1`** (whereas TX and all other V3 commands use `len = total_wire_len - 3` + CRC16).
-  - **HR (`0x03`, `headSize = 29`)**: samples `(delta_sec u8, bpm u8)`, skip `bpm == 0` overflow spacers.
-  - **Stress/Pressure (`0x02`, `headSize = 13`)**: `start_min` is **minutes** from midnight; samples `(delta_min u8, score 1..99 u8)`.
-  - **SpO2 (`0x01`, `headSize = 13`) — HARDWARE-VERIFIED on boAt Xtend `fw 15` (`f51ba6b`, 2026-12-30)!**
-    - Real non-empty RX (41 B, `len = 0x28`, no CRC): `00 01 01 00 00 01 00 0D 00 02 00 00 00 00  EA 07 0C 1E A4 02 00 00 01 02 00 00 00  00 61`
-    - Exact same 13-byte header as Stress: `2026-12-30`, `start_min = 0x02A4 = 676` (`11:16 AM`), sample `(delta_min=0, spo2=0x61=97%)`.
+  - **HR (`0x03`, `headSize = 29`) — HARDWARE-VERIFIED on boAt Xtend `fw 15` (`0326443`, 2026-12-30):** live 2-chunk RX (`132B` + `40B`, 58 items, 116 B data) parsed **`74 BPM`** (`F7 4A`) cleanly after unifying the `0x0AF6` write queue into one FIFO.
+  - **Stress/Pressure (`0x02`, `headSize = 13`) — HARDWARE-VERIFIED on boAt Xtend `fw 15` (`0326443`, 2026-12-30):** live RX (`00 02 01 00 00 01 00 0D 00 02 00 00 00 00  EA 07 0C 1E 92 03 00 00 00 02 00 00 00  00 40`) parsed score **`64`** at `15:14`.
+  - **SpO2 (`0x01`, `headSize = 13`) — HARDWARE-VERIFIED on boAt Xtend `fw 15` (`f51ba6b` & `0326443`, 2026-12-30)!**
+    - Real non-empty RX (2 readings, `00 61 EE 61`): `97%` at `11:16 AM` and `+238 min`.
   - **Sleep (`0x07`, `headSize = 40`)**: verified empty START/STOP ACK on boAt Xtend `fw 15` (`len=0x41` START, `len=0x19` STOP).
   - **All 10 `SET` opcodes ACK-confirmed on boAt Xtend `fw 15`:** `03 32` (brightness), `03 11` (units), `03 22` (wrist L/R), `03 03` (step goal), `03 25` (continuous HR), `03 44` (SpO2), `03 45` (stress), `03 20` (sedentary), `03 60` (drink water), `03 29` (DND + `07 40 00 00 10` notify).
   - **`D1 08` confirmed unsupported on `fw 15`** for both `compression=0x02` and `0x00` (no ACK).

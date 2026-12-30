@@ -420,4 +420,93 @@ class IdoV3ProtocolTest {
         assertEquals(TransferState.ERROR, manager.transferState.value.state)
         assertTrue(manager.transferState.value.statusMessage.contains("mismatch"))
     }
+
+    @Test
+    fun buildVoiceReplyTxtMatchesProtocolCWireFormat() {
+        val frame = IdoV3Protocol.buildVoiceReplyTxt(
+            seq = 0x0025,
+            title = "Gemini",
+            text = "It is 3:30 PM.",
+            version = 2,
+            flagIsContinue = false
+        )
+        val parsed = IdoV3Protocol.parseFrame(frame)
+        assertNotNull(parsed)
+        assertTrue(parsed!!.crcValid)
+        assertEquals(IdoV3Protocol.CMD_VOICE_REPLY_TXT, parsed.cmd)
+        assertEquals(0x0025, parsed.seq)
+        // len field must be frame.size - 3
+        val lenField = (frame[6].toInt() and 0xFF) or ((frame[7].toInt() and 0xFF) shl 8)
+        assertEquals(frame.size - 3, lenField)
+
+        val p = parsed.payload
+        assertEquals(2, p[0].toInt() and 0xFF) // version
+        assertEquals(0, p[1].toInt() and 0xFF) // flag_is_continue = 0 (stop)
+        assertEquals(6, p[2].toInt() and 0xFF) // "Gemini"
+        val textLen = (p[3].toInt() and 0xFF) or ((p[4].toInt() and 0xFF) shl 8)
+        assertEquals(14, textLen) // "It is 3:30 PM."
+        assertEquals("Gemini", String(p, 5, 6, Charsets.UTF_8))
+        assertEquals("It is 3:30 PM.", String(p, 11, 14, Charsets.UTF_8))
+        assertEquals(25, p.size)
+
+        // Verify reply parser (err_code == 0 -> success)
+        val okAck = IdoV3Protocol.parseVoiceReplyTxtPayload(byteArrayOf(0x00))
+        assertNotNull(okAck)
+        assertTrue(okAck!!.isSuccess)
+        val errAck = IdoV3Protocol.parseVoiceReplyTxtPayload(byteArrayOf(0x05))
+        assertNotNull(errAck)
+        assertFalse(errAck!!.isSuccess)
+        assertEquals(5, errAck.errCode)
+    }
+
+    @Test
+    fun buildVoiceReplyTxtCapsUtf8SafelyAndChunksForBoatXtendMtu() {
+        // 300-char UTF-8 text forces multi-chunk TX on boAt Xtend (mtu=140, f0TxMax=132 -> 132B pkt max)
+        val longText = "President of India is Droupadi Murmu. ".repeat(10)
+        val multibyteTitle = "AI " + "😀".repeat(12) // > 31 bytes; must cut cleanly on codepoint boundary
+        val frame = IdoV3Protocol.buildVoiceReplyTxt(
+            seq = 0x0042,
+            title = multibyteTitle,
+            text = longText,
+            flagIsContinue = true
+        )
+        val parsedDirect = IdoV3Protocol.parseFrame(frame)
+        assertNotNull(parsedDirect)
+        assertTrue(parsedDirect!!.crcValid)
+        assertEquals(1, parsedDirect.payload[1].toInt() and 0xFF)
+        val titleLen = parsedDirect.payload[2].toInt() and 0xFF
+        assertTrue(titleLen <= IdoV3Protocol.MAX_VOICE_REPLY_TITLE_BYTES)
+        // "AI " (3 B) + 7 * 4-byte emoji = 31 B exact
+        assertEquals(31, titleLen)
+
+        val chunks = IdoV3Protocol.splitFrameForTx(frame, mtu = 140, f0TxMax = 132)
+        assertTrue(chunks.size >= 3)
+        chunks.forEach { pkt ->
+            assertEquals(0x33.toByte(), pkt[0])
+            assertTrue(pkt.size <= 132)
+        }
+
+        // Round-trip reassembly must match original logical frame & CRC
+        val reassembler = IdoV3Protocol.FrameReassembler()
+        var reassembled: V3Frame? = null
+        for (pkt in chunks) {
+            reassembled = reassembler.accept(pkt) ?: reassembled
+        }
+        assertNotNull(reassembled)
+        assertTrue(reassembled!!.crcValid)
+        assertEquals(IdoV3Protocol.CMD_VOICE_REPLY_TXT, reassembled.cmd)
+        assertEquals(0x0042, reassembled.seq)
+        assertArrayEquals(parsedDirect.payload, reassembled.payload)
+    }
+
+    @Test
+    fun splitFrameForTxMatchesRealBoatXtend135ByteFrameSplit() {
+        // 135-byte logical frame splits into 132B (0x33 + 131B) + 4B (0x33 + 3B), matching live 0x0006 RX
+        val synthetic = ByteArray(135) { if (it == 0) 0x33 else (it and 0xFF).toByte() }
+        val chunks = IdoV3Protocol.splitFrameForTx(synthetic, mtu = 140, f0TxMax = 132)
+        assertEquals(2, chunks.size)
+        assertEquals(132, chunks[0].size)
+        assertEquals(4, chunks[1].size)
+        assertEquals(0x33.toByte(), chunks[1][0])
+    }
 }

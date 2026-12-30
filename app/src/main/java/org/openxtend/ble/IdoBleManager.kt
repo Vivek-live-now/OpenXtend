@@ -96,6 +96,7 @@ class IdoBleManager(private val context: Context) {
     private val v3BulkReassembler = IdoV3Protocol.FrameReassembler()
     private var pendingDialListAck: CompletableDeferred<WatchDialList?>? = null
     private var pendingSetDialAck: CompletableDeferred<WatchDialSetResult?>? = null
+    private var pendingVoiceReplyAck: CompletableDeferred<VoiceReplyTxtResult?>? = null
     private var pendingHealthAck: CompletableDeferred<HealthSyncReply?>? = null
     private var pendingNoticeAck: CompletableDeferred<Int?>? = null
     private var isHealthSyncRunning = false
@@ -235,6 +236,8 @@ class IdoBleManager(private val context: Context) {
         clearWriteQueue()
         pendingHealthAck?.complete(null)
         pendingHealthAck = null
+        pendingVoiceReplyAck?.complete(null)
+        pendingVoiceReplyAck = null
         pendingNoticeAck?.complete(null)
         pendingNoticeAck = null
         _connectionStatus.value = ConnectionStatus.DISCONNECTED
@@ -266,6 +269,8 @@ class IdoBleManager(private val context: Context) {
                     clearWriteQueue()
                     pendingHealthAck?.complete(null)
                     pendingHealthAck = null
+                    pendingVoiceReplyAck?.complete(null)
+                    pendingVoiceReplyAck = null
                     pendingNoticeAck?.complete(null)
                     pendingNoticeAck = null
                     v3NormalReassembler.reset()
@@ -573,6 +578,7 @@ class IdoBleManager(private val context: Context) {
         val logHex = if (frame.cmd == IdoV3Protocol.CMD_GET_FUNC_TABLE_V3 ||
             frame.cmd == IdoV3Protocol.CMD_GET_DIAL_LIST ||
             frame.cmd == IdoV3Protocol.CMD_SET_DIAL ||
+            frame.cmd == IdoV3Protocol.CMD_VOICE_REPLY_TXT ||
             frame.cmd == IdoV3Protocol.CMD_HEALTH_SYNC
         ) {
             fullPayloadHex
@@ -663,6 +669,24 @@ class IdoBleManager(private val context: Context) {
                     pendingSetDialAck?.complete(parsed)
                     pendingSetDialAck = null
                 }
+            }
+            IdoV3Protocol.CMD_VOICE_REPLY_TXT -> {
+                val parsed = IdoV3Protocol.parseVoiceReplyTxtPayload(frame.payload)
+                val statusMsg = if (parsed == null) {
+                    "Alexa V3 0x0016 ACK: empty payload"
+                } else if (parsed.isSuccess) {
+                    "Alexa V3 0x0016 ACK: OK (err=0, crc=${if (frame.crcValid) "OK" else "BAD"})"
+                } else {
+                    "Alexa V3 0x0016 ACK: err=${parsed.errCode} ($fullPayloadHex)"
+                }
+                Log.i(TAG, statusMsg)
+                appendCapabilityLine("V3 0x0016 (Voice Reply ACK, crcOk=${frame.crcValid}): $fullPayloadHex")
+                _audioDebugState.value = _audioDebugState.value.copy(
+                    lastStatusNote = statusMsg,
+                    recentPackets = snapshotPacketLogs()
+                )
+                pendingVoiceReplyAck?.complete(parsed)
+                pendingVoiceReplyAck = null
             }
         }
     }
@@ -1731,14 +1755,24 @@ class IdoBleManager(private val context: Context) {
     }
 
     /**
-     * Mirror AI / Voice assistant reply to the watch screen using the VERIFIED `0x05 0x03`
-     * notification banner protocol (`IDOMessageTye` `0x18` Other) with ACK flow control.
+     * Send AI / Voice assistant reply to the watch.
      *
-     * Note: Native `IDOV3SetVoiceReplyTxt` (evt 5025) raw wire bytes are inside closed-source
-     * `protocol_c` / `libVeryFitMulti.so`, and `0x13` is strictly SBC audio transfer — so we
-     * never emit unverified `0x13 0x01`/`0x13 0x02` frames here.
+     * Primary path (disassembly-verified from unstripped `protocol_c` `0x19ccc8`):
+     * **V3 `0x0016`** (`protocol_v3_voice_reply_txt_send` / evt `5025`), chunked over `0x0AF6`
+     * with leading `0x33` on every chunk (`_process_tx_buff` `0x164334`).
+     *
+     * Optional fallback: `0x05 0x03` notification banner when [useBannerFallback] is enabled.
+     * If [forceNative] is `true` (e.g. manual Ask & Beam / Resend button), sends V3 `0x0016`
+     * even if both auto-send toggles are switched off.
      */
-    fun pushVoiceResponse(replyText: String) {
+    fun pushVoiceResponse(
+        replyText: String,
+        title: String = "Gemini",
+        flagIsContinue: Boolean = false,
+        forceNative: Boolean = false,
+        useNativeV3: Boolean = _audioDebugState.value.nativeAlexaReplyEnabled,
+        useBannerFallback: Boolean = _audioDebugState.value.mirrorReplyToWatch
+    ) {
         if (_connectionStatus.value != ConnectionStatus.CONNECTED || replyText.isBlank()) return
         val cleanText = replyText
             .lineSequence()
@@ -1746,7 +1780,53 @@ class IdoBleManager(private val context: Context) {
             .joinToString(" ")
             .trim()
             .ifEmpty { replyText.trim() }
-        pushNotification(NotificationApp.GENERIC.typeId, "Gemini", cleanText)
+
+        val sendNative = useNativeV3 || (forceNative && !useBannerFallback)
+        if (sendNative) {
+            scope.launch {
+                val frame = IdoV3Protocol.buildVoiceReplyTxt(
+                    seq = nextV3Seq(),
+                    title = title,
+                    text = cleanText,
+                    version = IdoV3Protocol.VOICE_REPLY_DEFAULT_VERSION,
+                    flagIsContinue = flagIsContinue
+                )
+                val chunks = IdoV3Protocol.splitFrameForTx(frame, negotiatedMtu, f0TxMaxBytes)
+                val deferred = CompletableDeferred<VoiceReplyTxtResult?>()
+                pendingVoiceReplyAck = deferred
+                try {
+                    var allSent = true
+                    for ((idx, chunk) in chunks.withIndex()) {
+                        if (_connectionStatus.value != ConnectionStatus.CONNECTED) {
+                            allSent = false
+                            break
+                        }
+                        if (!writeNormalSuspended(chunk, timeoutMs = 2500L)) {
+                            allSent = false
+                            break
+                        }
+                        if (idx < chunks.lastIndex) delay(15)
+                    }
+                    if (!allSent) {
+                        _audioDebugState.value = _audioDebugState.value.copy(
+                            lastStatusNote = "Failed sending V3 0x0016 (${chunks.size} chunk(s))"
+                        )
+                        return@launch
+                    }
+                    val ack = withTimeoutOrNull(3000L) { deferred.await() }
+                    if (ack == null && pendingVoiceReplyAck === deferred) {
+                        _audioDebugState.value = _audioDebugState.value.copy(
+                            lastStatusNote = "Sent V3 0x0016 (${chunks.size} pkt, ${frame.size} B) — no ACK (timeout)"
+                        )
+                    }
+                } finally {
+                    if (pendingVoiceReplyAck === deferred) pendingVoiceReplyAck = null
+                }
+            }
+        }
+        if (useBannerFallback) {
+            pushNotification(NotificationApp.GENERIC.typeId, title, cleanText)
+        }
     }
 
     fun setContinuousHeartRate(enabled: Boolean) {
@@ -1874,6 +1954,7 @@ class IdoBleManager(private val context: Context) {
         liveMonitorEnabled: Boolean = _audioDebugState.value.liveMonitorEnabled,
         debugOnlyMode: Boolean = _audioDebugState.value.debugOnlyMode,
         speakReplyEnabled: Boolean = _audioDebugState.value.speakReplyEnabled,
+        nativeAlexaReplyEnabled: Boolean = _audioDebugState.value.nativeAlexaReplyEnabled,
         mirrorReplyToWatch: Boolean = _audioDebugState.value.mirrorReplyToWatch,
         sampleRate: Int = _audioDebugState.value.sampleRate,
         decodeMode: AudioDecodeMode = _audioDebugState.value.decodeMode,
@@ -1883,6 +1964,7 @@ class IdoBleManager(private val context: Context) {
             liveMonitorEnabled = liveMonitorEnabled,
             debugOnlyMode = debugOnlyMode,
             speakReplyEnabled = speakReplyEnabled,
+            nativeAlexaReplyEnabled = nativeAlexaReplyEnabled,
             mirrorReplyToWatch = mirrorReplyToWatch,
             sampleRate = sampleRate,
             decodeMode = decodeMode,
