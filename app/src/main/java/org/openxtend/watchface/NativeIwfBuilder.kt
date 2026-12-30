@@ -249,10 +249,20 @@ object NativeIwfBuilder {
         existingDialNames: Collection<String>,
         extension: String = ".iwf.lz"
     ): String {
-        val cleanBase = WatchFaceGenerator.sanitizeFileName(baseName)
-            .take(8)
-            .trim('_')
-            .ifBlank { "oxface" }
+        val words = WatchFaceGenerator.sanitizeFileName(baseName)
+            .split('_')
+            .filter { it.isNotBlank() }
+        val cleanBase = buildString {
+            for (word in words) {
+                if (isEmpty()) {
+                    append(word.take(8))
+                } else if (length + 1 + word.length <= 12) {
+                    append('_').append(word)
+                } else {
+                    break
+                }
+            }
+        }.ifBlank { "oxface" }
         val taken = existingDialNames.map { it.lowercase().removeSuffix(".lz") }.toSet()
         for (i in 1..99) {
             val stem = "${cleanBase}_$i"

@@ -173,17 +173,21 @@ class NativeIwfBuilderTest {
     fun suggestUniqueDialNameAvoidsInstalledCollisionsAndHandlesExtensions() {
         val installed = listOf(
             "local_1", "local_2", "local_3", "local_4",
-            "custom1.iwf", "neko_1.iwf", "NEKO_2.IWF.LZ"
+            "custom1.iwf", "neko_peek_1.iwf", "NEKO_PEEK_2.IWF.LZ"
         )
         assertEquals(
-            "neko_3.iwf.lz",
+            "neko_peek_3.iwf.lz",
             NativeIwfBuilder.suggestUniqueDialName("Neko Peek", installed, ".iwf.lz")
         )
         assertEquals(
-            "solar_1.iwf",
+            "solar_amber_1.iwf",
             NativeIwfBuilder.suggestUniqueDialName("Solar Amber", installed, ".iwf")
         )
-        // Truncates long names cleanly (<= 8 chars stem + _1 + ext)
+        assertEquals(
+            "minimal_1.iwf.lz",
+            NativeIwfBuilder.suggestUniqueDialName("Minimal Analog", installed, ".iwf.lz")
+        )
+        // Truncates single long word cleanly (<= 8 chars stem + _1 + ext)
         assertEquals(
             "superlon_1.iwf.lz",
             NativeIwfBuilder.suggestUniqueDialName("SuperLongDesignerWatchFace", emptyList(), ".iwf.lz")
