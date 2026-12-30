@@ -290,7 +290,8 @@ class NativeIwfBuilderTest {
 
         val photoPreset = presetConfig(WatchFacePreset.PHOTO_STUDIO)
         assertEquals(WatchFaceStyle.PHOTO_WALLPAPER, photoPreset.style)
-        assertTrue(WatchFaceWidget.CALORIES in photoPreset.enabledWidgets || WatchFaceWidget.WEATHER in photoPreset.enabledWidgets)
+        assertEquals(2, photoPreset.photoPosition)
+        assertTrue(WatchFaceWidget.STEPS in photoPreset.enabledWidgets)
 
         val nekoPreset = presetConfig(WatchFacePreset.NEKO_PEEK)
         assertTrue(WatchFaceWidget.CALORIES in nekoPreset.enabledWidgets)
