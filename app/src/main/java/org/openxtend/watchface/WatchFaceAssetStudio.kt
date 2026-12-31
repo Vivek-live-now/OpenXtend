@@ -1045,7 +1045,7 @@ object WatchFaceAssetStudio {
             }
             AnalogDialStyle.NEON_CYBER -> {
                 val glowP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    style = Paint.Style.STROKE
+                    this.style = Paint.Style.STROKE
                     strokeWidth = 3f
                     color = primary
                     maskFilter = BlurMaskFilter(4f, BlurMaskFilter.Blur.NORMAL)
@@ -1366,8 +1366,9 @@ object WatchFaceAssetStudio {
 
     fun upsertFontJsonEntry(fontJsonRaw: String?, fontName: String, bpp: Int = 16): String {
         @Suppress("UNCHECKED_CAST")
-        val root = fontJsonRaw?.let { runCatching { IwfContainerCodec.parseJson(it) as? LinkedHashMap<String, Any?> }.getOrNull() }
-            ?: linkedMapOf("item" to mutableListOf<Any?>())
+        val root: LinkedHashMap<String, Any?> = fontJsonRaw?.let {
+            runCatching { IwfContainerCodec.parseJson(it) as? LinkedHashMap<String, Any?> }.getOrNull()
+        } ?: linkedMapOf<String, Any?>("item" to mutableListOf<Any?>())
         @Suppress("UNCHECKED_CAST")
         val list = (root["item"] as? MutableList<Any?>) ?: mutableListOf<Any?>().also { root["item"] = it }
         val existing = list.indexOfFirst { (it as? Map<*, *>)?.get("name")?.toString().equals(fontName, ignoreCase = true) }
