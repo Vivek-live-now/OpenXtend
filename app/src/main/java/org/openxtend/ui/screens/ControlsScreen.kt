@@ -79,7 +79,10 @@ fun ControlsScreen(
     onFindWatch: () -> Unit = {},
     onStopFindWatch: () -> Unit = {},
     onShutdownWatch: () -> Unit = {},
-    onFactoryResetWatch: () -> Unit = {}
+    onFactoryResetWatch: () -> Unit = {},
+    autoStopOnDisconnectMin: Int = -1,
+    onChangeAutoStopMin: (Int) -> Unit = {},
+    onExitApp: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val historyRepo = remember { HealthHistoryRepository(context) }
@@ -742,8 +745,30 @@ fun ControlsScreen(
                     }
                 }
                 Spacer(Modifier.height(10.dp))
+                Text("Auto-Stop App on Watch Disconnect:", color = AppTheme.colors.textSecondary, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                Spacer(Modifier.height(6.dp))
+                OptionChipRow(
+                    options = listOf(-1, 0, 2, 5),
+                    selected = autoStopOnDisconnectMin,
+                    labelFor = { when (it) { -1 -> "Never"; 0 -> "Now"; else -> "${it}m" } },
+                    enabled = true,
+                    onSelect = onChangeAutoStopMin
+                )
+                Spacer(Modifier.height(10.dp))
+                Button(
+                    onClick = onExitApp,
+                    colors = ButtonDefaults.buttonColors(containerColor = AppTheme.colors.red.copy(alpha = 0.18f), contentColor = AppTheme.colors.red),
+                    border = BorderStroke(1.dp, AppTheme.colors.red.copy(alpha = 0.65f)),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.PowerSettingsNew, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Exit App & Stop Background Service", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+                Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "OpenXtend v3.0.0 Ultimate Edition • 100% Local & Open Source",
+                    text = "OpenXtend v3.1.0 Ultimate Plus • 100% Local & Open Source",
                     color = AppTheme.colors.textSecondary,
                     fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace

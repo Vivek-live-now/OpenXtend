@@ -202,6 +202,11 @@ class WatchSettingsRepository(context: Context) {
         get() = prefs.getString(KEY_APP_THEME_ID, "cyber_oled") ?: "cyber_oled"
         set(value) = prefs.edit().putString(KEY_APP_THEME_ID, value).apply()
 
+    // Auto-stop background service on watch disconnect: -1=Never, 0=Immediate, 2=2m, 5=5m
+    var autoStopOnDisconnectMin: Int
+        get() = prefs.getInt(KEY_AUTO_STOP_DISCONNECT_MIN, -1)
+        set(value) = prefs.edit().putInt(KEY_AUTO_STOP_DISCONNECT_MIN, value).apply()
+
     var enabledNotificationAppNames: Set<String>
         get() {
             if (!prefs.getBoolean(KEY_NOTIF_PREFS_INITIALIZED, false)) {
@@ -364,6 +369,7 @@ class WatchSettingsRepository(context: Context) {
         private const val KEY_VOICE_DEBUG_ONLY = "voice_debug_only"
         private const val KEY_VOICE_LIVE_MONITOR = "voice_live_monitor"
         private const val KEY_APP_THEME_ID = "app_theme_id"
+        private const val KEY_AUTO_STOP_DISCONNECT_MIN = "auto_stop_disconnect_min"
 
         private val _notificationHistory =
             MutableStateFlow<List<NotificationHistoryEntry>>(emptyList())

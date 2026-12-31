@@ -265,6 +265,11 @@ class MainActivity : ComponentActivity() {
             ?: remember { mutableStateOf(false) })
         val recentNotifications by NotificationCollectorService.recentNotifications.collectAsState()
 
+        var autoStopMin by remember { mutableIntStateOf(settingsRepo.autoStopOnDisconnectMin) }
+        val exitAppAction: () -> Unit = {
+            boundService?.exitServiceNow() ?: stopService(Intent(this@MainActivity, WatchSyncService::class.java))
+            finishAndRemoveTask()
+        }
         var dndNow by remember {
             val cal = Calendar.getInstance()
             mutableStateOf(settingsRepo.isCurrentlyInDnd(cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE)))
@@ -364,7 +369,8 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         onFindWatch = { boundService?.bleManager?.findWatch() },
-                        onStopFindWatch = { boundService?.bleManager?.stopFindWatch() }
+                        onStopFindWatch = { boundService?.bleManager?.stopFindWatch() },
+                        onExitApp = exitAppAction
                     )
                     MainTab.GEMINI -> GeminiScreen(
                         isConnected = (connectionStatus == ConnectionStatus.CONNECTED),
@@ -612,7 +618,13 @@ class MainActivity : ComponentActivity() {
                         },
                         onFactoryResetWatch = {
                             boundService?.bleManager?.factoryResetWatch()
-                        }
+                        },
+                        autoStopOnDisconnectMin = autoStopMin,
+                        onChangeAutoStopMin = { mins ->
+                            autoStopMin = mins
+                            settingsRepo.autoStopOnDisconnectMin = mins
+                        },
+                        onExitApp = exitAppAction
                     )
                     MainTab.ALERTS -> {
                         NotificationsScreen(

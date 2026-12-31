@@ -596,7 +596,7 @@ fun ShortcutsReorderDialog(
                 ) {
                     Column {
                         Text("WATCH SHORTCUTS", color = colors.primary, fontSize = 15.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
-                        Text("Saved locally (fw 15 sync pending) • Min 2 cards", color = colors.textSecondary, fontSize = 9.5.sp)
+                        Text(if (visibleCount < 2) "Tip: watch usually keeps ≥2 cards" else "Saved locally (fw 15 sync pending)", color = if (visibleCount < 2) colors.amber else colors.textSecondary, fontSize = 9.5.sp)
                     }
                     IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, null, tint = colors.textSecondary) }
                 }
@@ -638,7 +638,6 @@ fun ShortcutsReorderDialog(
                                 Switch(
                                     checked = item.visible,
                                     onCheckedChange = { checked ->
-                                        if (!checked && visibleCount <= 2) return@Switch
                                         list = list.mapIndexed { i, sc -> if (i == idx) sc.copy(visible = checked) else sc }
                                     }
                                 )

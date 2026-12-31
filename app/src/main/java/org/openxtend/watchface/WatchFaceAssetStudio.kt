@@ -47,18 +47,30 @@ enum class StickerShape(val id: String, val label: String) {
     PILL_BAR("pill", "Pill"),
     BORDER_FRAME("frame", "Frame"),
     HEART("heart", "Heart"),
-    STAR("star", "Star")
+    STAR("star", "Star"),
+    ARC_CORE("arc_core", "Arc Core"),
+    RETICLE("reticle", "Reticle"),
+    HEX_FRAME("hex", "Hex Frame"),
+    HUD_BRACKETS("brackets", "HUD Corners"),
+    LIGHTNING("bolt", "Bolt"),
+    CROWN("crown", "Crown"),
+    MOON("moon", "Moon"),
+    SHIELD("shield", "Shield")
 }
 
 enum class AnalogDialStyle(val id: String, val label: String) {
     NONE("none", "No Dial"),
+    ARABIC_12("arabic", "Arabic 1–12"),
+    ARC_REACTOR("jarvis", "Arc Reactor"),
     MINIMAL_TICKS("minimal", "Minimal Ticks"),
     CLASSIC_ROMAN("roman", "Classic Roman"),
     CHRONOGRAPH("chrono", "Chronograph"),
     DIVER_BEZEL("diver", "Diver Bezel"),
     BAUHAUS_DOTS("bauhaus", "Bauhaus Dots"),
     NEON_CYBER("neon", "Neon Cyber"),
-    SKELETON_TECH("skeleton", "Skeleton Tech")
+    SKELETON_TECH("skeleton", "Skeleton Tech"),
+    RADAR_COMPASS("radar", "Radar Compass"),
+    SOLAR_BURST("sunburst", "Solar Burst")
 }
 
 enum class AnalogHandStyle(val id: String, val label: String) {
@@ -68,7 +80,12 @@ enum class AnalogHandStyle(val id: String, val label: String) {
     DIVER_ARROW("diver", "Diver Arrow"),
     NEEDLE_THIN("needle", "Thin Needle"),
     NEON_GLOW("neon", "Neon Glow"),
-    LOLLIPOP("lollipop", "Lollipop")
+    LOLLIPOP("lollipop", "Lollipop"),
+    BREGUET_MOON("breguet", "Breguet Moon"),
+    CATHEDRAL("cathedral", "Cathedral"),
+    MERCEDES("mercedes", "Mercedes"),
+    SYRINGE("syringe", "Syringe"),
+    ARC_BLADE("arc_blade", "Arc Blade")
 }
 
 enum class BgPatternStyle(val id: String, val label: String) {
@@ -210,25 +227,40 @@ object WatchFaceAssetStudio {
         brightnessDelta: Float = 0f, // -0.5 .. +0.5
         flipH: Boolean = false,
         flipV: Boolean = false,
-        invert: Boolean = false
+        invert: Boolean = false,
+        opacity: Float = 1f,
+        rotationDeg: Int = 0
     ): ByteArray {
         val src = decodePng(pngBytes) ?: return pngBytes
-        val w = src.width
-        val h = src.height
+        if (src.width <= 0 || src.height <= 0) {
+            src.recycle()
+            return pngBytes
+        }
         val m = Matrix().apply {
-            if (flipH || flipV) {
-                postScale(if (flipH) -1f else 1f, if (flipV) -1f else 1f, w / 2f, h / 2f)
+            if (rotationDeg % 360 != 0) postRotate(rotationDeg.toFloat())
+            if (flipH || flipV) postScale(if (flipH) -1f else 1f, if (flipV) -1f else 1f)
+        }
+        val rawTransformed = if (m.isIdentity) src else Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
+        if (rawTransformed !== src) src.recycle()
+
+        // FIX: Bitmap.createBitmap with identity matrix returns an IMMUTABLE bitmap on Android;
+        // copying to mutable ARGB_8888 prevents IllegalStateException crash on setPixels!
+        val mutable = if (rawTransformed.isMutable && rawTransformed.config == Bitmap.Config.ARGB_8888) {
+            rawTransformed
+        } else {
+            rawTransformed.copy(Bitmap.Config.ARGB_8888, true).also {
+                if (rawTransformed !== it) rawTransformed.recycle()
             }
         }
-        val transformed = Bitmap.createBitmap(src, 0, 0, w, h, m, true)
-        if (transformed !== src) src.recycle()
-
+        val w = mutable.width
+        val h = mutable.height
         val pixels = IntArray(w * h)
-        transformed.getPixels(pixels, 0, w, 0, 0, w, h)
+        mutable.getPixels(pixels, 0, w, 0, 0, w, h)
         val brShift = (brightnessDelta * 255f).roundToInt()
         val tr = tintColor?.let { Color.red(it) } ?: 0
         val tg = tintColor?.let { Color.green(it) } ?: 0
         val tb = tintColor?.let { Color.blue(it) } ?: 0
+        val alphaScale = opacity.coerceIn(0.05f, 1f)
 
         for (i in pixels.indices) {
             val px = pixels[i]
@@ -252,16 +284,12 @@ object WatchFaceAssetStudio {
                 g += brShift
                 b += brShift
             }
-            pixels[i] = Color.argb(
-                a,
-                r.coerceIn(0, 255),
-                g.coerceIn(0, 255),
-                b.coerceIn(0, 255)
-            )
+            val newA = (a * alphaScale).roundToInt().coerceIn(0, 255)
+            pixels[i] = Color.argb(newA, r.coerceIn(0, 255), g.coerceIn(0, 255), b.coerceIn(0, 255))
         }
-        transformed.setPixels(pixels, 0, w, 0, 0, w, h)
-        val out = bitmapToPng(transformed)
-        transformed.recycle()
+        mutable.setPixels(pixels, 0, w, 0, 0, w, h)
+        val out = bitmapToPng(mutable)
+        mutable.recycle()
         return out
     }
 
@@ -978,6 +1006,87 @@ object WatchFaceAssetStudio {
         val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
 
         when (style) {
+            AnalogDialStyle.ARABIC_12 -> {
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = 1.6f
+                p.color = Color.argb(120, Color.red(primary), Color.green(primary), Color.blue(primary))
+                canvas.drawCircle(cx, cy, r, p)
+                val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                    textAlign = Paint.Align.CENTER
+                    setShadowLayer(3f, 0f, 0f, Color.BLACK)
+                }
+                for (i in 1..12) {
+                    val a = (i * 30.0 - 90.0) * PI / 180.0
+                    val rr = r - 18f
+                    val tx = (cx + cos(a) * rr).toFloat()
+                    val ty = (cy + sin(a) * rr).toFloat() + 6f
+                    val isQ = i % 3 == 0
+                    tp.color = if (isQ) primary else secondary
+                    tp.textSize = if (isQ) 19f else 15f
+                    canvas.drawText(i.toString(), tx, ty, tp)
+                }
+            }
+            AnalogDialStyle.ARC_REACTOR -> {
+                val gold = Color.rgb(255, 213, 79)
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = 2f
+                p.color = Color.argb(190, Color.red(primary), Color.green(primary), Color.blue(primary))
+                canvas.drawCircle(cx, cy, r, p)
+                canvas.drawCircle(cx, cy, r * 0.68f, p)
+                val arcRect = RectF(cx - r * 0.86f, cy - r * 0.86f, cx + r * 0.86f, cy + r * 0.86f)
+                p.strokeWidth = 5f
+                for (i in 0 until 10) {
+                    p.color = if (i % 2 == 0) primary else Color.argb(145, Color.red(gold), Color.green(gold), Color.blue(gold))
+                    canvas.drawArc(arcRect, i * 36f + 4f, 26f, false, p)
+                }
+                val triR = r * 0.36f
+                val tri = Path().apply {
+                    moveTo(cx, cy - triR)
+                    lineTo(cx + triR * 0.88f, cy + triR * 0.62f)
+                    lineTo(cx - triR * 0.88f, cy + triR * 0.62f)
+                    close()
+                }
+                p.strokeWidth = 2.4f
+                p.color = primary
+                canvas.drawPath(tri, p)
+                p.strokeWidth = 1.2f
+                for (i in 0 until 36) {
+                    val a = (i * 10.0 - 90.0) * PI / 180.0
+                    val rIn = if (i % 3 == 0) r - 12f else r - 6f
+                    p.color = if (i % 9 == 0) gold else primary
+                    canvas.drawLine((cx + cos(a) * rIn).toFloat(), (cy + sin(a) * rIn).toFloat(), (cx + cos(a) * (r - 2f)).toFloat(), (cy + sin(a) * (r - 2f)).toFloat(), p)
+                }
+            }
+            AnalogDialStyle.RADAR_COMPASS -> {
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = 1.2f
+                p.color = Color.argb(100, Color.red(primary), Color.green(primary), Color.blue(primary))
+                listOf(1f, 0.7f, 0.4f).forEach { f -> canvas.drawCircle(cx, cy, r * f, p) }
+                canvas.drawLine(cx - r, cy, cx + r, cy, p)
+                canvas.drawLine(cx, cy - r, cx, cy + r, p)
+                val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    typeface = Typeface.MONOSPACE
+                    textSize = 13f
+                    textAlign = Paint.Align.CENTER
+                    isFakeBoldText = true
+                }
+                listOf("N" to (cx to cy - r + 15f), "E" to (cx + r - 14f to cy + 5f), "S" to (cx to cy + r - 6f), "W" to (cx - r + 14f to cy + 5f)).forEach { (l, pos) ->
+                    tp.color = if (l == "N") Color.rgb(251, 113, 133) else primary
+                    canvas.drawText(l, pos.first, pos.second, tp)
+                }
+            }
+            AnalogDialStyle.SOLAR_BURST -> {
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = 1.4f
+                for (i in 0 until 48) {
+                    val a = (i * 7.5 - 90.0) * PI / 180.0
+                    val hr = i % 4 == 0
+                    p.color = if (hr) primary else Color.argb(70, Color.red(secondary), Color.green(secondary), Color.blue(secondary))
+                    p.strokeWidth = if (hr) 2.5f else 1f
+                    canvas.drawLine((cx + cos(a) * (if (hr) r * 0.25f else r * 0.42f)).toFloat(), (cy + sin(a) * (if (hr) r * 0.25f else r * 0.42f)).toFloat(), (cx + cos(a) * r).toFloat(), (cy + sin(a) * r).toFloat(), p)
+                }
+            }
             AnalogDialStyle.MINIMAL_TICKS -> {
                 p.style = Paint.Style.STROKE
                 p.strokeWidth = 1.6f
@@ -1162,12 +1271,12 @@ object WatchFaceAssetStudio {
         val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color; this.style = Paint.Style.FILL; strokeCap = Paint.Cap.ROUND }
         val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color; this.style = Paint.Style.STROKE; strokeWidth = maxOf(1.6f, thickness * 0.45f); strokeCap = Paint.Cap.ROUND }
 
+        // FIX: Crisp high-alpha double-stroke replaces BlurMaskFilter to prevent RTL8762D rotation speckles
         if (style == AnalogHandStyle.NEON_GLOW) {
             c.drawLine(cx, botY, cx, topY, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                this.color = color
-                strokeWidth = thickness + 4f
+                this.color = Color.argb(215, Color.red(color), Color.green(color), Color.blue(color))
+                strokeWidth = thickness + 3.5f
                 strokeCap = Paint.Cap.ROUND
-                maskFilter = BlurMaskFilter(5f, BlurMaskFilter.Blur.NORMAL)
             })
         }
 
@@ -1246,12 +1355,63 @@ object WatchFaceAssetStudio {
                 c.drawCircle(cx, topY + 14f, dotR, fill)
                 c.drawCircle(cx, topY + 14f, dotR * 0.55f, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = accentColor })
             }
+            AnalogHandStyle.BREGUET_MOON -> {
+                c.drawLine(cx, botY, cx, topY, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    this.color = color; strokeWidth = maxOf(2.4f, thickness * 0.45f); strokeCap = Paint.Cap.ROUND
+                })
+                c.drawCircle(cx, topY + 16f, maxOf(5.5f, thickness * 0.85f), Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    this.color = color; this.style = Paint.Style.STROKE; strokeWidth = 2.4f
+                })
+            }
+            AnalogHandStyle.CATHEDRAL -> {
+                val path = Path().apply {
+                    moveTo(cx, topY); lineTo(cx + thickness * 0.9f, cy - 22f)
+                    lineTo(cx + thickness * 0.55f, botY); lineTo(cx - thickness * 0.55f, botY)
+                    lineTo(cx - thickness * 0.9f, cy - 22f); close()
+                }
+                c.drawPath(path, fill)
+                c.drawCircle(cx, cy - 24f, thickness * 0.42f, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = accentColor })
+            }
+            AnalogHandStyle.MERCEDES -> {
+                c.drawRect(cx - thickness * 0.36f, topY + 12f, cx + thickness * 0.36f, botY, fill)
+                val mr = maxOf(6.5f, thickness * 0.95f)
+                c.drawCircle(cx, topY + 20f, mr, fill)
+                c.drawCircle(cx, topY + 20f, mr * 0.62f, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = accentColor })
+                c.drawLine(cx, topY + 20f, cx, topY + 20f - mr, stroke)
+                c.drawLine(cx, topY + 20f, cx - mr * 0.7f, topY + 20f + mr * 0.5f, stroke)
+                c.drawLine(cx, topY + 20f, cx + mr * 0.7f, topY + 20f + mr * 0.5f, stroke)
+            }
+            AnalogHandStyle.SYRINGE -> {
+                c.drawRect(cx - thickness * 0.55f, topY + 18f, cx + thickness * 0.55f, botY, fill)
+                c.drawLine(cx, topY, cx, topY + 19f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    this.color = accentColor; strokeWidth = 2.2f; strokeCap = Paint.Cap.ROUND
+                })
+            }
+            AnalogHandStyle.ARC_BLADE -> {
+                val blade = Path().apply {
+                    moveTo(cx, topY); lineTo(cx + thickness * 0.72f, topY + 22f)
+                    lineTo(cx + thickness * 0.45f, botY); lineTo(cx - thickness * 0.45f, botY)
+                    lineTo(cx - thickness * 0.72f, topY + 22f); close()
+                }
+                c.drawPath(blade, fill)
+                c.drawLine(cx, topY + 6f, cx, cy - 10f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    this.color = accentColor; strokeWidth = maxOf(1.8f, thickness * 0.28f); strokeCap = Paint.Cap.ROUND
+                })
+            }
         }
 
         // Center hub cap
         val capR = if (isSecond) 4.2f else 5.8f
         c.drawCircle(cx, cy, capR, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = capColor })
         c.drawCircle(cx, cy, capR * 0.42f, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = Color.rgb(18, 22, 30) })
+
+        // Clean faint alpha pixels (< 32 -> 0) to eliminate RTL8762D rotated-sprite speckles
+        val cleanPx = IntArray(w * h)
+        bmp.getPixels(cleanPx, 0, w, 0, 0, w, h)
+        for (i in cleanPx.indices) {
+            if (Color.alpha(cleanPx[i]) < 32) cleanPx[i] = 0
+        }
+        bmp.setPixels(cleanPx, 0, w, 0, 0, w, h)
 
         val bytes = bitmapToPng(bmp)
         bmp.recycle()
@@ -1456,19 +1616,75 @@ object WatchFaceAssetStudio {
                 c.drawPath(path, p)
             }
             StickerShape.STAR -> {
-                val path = Path()
-                val cx = w / 2f; val cy = h / 2f
-                val rOut = min(w, h) * 0.45f
-                val rIn = rOut * 0.42f
+                val path = Path(); val cx = w / 2f; val cy = h / 2f
+                val rOut = min(w, h) * 0.45f; val rIn = rOut * 0.42f
                 for (i in 0 until 10) {
                     val r = if (i % 2 == 0) rOut else rIn
                     val a = (i * 36.0 - 90.0) * PI / 180.0
-                    val x = (cx + cos(a) * r).toFloat()
-                    val y = (cy + sin(a) * r).toFloat()
+                    val x = (cx + cos(a) * r).toFloat(); val y = (cy + sin(a) * r).toFloat()
                     if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
                 }
-                path.close()
+                path.close(); c.drawPath(path, p)
+            }
+            StickerShape.ARC_CORE -> {
+                val cx = w / 2f; val cy = h / 2f; val r = min(w, h) * 0.42f
+                p.style = Paint.Style.STROKE; p.strokeWidth = 3f
+                c.drawCircle(cx, cy, r, p); c.drawCircle(cx, cy, r * 0.62f, p)
+                val rect = RectF(cx - r * 0.8f, cy - r * 0.8f, cx + r * 0.8f, cy + r * 0.8f)
+                p.strokeWidth = 5f
+                for (i in 0 until 8) c.drawArc(rect, i * 45f + 5f, 30f, false, p)
+            }
+            StickerShape.RETICLE -> {
+                val cx = w / 2f; val cy = h / 2f; val r = min(w, h) * 0.4f
+                p.style = Paint.Style.STROKE; p.strokeWidth = 2.5f
+                c.drawCircle(cx, cy, r, p)
+                c.drawLine(cx - r - 6f, cy, cx - r * 0.35f, cy, p); c.drawLine(cx + r * 0.35f, cy, cx + r + 6f, cy, p)
+                c.drawLine(cx, cy - r - 6f, cx, cy - r * 0.35f, p); c.drawLine(cx, cy + r * 0.35f, cx, cy + r + 6f, p)
+            }
+            StickerShape.HEX_FRAME -> {
+                val path = Path(); val cx = w / 2f; val cy = h / 2f; val r = min(w, h) * 0.44f
+                for (i in 0 until 6) {
+                    val a = (i * 60.0 - 30.0) * PI / 180.0
+                    val x = (cx + cos(a) * r).toFloat(); val y = (cy + sin(a) * r).toFloat()
+                    if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                }
+                path.close(); p.style = Paint.Style.STROKE; p.strokeWidth = 3f; c.drawPath(path, p)
+            }
+            StickerShape.HUD_BRACKETS -> {
+                p.style = Paint.Style.STROKE; p.strokeWidth = 3f; val l = min(w, h) * 0.25f
+                c.drawLine(4f, 4f, 4f + l, 4f, p); c.drawLine(4f, 4f, 4f, 4f + l, p)
+                c.drawLine(w - 4f, 4f, w - 4f - l, 4f, p); c.drawLine(w - 4f, 4f, w - 4f, 4f + l, p)
+                c.drawLine(4f, h - 4f, 4f + l, h - 4f, p); c.drawLine(4f, h - 4f, 4f, h - 4f - l, p)
+                c.drawLine(w - 4f, h - 4f, w - 4f - l, h - 4f, p); c.drawLine(w - 4f, h - 4f, w - 4f, h - 4f - l, p)
+            }
+            StickerShape.LIGHTNING -> {
+                val path = Path().apply {
+                    moveTo(w * 0.58f, h * 0.06f); lineTo(w * 0.2f, h * 0.54f); lineTo(w * 0.48f, h * 0.54f)
+                    lineTo(w * 0.40f, h * 0.94f); lineTo(w * 0.80f, h * 0.42f); lineTo(w * 0.52f, h * 0.42f); close()
+                }
                 c.drawPath(path, p)
+            }
+            StickerShape.CROWN -> {
+                val path = Path().apply {
+                    moveTo(w * 0.1f, h * 0.82f); lineTo(w * 0.1f, h * 0.3f); lineTo(w * 0.34f, h * 0.54f)
+                    lineTo(w * 0.5f, h * 0.2f); lineTo(w * 0.66f, h * 0.54f); lineTo(w * 0.9f, h * 0.3f); lineTo(w * 0.9f, h * 0.82f); close()
+                }
+                c.drawPath(path, p)
+            }
+            StickerShape.MOON -> {
+                val cx = w / 2f; val cy = h / 2f; val r = min(w, h) * 0.4f
+                c.drawCircle(cx, cy, r, p)
+                c.drawCircle(cx + r * 0.38f, cy - r * 0.14f, r * 0.8f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.CLEAR)
+                })
+            }
+            StickerShape.SHIELD -> {
+                val path = Path().apply {
+                    moveTo(w / 2f, h * 0.08f); lineTo(w * 0.88f, h * 0.24f)
+                    cubicTo(w * 0.88f, h * 0.62f, w * 0.72f, h * 0.82f, w / 2f, h * 0.94f)
+                    cubicTo(w * 0.28f, h * 0.82f, w * 0.12f, h * 0.62f, w * 0.12f, h * 0.24f); close()
+                }
+                p.style = Paint.Style.STROKE; p.strokeWidth = 3f; c.drawPath(path, p)
             }
         }
         val bytes = bitmapToPng(bmp)

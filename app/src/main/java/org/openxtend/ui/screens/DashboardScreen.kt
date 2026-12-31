@@ -54,7 +54,8 @@ fun DashboardScreen(
     onPairWatch: () -> Unit,
     onSyncNow: () -> Unit,
     onFindWatch: () -> Unit,
-    onStopFindWatch: () -> Unit = {}
+    onStopFindWatch: () -> Unit = {},
+    onExitApp: () -> Unit = {}
 ) {
     val colors = AppTheme.colors
     val context = LocalContext.current
@@ -119,7 +120,12 @@ fun DashboardScreen(
                     ConnectionStatus.SCANNING -> Triple(colors.primary, "SCANNING", true)
                     ConnectionStatus.DISCONNECTED -> Triple(colors.red, "OFFLINE", false)
                 }
-                FluidStatusBadge(label = text, accent = chipColor, pulse = pulse)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FluidStatusBadge(label = text, accent = chipColor, pulse = pulse)
+                    IconButton(onClick = onExitApp, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Default.PowerSettingsNew, contentDescription = "Exit OpenXtend", tint = colors.red, modifier = Modifier.size(19.dp))
+                    }
+                }
             }
         }
 

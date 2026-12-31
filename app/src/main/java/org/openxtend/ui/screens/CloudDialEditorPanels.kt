@@ -155,6 +155,8 @@ internal fun EditorAssetsTab(
     project: ImportedWatchProject,
     onUpdateProject: (ImportedWatchProject) -> Unit,
     onPickImageForKey: (targetKey: String, isBg: Boolean) -> Unit,
+    onOpenFullCropperForKey: (targetKey: String) -> Unit,
+    onExportRawPng: () -> Unit,
     onAddNewRootImage: () -> Unit,
     onStatus: (String) -> Unit
 ) {
@@ -435,6 +437,15 @@ internal fun EditorAssetsTab(
                     Text("Gallery BG", color = colors.secondary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                 }
             }
+            Spacer(Modifier.height(6.dp))
+            OutlinedButton(
+                onClick = onExportRawPng,
+                border = BorderStroke(1.dp, colors.border),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Share Raw 240×280 Watch PNG", color = colors.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            }
         }
 
         // 3. Subfolder Font / Animation Packs
@@ -511,19 +522,25 @@ internal fun EditorAssetsTab(
             var flipH by remember(key) { mutableStateOf(false) }
             var flipV by remember(key) { mutableStateOf(false) }
             var invert by remember(key) { mutableStateOf(false) }
+            var opacity by remember(key) { mutableFloatStateOf(1f) }
+            var rotDeg by remember(key) { mutableIntStateOf(0) }
             var preview by remember(key) { mutableStateOf(WatchFaceAssetStudio.decodePng(bytes)) }
 
-            LaunchedEffect(tintOn, tintColor, bright, flipH, flipV, invert) {
+            LaunchedEffect(tintOn, tintColor, bright, flipH, flipV, invert, opacity, rotDeg) {
                 preview = withContext(Dispatchers.IO) {
-                    val out = WatchFaceAssetStudio.transformPngBytes(
-                        bytes,
-                        tintColor = if (tintOn) tintColor else null,
-                        brightnessDelta = bright,
-                        flipH = flipH,
-                        flipV = flipV,
-                        invert = invert
-                    )
-                    WatchFaceAssetStudio.decodePng(out)
+                    runCatching {
+                        val out = WatchFaceAssetStudio.transformPngBytes(
+                            bytes,
+                            tintColor = if (tintOn) tintColor else null,
+                            brightnessDelta = bright,
+                            flipH = flipH,
+                            flipV = flipV,
+                            invert = invert,
+                            opacity = opacity,
+                            rotationDeg = rotDeg
+                        )
+                        WatchFaceAssetStudio.decodePng(out)
+                    }.getOrNull()
                 }
             }
 
@@ -563,24 +580,42 @@ internal fun EditorAssetsTab(
                             StudioColorRow("Tint Color", tintColor) { tintColor = it }
                         }
                         Text("Brightness: ${(bright * 100).roundToInt()}%", color = colors.textSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
-                        Slider(value = bright, onValueChange = { bright = it }, valueRange = -0.45f..0.45f)
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Slider(value = bright, onValueChange = { bright = it }, valueRange = -0.6f..0.6f)
+                        Text("Opacity: ${(opacity * 100).roundToInt()}% • Rotate: ${rotDeg}°", color = colors.textSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                        Slider(value = opacity, onValueChange = { opacity = it }, valueRange = 0.1f..1f)
+                        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             FilterChip(selected = flipH, onClick = { flipH = !flipH }, label = { Text("Flip H", fontSize = 10.sp) }, leadingIcon = { Icon(Icons.Default.Flip, null, Modifier.size(14.dp)) })
                             FilterChip(selected = flipV, onClick = { flipV = !flipV }, label = { Text("Flip V", fontSize = 10.sp) }, leadingIcon = { Icon(Icons.Default.SwapHoriz, null, Modifier.size(14.dp)) })
                             FilterChip(selected = invert, onClick = { invert = !invert }, label = { Text("Invert", fontSize = 10.sp) }, leadingIcon = { Icon(Icons.Default.InvertColors, null, Modifier.size(14.dp)) })
+                            FilterChip(selected = rotDeg != 0, onClick = { rotDeg = (rotDeg + 90) % 360 }, label = { Text("Rot ${rotDeg}°", fontSize = 10.sp) })
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                editingRootKey = null
+                                onOpenFullCropperForKey(key)
+                            },
+                            border = BorderStroke(1.dp, colors.secondary),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Open Full Pinch/Zoom Cropper", color = colors.secondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 },
                 confirmButton = {
                     TextButton(onClick = {
-                        val updatedBytes = WatchFaceAssetStudio.transformPngBytes(
-                            bytes,
-                            tintColor = if (tintOn) tintColor else null,
-                            brightnessDelta = bright,
-                            flipH = flipH,
-                            flipV = flipV,
-                            invert = invert
-                        )
+                        val updatedBytes = runCatching {
+                            WatchFaceAssetStudio.transformPngBytes(
+                                bytes,
+                                tintColor = if (tintOn) tintColor else null,
+                                brightnessDelta = bright,
+                                flipH = flipH,
+                                flipV = flipV,
+                                invert = invert,
+                                opacity = opacity,
+                                rotationDeg = rotDeg
+                            )
+                        }.getOrDefault(bytes)
                         val cleanName = newName.trim().ifBlank { key }.let { if (it.contains('.')) it else "$it.png" }
                         val nextRoots = project.rootImages.toMutableMap()
                         if (cleanName != key) nextRoots.remove(key)
@@ -859,7 +894,7 @@ internal fun EditorFontsTab(
             Slider(
                 value = glyphHeight.toFloat(),
                 onValueChange = { glyphHeight = it.roundToInt() },
-                valueRange = 20f..78f,
+                valueRange = 12f..110f,
                 colors = SliderDefaults.colors(thumbColor = colors.primary, activeTrackColor = colors.primary)
             )
             Text("Dark Outline Stroke: ${strokeW.roundToInt()}px", color = colors.textSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
@@ -1153,7 +1188,7 @@ internal fun EditorAnalogTab(
                     Text("Pick Photo BG for Analog", color = colors.secondary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                 }
                 Text("BG Dim Scrim: ${(bgDimAlpha * 100).roundToInt()}%", color = colors.textSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
-                Slider(value = bgDimAlpha, onValueChange = { bgDimAlpha = it }, valueRange = 0f..0.8f)
+                Slider(value = bgDimAlpha, onValueChange = { bgDimAlpha = it }, valueRange = 0f..1f)
             } else {
                 Spacer(Modifier.height(6.dp))
                 StudioColorRow("Dial BG Center", bgTop) { bgTop = it }
@@ -1162,8 +1197,8 @@ internal fun EditorAnalogTab(
 
             Spacer(Modifier.height(6.dp))
             Text("Hand Length: ${(handLengthScale * 100).roundToInt()}% • Thickness: ${(handThicknessScale * 100).roundToInt()}%", color = colors.textSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
-            Slider(value = handLengthScale, onValueChange = { handLengthScale = it }, valueRange = 0.55f..1.2f)
-            Slider(value = handThicknessScale, onValueChange = { handThicknessScale = it }, valueRange = 0.6f..1.5f)
+            Slider(value = handLengthScale, onValueChange = { handLengthScale = it }, valueRange = 0.4f..1.4f)
+            Slider(value = handThicknessScale, onValueChange = { handThicknessScale = it }, valueRange = 0.45f..1.8f)
             Text("Center Anchor: ($anchorX, $anchorY)", color = colors.textSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
             Slider(value = anchorX.toFloat(), onValueChange = { anchorX = it.roundToInt() }, valueRange = 40f..200f)
             Slider(value = anchorY.toFloat(), onValueChange = { anchorY = it.roundToInt() }, valueRange = 40f..240f)

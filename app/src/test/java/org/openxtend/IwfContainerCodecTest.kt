@@ -298,12 +298,12 @@ class IwfContainerCodecTest {
         assertEquals(1, IwfContainerCodec.hitTestWidgetIndex(reimported, true, 50f, 60f))
         assertEquals(-1, IwfContainerCodec.hitTestWidgetIndex(reimported, true, 230f, 270f))
 
-        // Verify Studio catalogs (Ultimate Edition)
+        // Verify Studio catalogs (v3.1.0 Ultimate Plus)
         assertEquals(10, StudioFontStyle.entries.size)
-        assertEquals(8, AnalogDialStyle.entries.size)
-        assertEquals(7, AnalogHandStyle.entries.size)
+        assertEquals(12, AnalogDialStyle.entries.size)
+        assertEquals(12, AnalogHandStyle.entries.size)
         assertEquals(6, BgPatternStyle.entries.size)
-        assertEquals(6, StickerShape.entries.size)
+        assertEquals(14, StickerShape.entries.size)
 
         // Verify orphaned font folder & unused root image pruning (fixes 238KB bloat!)
         val bloated = reimported.copy(
@@ -317,7 +317,7 @@ class IwfContainerCodecTest {
         assertFalse(pruned.subFolderImages.containsKey("orphan_font_1"))
         assertFalse(pruned.rootImages.containsKey("unused_old.png"))
         assertTrue(IwfContainerCodec.estimateCompiledLzBytes(pruned, true) > 0)
-        assertEquals(8, StudioTemplates.TEMPLATES.size)
+        assertEquals(11, StudioTemplates.TEMPLATES.size)
         assertEquals(8, org.openxtend.data.HealthHistoryRepository.DEFAULT_SHORTCUTS.size)
     }
 }

@@ -20,6 +20,8 @@ data class StudioTemplateSpec(
 object StudioTemplates {
 
     val TEMPLATES: List<StudioTemplateSpec> = listOf(
+        StudioTemplateSpec("jarvis_hud", "J.A.R.V.I.S.", "Arc Reactor HUD", "#22D3EE", "#FFD54F"),
+        StudioTemplateSpec("arabic_photo", "Arabic 1–12", "Photo + Crisp Nums", "#FFFFFF", "#FB7185"),
         StudioTemplateSpec("neon_hybrid", "Neon Hybrid", "Glow hands + Pixel", "#22D3EE", "#FB7185"),
         StudioTemplateSpec("led_matrix", "LED Matrix Pro", "Dots + Cyber Grid", "#10B981", "#22D3EE"),
         StudioTemplateSpec("luxury_roman", "Roman Gold", "Classic Sword hands", "#FFD54F", "#F8FAFC"),
@@ -27,7 +29,8 @@ object StudioTemplates {
         StudioTemplateSpec("chrono_sport", "Chrono Sport", "Subdials + Fitness", "#F97316", "#F8FAFC"),
         StudioTemplateSpec("lcd_casio", "LCD Retro", "7-Segment Classic", "#A3E635", "#22C55E"),
         StudioTemplateSpec("bauhaus_clean", "Bauhaus Dots", "Minimal Thin needle", "#F8FAFC", "#FB7185"),
-        StudioTemplateSpec("hollow_neon", "Hollow Neon", "Outline Glow Digits", "#A78BFA", "#38BDF8")
+        StudioTemplateSpec("hollow_neon", "Hollow Neon", "Outline Glow Digits", "#A78BFA", "#38BDF8"),
+        StudioTemplateSpec("clean_blank", "Clean Blank", "Start from scratch", "#22D3EE", "#F8FAFC")
     )
 
     fun buildTemplateProject(
@@ -75,6 +78,21 @@ object StudioTemplates {
         }
 
         when (templateId) {
+            "jarvis_hud" -> {
+                addTextWidget("date", 10, 10, 70, 16, "left")
+                addTextWidget("week", 90, 10, 60, 16, "center")
+                addTextWidget("battery", 170, 10, 58, 16, "right")
+                addTextWidget("time", 42, 198, 156, 36, "center")
+                addTextWidget("step", 12, 248, 66, 16, "left")
+                addTextWidget("heartrate", 96, 248, 48, 16, "center")
+                addTextWidget("weather", 168, 248, 60, 16, "right")
+            }
+            "arabic_photo" -> {
+                addTextWidget("date", 90, 206, 60, 18, "center")
+            }
+            "clean_blank" -> {
+                addTextWidget("time", 24, 96, 192, 64, "center")
+            }
             "neon_hybrid" -> {
                 addTextWidget("date", 12, 12, 70, 18, "left")
                 addTextWidget("week", 92, 12, 56, 18, "center")
@@ -138,9 +156,10 @@ object StudioTemplates {
 
         // Apply crisp font pack
         val fontStyle = when (templateId) {
+            "jarvis_hud" -> StudioFontStyle.CONDENSED_TALL
             "neon_hybrid" -> StudioFontStyle.RETRO_PIXEL
             "led_matrix" -> StudioFontStyle.DOT_MATRIX
-            "luxury_roman" -> StudioFontStyle.SERIF_CLASSIC
+            "luxury_roman", "arabic_photo" -> StudioFontStyle.SERIF_CLASSIC
             "diver_photo" -> StudioFontStyle.BOLD_SANS
             "chrono_sport" -> StudioFontStyle.CONDENSED_TALL
             "lcd_casio" -> StudioFontStyle.LCD_DIGITAL
@@ -148,10 +167,11 @@ object StudioTemplates {
             "hollow_neon" -> StudioFontStyle.NEON_OUTLINE
             else -> StudioFontStyle.BOLD_SANS
         }
-        val useGlow = templateId in setOf("neon_hybrid", "led_matrix", "hollow_neon", "lcd_casio")
+        val useGlow = templateId in setOf("jarvis_hud", "neon_hybrid", "led_matrix", "hollow_neon", "lcd_casio")
         val timeH = when (templateId) {
+            "jarvis_hud" -> 34
             "neon_hybrid" -> 42
-            "led_matrix", "hollow_neon", "lcd_casio" -> 54
+            "led_matrix", "hollow_neon", "lcd_casio", "clean_blank" -> 54
             else -> 36
         }
         proj = WatchFaceAssetStudio.applyFontToWidgets(
@@ -166,6 +186,8 @@ object StudioTemplates {
 
         // Add analog dial + hands for hybrid/analog templates
         val analogSpec: Triple<AnalogDialStyle, AnalogHandStyle, Int>? = when (templateId) {
+            "jarvis_hud" -> Triple(AnalogDialStyle.ARC_REACTOR, AnalogHandStyle.ARC_BLADE, Color.rgb(255, 213, 79))
+            "arabic_photo" -> Triple(AnalogDialStyle.ARABIC_12, AnalogHandStyle.DAUPHINE, Color.WHITE)
             "neon_hybrid" -> Triple(AnalogDialStyle.NONE, AnalogHandStyle.NEON_GLOW, Color.rgb(16, 185, 129))
             "luxury_roman" -> Triple(AnalogDialStyle.CLASSIC_ROMAN, AnalogHandStyle.DAUPHINE, pri)
             "diver_photo" -> Triple(AnalogDialStyle.DIVER_BEZEL, AnalogHandStyle.DIVER_ARROW, pri)

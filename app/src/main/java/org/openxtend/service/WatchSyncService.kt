@@ -3,6 +3,7 @@ package org.openxtend.service
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.ContentValues
 import android.content.Context
@@ -50,6 +51,7 @@ class WatchSyncService : Service() {
     companion object {
         const val CHANNEL_ID = "openxtend_sync_channel"
         const val NOTIFICATION_ID = 101
+        const val ACTION_EXIT_APP = "org.openxtend.ACTION_EXIT_APP"
 
         var instance: WatchSyncService? = null
             private set
@@ -66,6 +68,10 @@ class WatchSyncService : Service() {
     val isFindPhoneRinging: StateFlow<Boolean> = _isFindPhoneRinging.asStateFlow()
     private var findPhoneRingtone: Ringtone? = null
     private var findPhoneAutoStopJob: Job? = null
+    private var disconnectAutoStopJob: Job? = null
+    private var everConnected = false
+    @Volatile
+    private var isExiting = false
 
     private val serviceScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private lateinit var geminiService: org.openxtend.ai.GeminiService
@@ -462,15 +468,55 @@ class WatchSyncService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_EXIT_APP) {
+            exitServiceNow()
+            return START_NOT_STICKY
+        }
         val currentStatus = bleManager.connectionStatus.value
         val info = bleManager.watchInfo.value
         val text = if (currentStatus == ConnectionStatus.CONNECTED) {
+            everConnected = true
+            disconnectAutoStopJob?.cancel()
             "Connected • ${info.batteryPercent}% (${info.batteryMv} mV)"
         } else {
             currentStatus.name.lowercase().replaceFirstChar { it.uppercase() }
         }
+        serviceScope.launch {
+            bleManager.connectionStatus.collectLatest { st ->
+                if (isExiting) return@collectLatest
+                if (st == ConnectionStatus.CONNECTED) {
+                    everConnected = true
+                    disconnectAutoStopJob?.cancel()
+                } else if (st == ConnectionStatus.DISCONNECTED && everConnected) {
+                    val waitMin = settingsRepository.autoStopOnDisconnectMin
+                    if (waitMin >= 0) {
+                        disconnectAutoStopJob?.cancel()
+                        disconnectAutoStopJob = serviceScope.launch {
+                            if (waitMin > 0) kotlinx.coroutines.delay(waitMin * 60_000L)
+                            if (bleManager.connectionStatus.value == ConnectionStatus.DISCONNECTED) {
+                                exitServiceNow()
+                            }
+                        }
+                    }
+                }
+            }
+        }
         startForeground(NOTIFICATION_ID, buildForegroundNotification(text))
         return START_STICKY
+    }
+
+    fun exitServiceNow() {
+        isExiting = true
+        disconnectAutoStopJob?.cancel()
+        stopFindPhoneAlarm()
+        runCatching { bleManager.disconnect() }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } else {
+            @Suppress("DEPRECATION")
+            stopForeground(true)
+        }
+        stopSelf()
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
@@ -504,12 +550,18 @@ class WatchSyncService : Service() {
     }
 
     private fun buildForegroundNotification(statusText: String): Notification {
+        val exitIntent = Intent(this, WatchSyncService::class.java).apply { action = ACTION_EXIT_APP }
+        val exitFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        } else PendingIntent.FLAG_UPDATE_CURRENT
+        val exitPending = PendingIntent.getService(this, 99, exitIntent, exitFlags)
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("OpenXtend")
             .setContentText("Status: $statusText")
             .setSmallIcon(R.drawable.ic_launcher)
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Exit", exitPending)
             .build()
     }
 }

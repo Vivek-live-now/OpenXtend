@@ -142,6 +142,7 @@ fun CloudDialEditorDialog(
     initialProject: ImportedWatchProject,
     adaptToId206: Boolean,
     isConnected: Boolean,
+    watchMaxSizeKb: Int = 512,
     onDismiss: () -> Unit,
     onProjectUpdated: (ImportedWatchProject) -> Unit,
     onSaveZip: (ImportedWatchProject) -> Unit,
@@ -862,10 +863,58 @@ fun CloudDialEditorDialog(
                                                 }
                                             }
 
-                                            PropSlider("X", ix, -20..240) { v -> mutateItem(safeSelectedIdx, false) { it["x"] = v } }
-                                            PropSlider("Y", iy, -20..280) { v -> mutateItem(safeSelectedIdx, false) { it["y"] = v } }
-                                            PropSlider("W", iw, 4..240) { v -> mutateItem(safeSelectedIdx, false) { it["w"] = v } }
+                                            PropSlider("X", ix, -60..280) { v -> mutateItem(safeSelectedIdx, false) { it["x"] = v } }
+                                            PropSlider("Y", iy, -60..280) { v -> mutateItem(safeSelectedIdx, false) { it["y"] = v } }
+                                            PropSlider("W", iw, 4..280) { v -> mutateItem(safeSelectedIdx, false) { it["w"] = v } }
                                             PropSlider("H", ih, 4..280) { v -> mutateItem(safeSelectedIdx, false) { it["h"] = v } }
+
+                                            Spacer(Modifier.height(4.dp))
+                                            // Group Nudge (Time) & Quick Auto-Arrange Layouts
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text("Group:", color = colors.textSecondary, fontSize = 9.5.sp, fontFamily = FontFamily.Monospace)
+                                                val timeTypes = setOf("time", "hour", "min", "second", "apm")
+                                                listOf("↑ Time" to (0 to -4), "↓ Time" to (0 to 4), "← Time" to (-4 to 0), "→ Time" to (4 to 0)).forEach { (lbl, d) ->
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            @Suppress("UNCHECKED_CAST")
+                                                            val copy = IwfContainerCodec.parseJson(project.iwfJsonRaw) as LinkedHashMap<String, Any?>
+                                                            (copy["item"] as? List<*>)?.forEach { elem ->
+                                                                val m = elem as? MutableMap<String, Any?> ?: return@forEach
+                                                                if (m["type"]?.toString() in timeTypes) {
+                                                                    m["x"] = ((m["x"] as? Number)?.toInt() ?: 0) + d.first
+                                                                    m["y"] = ((m["y"] as? Number)?.toInt() ?: 0) + d.second
+                                                                }
+                                                            }
+                                                            commitRoot(copy)
+                                                        },
+                                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                                        shape = RoundedCornerShape(6.dp)
+                                                    ) { Text(lbl, fontSize = 9.sp, fontFamily = FontFamily.Monospace) }
+                                                }
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        @Suppress("UNCHECKED_CAST")
+                                                        val copy = IwfContainerCodec.parseJson(project.iwfJsonRaw) as LinkedHashMap<String, Any?>
+                                                        val dataTypes = setOf("step", "heartrate", "calorie", "distance", "weather")
+                                                        val dataItems = (copy["item"] as? List<*>)?.mapNotNull { it as? MutableMap<String, Any?> }?.filter { it["type"]?.toString() in dataTypes }.orEmpty()
+                                                        if (dataItems.isNotEmpty()) {
+                                                            val step = 220 / dataItems.size
+                                                            dataItems.forEachIndexed { idx, m ->
+                                                                m["x"] = 10 + idx * step
+                                                                m["y"] = 248
+                                                            }
+                                                            commitRoot(copy)
+                                                            showToastStatus("Auto-arranged data bar at bottom!")
+                                                        }
+                                                    },
+                                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                                    shape = RoundedCornerShape(6.dp)
+                                                ) { Text("Bottom Bar", fontSize = 9.sp, fontFamily = FontFamily.Monospace) }
+                                            }
 
                                             Spacer(Modifier.height(6.dp))
                                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1057,6 +1106,20 @@ fun CloudDialEditorDialog(
                                     pendingImageTarget = key to isBg
                                     pendingAddNewRootImage = false
                                     imagePickerLauncher.launch("image/*")
+                                },
+                                onOpenFullCropperForKey = { key ->
+                                    val bytes = project.rootImages[key] ?: return@EditorAssetsTab
+                                    val bmp = WatchFaceAssetStudio.decodePng(bytes) ?: return@EditorAssetsTab
+                                    pendingCropBitmap = Triple(bmp, key, false)
+                                },
+                                onExportRawPng = {
+                                    val bmp = previewBitmap ?: return@EditorAssetsTab
+                                    scope.launch {
+                                        runCatching {
+                                            val png = withContext(Dispatchers.IO) { WatchFaceAssetStudio.bitmapToPng(bmp) }
+                                            WatchFaceLibraryRepository.shareFile(context, "${project.projectName}_raw_240x280.png", png, "image/png")
+                                        }.onFailure { showToastStatus("Export failed: ${it.message}") }
+                                    }
                                 },
                                 onAddNewRootImage = {
                                     pendingImageTarget = null
@@ -1345,11 +1408,12 @@ fun CloudDialEditorDialog(
                     }
                 }
 
-                // Bottom action bar with live compiled size pill
+                // Bottom action bar with live watch-reported max storage pill
                 HorizontalDivider(color = colors.border, thickness = 1.dp)
+                val safeMaxKb = watchMaxSizeKb.coerceAtLeast(256)
                 val sizeCol = when {
-                    estLzKb > 230 -> colors.red
-                    estLzKb > 170 -> colors.amber
+                    estLzKb > safeMaxKb -> colors.red
+                    estLzKb > (safeMaxKb * 0.8f).toInt() -> colors.amber
                     else -> colors.secondary
                 }
                 Column(modifier = Modifier.fillMaxWidth().background(colors.surface)) {
@@ -1359,7 +1423,7 @@ fun CloudDialEditorDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Est. .iwf.lz: ~${estLzKb} KB / 256 KB max",
+                            text = "Est. .iwf.lz: ~${estLzKb} KB / ${safeMaxKb} KB free",
                             color = sizeCol,
                             fontSize = 9.5.sp,
                             fontWeight = FontWeight.Bold,

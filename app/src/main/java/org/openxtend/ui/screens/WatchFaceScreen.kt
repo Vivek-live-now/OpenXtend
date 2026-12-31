@@ -2383,6 +2383,7 @@ fun WatchFaceScreen(
             initialProject = editing,
             adaptToId206 = adaptImportedToId206,
             isConnected = isConnected,
+            watchMaxSizeKb = if (dialListMaxSize > 0L) dialListMaxSize.toInt() else 512,
             onDismiss = { editorProject = null },
             onProjectUpdated = { updated ->
                 editorProject = updated
