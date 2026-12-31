@@ -46,7 +46,10 @@ data class WatchFaceConfig(
     val customLabel: String,
     val sizePx: Int = 240,
     val animateArtwork: Boolean = false,
-    val photoPosition: Int = 0 // 0=Top, 1=Center, 2=Bottom
+    val photoPosition: Int = 0, // Legacy 0=Top, 1=Center, 2=Bottom
+    val wallpaperGridLocation: Int = 8, // V3 0x0032: 1..9 (3x3 grid), 55 (center vertical); 0 is invalid
+    val wallpaperWidgetType: Int = 1,   // 1=Week/Date, 2=Steps, 3=Distance, 4=Calories, 5=HR, 6=Battery
+    val wallpaperHideWidget: Boolean = false
 )
 
 /**

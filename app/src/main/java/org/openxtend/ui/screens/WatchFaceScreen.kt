@@ -83,11 +83,11 @@ fun WatchFaceScreen(
     onFetchDials: (() -> Unit)? = null,
     onSwitchDial: ((String) -> Unit)? = null,
     onDeleteDial: ((String) -> Unit)? = null,
-    onSetWallpaperStyle: ((location: Int, timeColor: Int) -> Unit)? = null,
+    onSetWallpaperStyle: ((location: Int, hideType: Int, widgetType: Int, timeColor: Int) -> Unit)? = null,
     onSyncTimeFormat: ((Boolean) -> Unit)? = null,
     onSyncWeatherNow: (() -> Unit)? = null,
     onProbeD1: ((fileName: String, payloadSize: Int, targetSlot: String, compression: Int, fileType: Int, prepareSlot: Boolean, onResult: (Boolean, String) -> Unit) -> Unit)? = null,
-    onFlashBytes: ((fileName: String, data: ByteArray, targetSlot: String, sendSetFileInfo: Boolean, compression: Int, fileType: Int, prepareSlot: Boolean, wallpaperLoc: Int?, wallpaperColor: Int) -> Unit)? = null,
+    onFlashBytes: ((fileName: String, data: ByteArray, targetSlot: String, sendSetFileInfo: Boolean, compression: Int, fileType: Int, prepareSlot: Boolean, wallpaperLoc: Int?, wallpaperColor: Int, wallpaperHideType: Int, wallpaperWidgetType: Int) -> Unit)? = null,
     onCancelFlash: (() -> Unit)? = null,
     onDismissTransfer: (() -> Unit)? = null
 ) {
@@ -106,8 +106,10 @@ fun WatchFaceScreen(
     var fastLzBlockSize by remember { mutableIntStateOf(FastLz.DEFAULT_BLOCK_SIZE) }
     var probeNameMode by remember { mutableIntStateOf(4) } // 4=Auto Unique, 5=wallpaper.z, 0=custom1.iwf.lz, 1=iwf.lz, 2=custom1.iwf, 3=selectedSlot
     var probePrepareSlot by remember { mutableStateOf(false) }
-    var switcherPreviewSize by remember { mutableStateOf(NativeIwfBuilder.PREVIEW_WIDTH to NativeIwfBuilder.PREVIEW_HEIGHT) }
-    var switcherPreviewExt by remember { mutableStateOf("png") }
+    var switcherPreviewSize by remember { mutableStateOf(120 to 140) } // ~33KB RAW, matches witch2.iwf.lz preview_2.bmp (33,504 B)
+    var switcherPreviewExt by remember { mutableStateOf("bmp") }
+    var switcherPreviewStem by remember { mutableStateOf("preview") }
+    var showAdvancedTools by remember { mutableStateOf(false) }
     var probeResult by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     var showNativeFlashDialog by remember { mutableStateOf(false) }
     var pendingDeleteDial by remember { mutableStateOf<String?>(null) }
@@ -146,7 +148,7 @@ fun WatchFaceScreen(
     }
     val isWallpaperZMode = resolvedUploadName.equals("wallpaper.z", ignoreCase = true)
     val effectivePrepareSlot = probePrepareSlot && !isWallpaperZMode
-    val previewFileName = "preview.$switcherPreviewExt"
+    val previewFileName = "$switcherPreviewStem.$switcherPreviewExt"
     val stockDialCount = installedDials.count { it.name.startsWith("local_", ignoreCase = true) }
     val customDialCount = installedDials.size - stockDialCount
 
@@ -266,7 +268,7 @@ fun WatchFaceScreen(
                     } else {
                         val slot = selectedTargetSlot.ifBlank { installedDials.lastOrNull()?.name.orEmpty() }
                         actionMessage = "Verified ${validation.summary}. Uploading to replace ${slot.ifBlank { "default slot" }}..." to false
-                        onFlashBytes(fileName, bytes, slot, sendD1SetFileInfo, d1Compression, d1FileType, effectivePrepareSlot, null, 0xFFFFFF)
+                        onFlashBytes(fileName, bytes, slot, sendD1SetFileInfo, d1Compression, d1FileType, effectivePrepareSlot, null, 0xFFFFFF, 0, 1)
                     }
                 }
             } catch (e: Exception) {
@@ -583,6 +585,45 @@ fun WatchFaceScreen(
             }
             Spacer(modifier = Modifier.height(6.dp))
             Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(SurfaceDark)
+                    .clickable { showAdvancedTools = !showAdvancedTools }
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Tune,
+                        contentDescription = null,
+                        tint = AccentCyan,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = "Advanced & Protocol Diagnostics ($resolvedUploadName)",
+                        color = TextPrimary,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(
+                    imageVector = if (showAdvancedTools) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (showAdvancedTools) "Hide advanced" else "Show advanced",
+                    tint = TextSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            if (showAdvancedTools) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
@@ -740,9 +781,10 @@ fun WatchFaceScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     listOf(
-                        (168 to 196) to "168×196",
-                        (156 to 182) to "156×182",
-                        (144 to 168) to "144×168",
+                        (120 to 140) to "120×140 (33K)",
+                        (144 to 168) to "144×168 (48K)",
+                        (156 to 182) to "156×182 (57K)",
+                        (168 to 196) to "168×196 (66K)",
                         (240 to 280) to "240×280"
                     ).forEach { (dims, lbl) ->
                         FilterChip(
@@ -751,10 +793,17 @@ fun WatchFaceScreen(
                             label = { Text(lbl, fontSize = 10.sp, fontFamily = FontFamily.Monospace) }
                         )
                     }
-                    listOf("png" to ".png", "bmp" to ".bmp").forEach { (ext, lbl) ->
+                    listOf("bmp" to ".bmp", "png" to ".png").forEach { (ext, lbl) ->
                         FilterChip(
                             selected = switcherPreviewExt == ext,
                             onClick = { switcherPreviewExt = ext },
+                            label = { Text(lbl, fontSize = 10.sp, fontFamily = FontFamily.Monospace) }
+                        )
+                    }
+                    listOf("preview" to "preview.*", "preview_2" to "preview_2.*").forEach { (stem, lbl) ->
+                        FilterChip(
+                            selected = switcherPreviewStem == stem,
+                            onClick = { switcherPreviewStem = stem },
                             label = { Text(lbl, fontSize = 10.sp, fontFamily = FontFamily.Monospace) }
                         )
                     }
@@ -852,6 +901,7 @@ fun WatchFaceScreen(
                         modifier = Modifier.padding(8.dp)
                     )
                 }
+            }
             }
         }
         SectionCard(title = "PRESETS") {
@@ -1002,37 +1052,114 @@ fun WatchFaceScreen(
                         }
                     }
                 }
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "Clock Position (V3 0x0032 3×3 grid — 0 is invalid on fw 15):",
+                    color = TextSecondary,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        listOf(1 to "TL", 2 to "TC", 3 to "TR"),
+                        listOf(4 to "ML", 5 to "C", 6 to "MR"),
+                        listOf(7 to "BL", 8 to "BC", 9 to "BR")
+                    ).forEach { rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            rowItems.forEach { (loc, lbl) ->
+                                StudioToggleChip(
+                                    label = "$lbl ($loc)",
+                                    selected = config.wallpaperGridLocation == loc,
+                                    accent = AccentGreen,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { config = config.copy(wallpaperGridLocation = loc) }
+                                )
+                            }
+                        }
+                    }
+                    StudioToggleChip(
+                        label = "Center Vertical Stacked (55)",
+                        selected = config.wallpaperGridLocation == 55,
+                        accent = AccentGreen,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { config = config.copy(wallpaperGridLocation = 55) }
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "Sub-Widget (above/below clock):",
+                    color = TextSecondary,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+                Spacer(modifier = Modifier.height(6.dp))
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    listOf(0 to "Time: Top", 1 to "Time: Mid", 2 to "Time: Low").forEach { (pos, label) ->
-                        StudioToggleChip(
-                            label = label,
-                            selected = config.photoPosition == pos,
-                            accent = AccentGreen,
-                            modifier = Modifier.weight(1f),
-                            onClick = { config = config.copy(photoPosition = pos) }
+                    listOf(
+                        1 to "Date/Day",
+                        2 to "Steps",
+                        3 to "Dist",
+                        4 to "Cal",
+                        5 to "HR",
+                        6 to "Battery"
+                    ).forEach { (wType, wLbl) ->
+                        FilterChip(
+                            selected = config.wallpaperWidgetType == wType,
+                            onClick = { config = config.copy(wallpaperWidgetType = wType, wallpaperHideWidget = false) },
+                            label = { Text(wLbl, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace) }
                         )
                     }
                 }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Show sub-widget (hide_type=${if (config.wallpaperHideWidget) 1 else 0})",
+                        color = TextPrimary,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Switch(
+                        checked = !config.wallpaperHideWidget,
+                        onCheckedChange = { show -> config = config.copy(wallpaperHideWidget = !show) },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = DarkBackground,
+                            checkedTrackColor = AccentCyan,
+                            uncheckedThumbColor = TextSecondary,
+                            uncheckedTrackColor = SurfaceDark,
+                            uncheckedBorderColor = SurfaceBorder
+                        )
+                    )
+                }
                 if (onSetWallpaperStyle != null) {
                     Spacer(modifier = Modifier.height(6.dp))
-                    OutlinedButton(
+                    Button(
                         onClick = {
                             val rgb = runCatching {
                                 android.graphics.Color.parseColor(config.primaryColorHex) and 0x00FFFFFF
                             }.getOrDefault(0xFFFFFF)
-                            onSetWallpaperStyle(config.photoPosition, rgb)
-                            actionMessage = "Pushed V3 0x0032 photo clock style (loc=${config.photoPosition})" to false
+                            val hideType = if (config.wallpaperHideWidget) 1 else 0
+                            onSetWallpaperStyle(config.wallpaperGridLocation, hideType, config.wallpaperWidgetType, rgb)
+                            actionMessage = "Applied V3 0x0032 style (loc=${config.wallpaperGridLocation}, widget=${config.wallpaperWidgetType}, hide=$hideType)" to false
                         },
                         enabled = isConnected && !isWorking && !isTransferring,
-                        border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.6f)),
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = DarkBackground),
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Apply V3 0x0032 Photo Clock Style", color = AccentCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Apply Style Now (No Re-Flash Needed)", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -1208,9 +1335,9 @@ fun WatchFaceScreen(
                         )
                         Text(
                             text = if (config.style == WatchFaceStyle.SAIYAN_AURA) {
-                                "Beta on fw 15 (turn=1/bmp) — keep OFF for default SSJ Gold"
+                                "Experimental (turn=0 loop, bmp) — OFF keeps static SSJ Gold"
                             } else {
-                                "Beta on fw 15 (turn=1/bmp; static frame 0 if firmware freezes anima)"
+                                "Experimental (turn=0 loop, bmp; static frame 0 if fw 15 ignores anima)"
                             },
                             color = TextSecondary,
                             fontSize = 10.sp
@@ -1421,7 +1548,7 @@ fun WatchFaceScreen(
                                         val payload = if (d1Compression == 0x02) bundle.compressedIwfLz else bundle.rawIwf
                                         val slot = if (effectivePrepareSlot) selectedTargetSlot.ifBlank { installedDials.lastOrNull()?.name.orEmpty() } else ""
                                         actionMessage = "Flashing compiled '$uploadName' (${payload.size} B, ${bundle.fileCount} assets)..." to false
-                                        onFlashBytes?.invoke(uploadName, payload, slot, sendD1SetFileInfo, d1Compression, d1FileType, effectivePrepareSlot, null, 0xFFFFFF)
+                                        onFlashBytes?.invoke(uploadName, payload, slot, sendD1SetFileInfo, d1Compression, d1FileType, effectivePrepareSlot, null, 0xFFFFFF, 0, 1)
                                     },
                                     onFailure = { err ->
                                         actionMessage = "Compile failed: ${err.message}" to true
@@ -1608,8 +1735,10 @@ fun WatchFaceScreen(
                                             d1Compression,
                                             d1FileType,
                                             effectivePrepareSlot,
-                                            if (isWallpaperZMode) config.photoPosition else null,
-                                            wpColor
+                                            if (isWallpaperZMode) config.wallpaperGridLocation else null,
+                                            wpColor,
+                                            if (config.wallpaperHideWidget) 1 else 0,
+                                            config.wallpaperWidgetType
                                         )
                                     }
                                 }
@@ -1684,7 +1813,7 @@ fun WatchFaceScreen(
                                 pendingUnsafeFile = null
                                 val slot = selectedTargetSlot.ifBlank { installedDials.lastOrNull()?.name.orEmpty() }
                                 actionMessage = "Sending unverified $fileName (${bytes.size} B)..." to false
-                                onFlashBytes?.invoke(fileName, bytes, slot, sendD1SetFileInfo, d1Compression, d1FileType, effectivePrepareSlot, null, 0xFFFFFF)
+                                onFlashBytes?.invoke(fileName, bytes, slot, sendD1SetFileInfo, d1Compression, d1FileType, effectivePrepareSlot, null, 0xFFFFFF, 0, 1)
                             }
                         ) {
                             Text("Force Send", color = AccentRed, fontWeight = FontWeight.Bold)
@@ -1860,7 +1989,7 @@ fun WatchFaceScreen(
                                         " (WARNING: ${sizeKb}KB > max=${dialListMaxSize}KB!)"
                                     } else ""
                                     actionMessage = "Flashing inspected $sendName (${sendBytes.size} B)$sizeNote..." to false
-                                    onFlashBytes?.invoke(sendName, sendBytes, slot, sendD1SetFileInfo, sendComp, d1FileType, effectivePrepareSlot, null, 0xFFFFFF)
+                                    onFlashBytes?.invoke(sendName, sendBytes, slot, sendD1SetFileInfo, sendComp, d1FileType, effectivePrepareSlot, null, 0xFFFFFF, 0, 1)
                                 }
                             ) {
                                 Text("Flash", color = AccentCyan, fontWeight = FontWeight.Bold)
@@ -1897,6 +2026,18 @@ private fun WatchBezelPreview(
 ) {
     val accent = parseComposeColor(accentHex, AccentCyan)
     Box(contentAlignment = Alignment.Center) {
+        // Subtle ambient halo tinted to the active watch face accent
+        Box(
+            modifier = Modifier
+                .size(264.dp)
+                .clip(RoundedCornerShape(48.dp))
+                .background(
+                    Brush.radialGradient(
+                        listOf(accent.copy(alpha = 0.22f), Color.Transparent)
+                    )
+                )
+        )
+
         // Metallic side crown button
         Box(
             modifier = Modifier

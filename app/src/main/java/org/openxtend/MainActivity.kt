@@ -46,7 +46,9 @@ import org.openxtend.ui.screens.WatchFaceScreen
 import org.openxtend.ui.theme.AccentCyan
 import org.openxtend.ui.theme.DarkBackground
 import org.openxtend.ui.theme.OpenXtendTheme
+import org.openxtend.ui.theme.SurfaceBorder
 import org.openxtend.ui.theme.SurfaceDark
+import org.openxtend.ui.theme.TextSecondary
 
 enum class MainTab(val title: String, val icon: ImageVector) {
     DASHBOARD("Dashboard", Icons.Default.Watch),
@@ -252,21 +254,27 @@ class MainActivity : ComponentActivity() {
 
         Scaffold(
             bottomBar = {
-                NavigationBar(
-                    containerColor = SurfaceDark
-                ) {
-                    MainTab.values().forEach { tab ->
-                        NavigationBarItem(
-                            icon = { Icon(tab.icon, contentDescription = tab.title) },
-                            label = { Text(tab.title) },
-                            selected = (currentTab == tab),
-                            onClick = { currentTab = tab },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = DarkBackground,
-                                selectedTextColor = AccentCyan,
-                                indicatorColor = AccentCyan
+                Column(modifier = Modifier.background(SurfaceDark)) {
+                    HorizontalDivider(color = SurfaceBorder, thickness = 1.dp)
+                    NavigationBar(
+                        containerColor = SurfaceDark,
+                        tonalElevation = 0.dp
+                    ) {
+                        MainTab.values().forEach { tab ->
+                            NavigationBarItem(
+                                icon = { Icon(tab.icon, contentDescription = tab.title) },
+                                label = { Text(tab.title, maxLines = 1) },
+                                selected = (currentTab == tab),
+                                onClick = { currentTab = tab },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = AccentCyan,
+                                    selectedTextColor = AccentCyan,
+                                    unselectedIconColor = TextSecondary,
+                                    unselectedTextColor = TextSecondary,
+                                    indicatorColor = AccentCyan.copy(alpha = 0.14f)
+                                )
                             )
-                        )
+                        }
                     }
                 }
             }
@@ -618,11 +626,12 @@ class MainActivity : ComponentActivity() {
                         onDeleteDial = { name ->
                             boundService?.bleManager?.deleteWatchFace(name)
                         },
-                        onSetWallpaperStyle = { location, colorRgb ->
+                        onSetWallpaperStyle = { location, hideType, widgetType, colorRgb ->
                             boundService?.bleManager?.setWallpaperDialStyle(
                                 location = location,
+                                hideType = hideType,
                                 timeColor = colorRgb,
-                                widgetType = 1,
+                                widgetType = widgetType,
                                 widgetIconColor = colorRgb,
                                 widgetNumColor = colorRgb
                             )
@@ -638,7 +647,7 @@ class MainActivity : ComponentActivity() {
                                 onResult = { ok, msg -> runOnUiThread { onResult(ok, msg) } }
                             )
                         },
-                        onFlashBytes = { fileName, data, targetSlot, sendSetFileInfo, compression, fileType, prepareSlot, wallpaperLoc, wallpaperColor ->
+                        onFlashBytes = { fileName, data, targetSlot, sendSetFileInfo, compression, fileType, prepareSlot, wallpaperLoc, wallpaperColor, wallpaperHideType, wallpaperWidgetType ->
                             boundService?.bleManager?.flashWatchFace(
                                 fileName = fileName,
                                 data = data,
@@ -648,7 +657,9 @@ class MainActivity : ComponentActivity() {
                                 compression = compression,
                                 fileType = fileType,
                                 wallpaperLocation = wallpaperLoc,
-                                wallpaperTimeColor = wallpaperColor
+                                wallpaperTimeColor = wallpaperColor,
+                                wallpaperHideType = wallpaperHideType,
+                                wallpaperWidgetType = wallpaperWidgetType
                             )
                         },
                         onCancelFlash = {

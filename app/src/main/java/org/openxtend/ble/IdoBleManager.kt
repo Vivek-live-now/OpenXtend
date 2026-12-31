@@ -1750,7 +1750,7 @@ class IdoBleManager(private val context: Context) {
      * (`IDOV3SetWallpaperDialStyle`). Useful right after flashing `wallpaper.z` (`3rd slot`).
      */
     fun setWallpaperDialStyle(
-        location: Int = 0,
+        location: Int = 8,
         hideType: Int = 0,
         timeColor: Int = 0xFFFFFF,
         widgetType: Int = 1,
@@ -1801,7 +1801,9 @@ class IdoBleManager(private val context: Context) {
         compression: Int = 0x02,
         fileType: Int = 0xFF,
         wallpaperLocation: Int? = null,
-        wallpaperTimeColor: Int = 0xFFFFFF
+        wallpaperTimeColor: Int = 0xFFFFFF,
+        wallpaperHideType: Int = 0,
+        wallpaperWidgetType: Int = 1
     ) {
         scope.launch {
             stopKeepAlive()
@@ -1839,16 +1841,27 @@ class IdoBleManager(private val context: Context) {
                 if (verified && _connectionStatus.value == ConnectionStatus.CONNECTED) {
                     if (isWallpaperZ && wallpaperLocation != null) {
                         delay(250)
-                        val styleFrame = IdoV3Protocol.buildSetWallpaperDialStyle(
-                            seq = nextV3Seq(),
-                            operate = 1,
-                            location = wallpaperLocation,
-                            timeColor = wallpaperTimeColor,
-                            widgetType = 1,
-                            widgetIconColor = wallpaperTimeColor,
-                            widgetNumColor = wallpaperTimeColor
-                        )
-                        writeNormalSuspended(styleFrame)
+                        val wpDeferred = CompletableDeferred<WallpaperDialStyleResult?>()
+                        pendingWallpaperStyleAck = wpDeferred
+                        try {
+                            val styleFrame = IdoV3Protocol.buildSetWallpaperDialStyle(
+                                seq = nextV3Seq(),
+                                operate = 1,
+                                location = wallpaperLocation,
+                                hideType = wallpaperHideType,
+                                timeColor = wallpaperTimeColor,
+                                widgetType = wallpaperWidgetType,
+                                widgetIconColor = wallpaperTimeColor,
+                                widgetNumColor = wallpaperTimeColor
+                            )
+                            writeNormalSuspended(styleFrame)
+                            val wpReply = withTimeoutOrNull(3500L) { wpDeferred.await() }
+                            if (wpReply != null && wpReply.isSuccess) {
+                                onStatusMessage?.invoke("Wallpaper style applied (loc=${wpReply.location}, w=${wpReply.widgetType})")
+                            }
+                        } finally {
+                            if (pendingWallpaperStyleAck === wpDeferred) pendingWallpaperStyleAck = null
+                        }
                     }
                     delay(500)
                     fetchWatchFaces()

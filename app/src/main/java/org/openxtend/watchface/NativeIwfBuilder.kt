@@ -973,7 +973,7 @@ object NativeIwfBuilder {
                 extraEntries.add("cat_$frame" to encodeRawImage(animW, animH, bitmapToArgb(fBmp), forceOpaque = false))
                 fBmp.recycle()
             }
-            items.add("""{"widget":"custom","type":"anima","x":64,"y":154,"w":$animW,"h":$animH,"time":550,"turn":1,"animatype":"normal","animaicon":"cat","frame":4,"animabpp":16,"animaformat":"bmp"}""")
+            items.add("""{"widget":"custom","type":"anima","x":64,"y":154,"w":$animW,"h":$animH,"time":550,"turn":0,"animatype":"normal","animaicon":"cat","frame":4,"animabpp":16,"animaformat":"bmp"}""")
         }
 
         // Experimental 4-frame Saiyan power-up transformation sprite ('anima')
@@ -990,7 +990,7 @@ object NativeIwfBuilder {
                 extraEntries.add("ki_$frame" to encodeRawImage(animW, animH, bitmapToArgb(fBmp), forceOpaque = false))
                 fBmp.recycle()
             }
-            items.add("""{"widget":"custom","type":"anima","x":140,"y":74,"w":$animW,"h":$animH,"time":480,"turn":1,"animatype":"normal","animaicon":"ki","frame":4,"animabpp":16,"animaformat":"bmp"}""")
+            items.add("""{"widget":"custom","type":"anima","x":140,"y":74,"w":$animW,"h":$animH,"time":480,"turn":0,"animatype":"normal","animaicon":"ki","frame":4,"animabpp":16,"animaformat":"bmp"}""")
         }
 
         val iwfJson =

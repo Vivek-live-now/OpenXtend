@@ -80,18 +80,29 @@ fun DashboardScreen(
                 }
 
                 Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = chipColor.copy(alpha = 0.15f),
-                    border = CardDefaults.outlinedCardBorder().copy(brush = androidx.compose.ui.graphics.SolidColor(chipColor))
+                    shape = RoundedCornerShape(20.dp),
+                    color = chipColor.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, chipColor.copy(alpha = 0.7f))
                 ) {
-                    Text(
-                        text = text,
-                        color = chipColor,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(chipColor)
+                        )
+                        Text(
+                            text = text,
+                            color = chipColor,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
                 }
             }
         }

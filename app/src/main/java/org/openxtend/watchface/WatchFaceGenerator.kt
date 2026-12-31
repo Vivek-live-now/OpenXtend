@@ -825,97 +825,83 @@ object WatchFaceGenerator {
         tempC: Int,
         customPhoto: Bitmap?
     ) {
-        val showCal = WatchFaceWidget.CALORIES in config.enabledWidgets
-        val showWx = !showCal && WatchFaceWidget.WEATHER in config.enabledWidgets
-        val showDist = !showCal && !showWx && WatchFaceWidget.DISTANCE in config.enabledWidgets
-        val art = Bitmap.createBitmap(NativeIwfBuilder.ID206_WIDTH, NativeIwfBuilder.ID206_HEIGHT, Bitmap.Config.ARGB_8888)
-        val artCanvas = Canvas(art)
-        NativeIwfBuilder.drawPhotoWallpaperArtwork(
-            canvas = artCanvas,
-            width = NativeIwfBuilder.ID206_WIDTH,
-            height = NativeIwfBuilder.ID206_HEIGHT,
-            primary = primary,
-            secondary = secondary,
-            bgTop = parseColorSafe(config.bgTopHex, Color.rgb(16, 32, 58)),
-            bgBottom = parseColorSafe(config.bgBottomHex, Color.rgb(7, 9, 18)),
-            label = label.ifBlank { "MOMENT" },
-            customPhoto = customPhoto,
-            photoPosition = config.photoPosition,
-            showSteps = WatchFaceWidget.STEPS in config.enabledWidgets,
-            showHr = WatchFaceWidget.HEART_RATE in config.enabledWidgets,
-            showBattery = WatchFaceWidget.BATTERY in config.enabledWidgets,
-            showWeather = showWx,
-            showCalories = showCal,
-            showDistance = showDist
-        )
-        canvas.drawBitmap(art, null, RectF(0f, 0f, size.toFloat(), size.toFloat()), null)
-        art.recycle()
-
-        val sx = size / NativeIwfBuilder.ID206_WIDTH.toFloat()
-        val sy = size / NativeIwfBuilder.ID206_HEIGHT.toFloat()
-        val bold = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-        val pillTop = when (config.photoPosition) {
-            1 -> 98f
-            2 -> 154f
-            else -> 40f
+        // Render exact 240x280 cropped photo background (matches real single-RAW wallpaper.z on fw 15)
+        if (customPhoto != null) {
+            val cropped = NativeIwfBuilder.cropPhotoTo240x280(customPhoto)
+            canvas.drawBitmap(cropped, null, RectF(0f, 0f, size.toFloat(), size.toFloat()), Paint(Paint.FILTER_BITMAP_FLAG))
+            if (cropped !== customPhoto) cropped.recycle()
+        } else {
+            val bgGrad = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    0f, 0f, 0f, size.toFloat(),
+                    parseColorSafe(config.bgTopHex, Color.rgb(16, 32, 58)),
+                    parseColorSafe(config.bgBottomHex, Color.rgb(7, 9, 18)),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawRect(0f, 0f, size.toFloat(), size.toFloat(), bgGrad)
+            val subtle = textPaint(10f * s, withAlpha(secondary, 110), Typeface.MONOSPACE, true).apply {
+                textAlign = Paint.Align.CENTER
+            }
+            canvas.drawText(label.ifBlank { "PICK PHOTO" }, size / 2f, size * 0.50f, subtle)
         }
 
-        if (WatchFaceWidget.DATE in config.enabledWidgets) {
-            canvas.drawText(
-                dateText.take(10),
-                18f * sx,
-                29f * sy,
-                textPaint(10f * s, Color.rgb(245, 248, 255), bold, true).apply { textAlign = Paint.Align.LEFT }
-            )
+        // Overlay firmware-faithful V3 0x0032 time + sub-widget at the chosen 3x3 grid location (1..9, 55)
+        val loc = config.wallpaperGridLocation
+        val isVertical = (loc == 55)
+        val col = if (isVertical) 1 else ((loc - 1).coerceIn(0, 8) % 3) // 0=left, 1=center, 2=right
+        val row = if (isVertical) 1 else ((loc - 1).coerceIn(0, 8) / 3) // 0=top, 1=mid, 2=bottom
+        val align = when (col) {
+            0 -> Paint.Align.LEFT
+            2 -> Paint.Align.RIGHT
+            else -> Paint.Align.CENTER
         }
-        if (WatchFaceWidget.BATTERY in config.enabledWidgets) {
-            canvas.drawText(
-                "$battery%",
-                214f * sx,
-                29f * sy,
-                textPaint(10f * s, primary, bold, true).apply { textAlign = Paint.Align.RIGHT }
-            )
+        val anchorX = when (col) {
+            0 -> 18f * s
+            2 -> size - 18f * s
+            else -> size / 2f
         }
-        val hourP = textPaint(44f * s, primary, bold, true).apply {
-            textAlign = Paint.Align.RIGHT
-            setShadowLayer(4f * s, 1.5f * s, 2.5f * s, Color.rgb(8, 10, 18))
+        val bold = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        val timeText = "$hourText:$minText"
+        val widgetText = when (config.wallpaperWidgetType) {
+            2 -> "$steps STP"
+            3 -> String.format(Locale.US, "%.1f KM", steps * 0.0007f)
+            4 -> "${(steps * 0.04f).toInt()} KCAL"
+            5 -> "♥ $heartRate"
+            6 -> "$battery%"
+            else -> dateText.take(6) // e.g. "THU 31"
         }
-        val minP = textPaint(44f * s, secondary, bold, true).apply {
-            textAlign = Paint.Align.LEFT
-            setShadowLayer(4f * s, 1.5f * s, 2.5f * s, Color.rgb(8, 10, 18))
+
+        val timePaint = textPaint((if (isVertical) 46f else 36f) * s, primary, bold, true).apply {
+            textAlign = align
+            setShadowLayer(4f * s, 1f * s, 1.5f * s, Color.argb(185, 0, 0, 0))
         }
-        canvas.drawText(hourText, 97f * sx, (pillTop + 53f) * sy, hourP)
-        canvas.drawText(minText, 110f * sx, (pillTop + 53f) * sy, minP)
-        if (config.showSeconds) {
-            canvas.drawText(
-                secText,
-                206f * sx,
-                (pillTop + 50f) * sy,
-                textPaint(15f * s, primary, bold, true).apply { textAlign = Paint.Align.CENTER }
-            )
+        val subPaint = textPaint(15f * s, primary, bold, true).apply {
+            textAlign = align
+            setShadowLayer(3f * s, 1f * s, 1f * s, Color.argb(185, 0, 0, 0))
         }
-        if (!config.is24Hour) {
-            canvas.drawText(
-                amPm,
-                206f * sx,
-                (pillTop + 23f) * sy,
-                textPaint(10f * s, Color.rgb(235, 245, 255), bold, true).apply { textAlign = Paint.Align.CENTER }
-            )
+
+        if (isVertical) {
+            val midY = size / 2f
+            canvas.drawText(hourText, anchorX, midY - 6f * s, timePaint)
+            canvas.drawText(minText, anchorX, midY + 42f * s, timePaint)
+            if (!config.wallpaperHideWidget) {
+                canvas.drawText(widgetText, anchorX, midY + 66f * s, subPaint)
+            }
+        } else {
+            val baseSubY = when (row) {
+                0 -> 36f * s
+                1 -> size / 2f - 10f * s
+                else -> size - 58f * s
+            }
+            val baseTimeY = baseSubY + 38f * s
+            if (!config.wallpaperHideWidget) {
+                canvas.drawText(widgetText, anchorX, baseSubY, subPaint)
+            }
+            canvas.drawText(timeText, anchorX, baseTimeY, timePaint)
         }
-        val stripP = textPaint(11f * s, Color.rgb(245, 250, 255), bold, true).apply {
-            textAlign = Paint.Align.LEFT
-        }
-        if (WatchFaceWidget.STEPS in config.enabledWidgets) {
-            canvas.drawText(steps.toString(), 38f * sx, 251f * sy, stripP)
-        }
-        if (WatchFaceWidget.HEART_RATE in config.enabledWidgets) {
-            canvas.drawText(heartRate.toString(), 114f * sx, 251f * sy, stripP)
-        }
-        when {
-            showCal -> canvas.drawText("${(steps * 0.04f).toInt()}", 186f * sx, 251f * sy, stripP)
-            showWx -> canvas.drawText("${tempC}°", 188f * sx, 251f * sy, stripP)
-            showDist -> canvas.drawText(String.format(Locale.US, "%.1f", steps * 0.0007f), 184f * sx, 251f * sy, stripP)
-        }
+        @Suppress("UNUSED_VARIABLE")
+        val unused = secText + amPm + tempC
     }
 
     private fun drawSaiyanAura(
