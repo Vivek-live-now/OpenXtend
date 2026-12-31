@@ -77,8 +77,11 @@ object WatchFaceMotionStudio {
             maskFilter = BlurMaskFilter(radius, BlurMaskFilter.Blur.NORMAL)
         }
 
+    /** Max safe square rotary sprite px on boAt Xtend (ID206 fw 15): 160x160 => 51,200B RGB + 12,800B alpha = 64,016B (< UINT16_MAX 65,535!). */
+    const val SAFE_ROTARY_MAX_PX = 160
+
     /**
-     * Clamp ultra-low blur alpha (`< 28 -> 0`) so Realtek RTL8762D rotated sprites
+     * Clamp ultra-low blur alpha (`< 32 -> 0`) so Realtek RTL8762D rotated sprites
      * stay crisp without dark speckling artifacts.
      */
     private fun sanitizeAlphaForRtl(bmp: Bitmap) {
@@ -88,7 +91,7 @@ object WatchFaceMotionStudio {
         bmp.getPixels(px, 0, w, 0, 0, w, h)
         for (i in px.indices) {
             val a = (px[i] ushr 24) and 0xFF
-            if (a in 1..27) px[i] = 0
+            if (a in 1..31) px[i] = 0
         }
         bmp.setPixels(px, 0, w, 0, 0, w, h)
     }
@@ -345,7 +348,7 @@ object WatchFaceMotionStudio {
         secondaryColor: Int,
         glow: Boolean = true
     ): Bitmap {
-        val s = sizePx.coerceIn(60, 240)
+        val s = sizePx.coerceIn(60, SAFE_ROTARY_MAX_PX)
         val bmp = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
         clearTransparent(bmp)
         val c = Canvas(bmp)
@@ -583,9 +586,37 @@ object WatchFaceMotionStudio {
         )
 
         if (maskLeftDigit && !useExperimentalSecondLo) {
+            val maskX = (posX - s).coerceIn(-120, 240)
+            val maskY = posY.coerceIn(-40, 276)
             val maskKey = "anim_mask_${s}.png"
             val maskBmp = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
-            Canvas(maskBmp).drawColor(maskColor)
+            val maskCanvas = Canvas(maskBmp)
+            // Seamless camouflage: crop the exact background region behind the tens digit when available!
+            val bgName = (root["bkground"] as? String).orEmpty()
+            val bgBytes = if (bgName.isBlank()) null else project.rootImages.entries.firstOrNull {
+                it.key.equals(bgName, ignoreCase = true) ||
+                    IwfContainerCodec.stripCloudDialSuffix(it.key).equals(IwfContainerCodec.stripCloudDialSuffix(bgName), ignoreCase = true)
+            }?.value
+            val bgBmp = bgBytes?.let { WatchFaceAssetStudio.decodePng(it) }
+            if (bgBmp != null) {
+                val scaledBg = if (bgBmp.width != 240 || bgBmp.height != 280) {
+                    Bitmap.createScaledBitmap(bgBmp, 240, 280, true).also { if (it !== bgBmp) bgBmp.recycle() }
+                } else bgBmp
+                val sx0 = maskX.coerceIn(0, 239)
+                val sy0 = maskY.coerceIn(0, 279)
+                val sx1 = (maskX + s).coerceIn(sx0 + 1, 240)
+                val sy1 = (maskY + s).coerceIn(sy0 + 1, 280)
+                maskCanvas.drawColor(maskColor)
+                maskCanvas.drawBitmap(
+                    scaledBg,
+                    android.graphics.Rect(sx0, sy0, sx1, sy1),
+                    RectF((sx0 - maskX).toFloat(), (sy0 - maskY).toFloat(), (sx1 - maskX).toFloat(), (sy1 - maskY).toFloat()),
+                    null
+                )
+                scaledBg.recycle()
+            } else {
+                maskCanvas.drawColor(maskColor)
+            }
             nextRoots[maskKey] = WatchFaceAssetStudio.bitmapToPng(maskBmp)
             maskBmp.recycle()
             items.add(
@@ -593,8 +624,8 @@ object WatchFaceMotionStudio {
                     "widget" to "custom",
                     "type" to "icon",
                     "bg" to maskKey,
-                    "x" to (posX - s).coerceIn(-120, 240),
-                    "y" to posY.coerceIn(-40, 276),
+                    "x" to maskX,
+                    "y" to maskY,
                     "w" to s,
                     "h" to s
                 )
@@ -636,7 +667,7 @@ object WatchFaceMotionStudio {
         @Suppress("UNCHECKED_CAST")
         val items = (root["item"] as? MutableList<Any?>) ?: mutableListOf<Any?>().also { root["item"] = it }
 
-        val s = sizePx.coerceIn(60, 240)
+        val s = sizePx.coerceIn(60, SAFE_ROTARY_MAX_PX)
         val bmp = renderRotarySprite(preset, s, primaryColor, secondaryColor, glow)
         val bytes = WatchFaceAssetStudio.bitmapToPng(bmp)
         bmp.recycle()

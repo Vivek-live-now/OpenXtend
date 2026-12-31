@@ -768,7 +768,7 @@ fun ControlsScreen(
                 }
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "OpenXtend v3.3.0 Motion & Fonts • 100% Local & Open Source",
+                    text = "OpenXtend v3.3.1 Motion Fix • 100% Local & Open Source",
                     color = AppTheme.colors.textSecondary,
                     fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace

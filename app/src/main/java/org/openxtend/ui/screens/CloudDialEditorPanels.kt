@@ -156,7 +156,7 @@ internal data class MotionEditorDraft(
     val maskColor: Int = 0xFF000000.toInt(),
     val useExperimentalSecondLo: Boolean = false,
     val rotaryPreset: RotarySpritePreset = RotarySpritePreset.ARC_TURBINE,
-    val rotarySizePx: Int = 186,
+    val rotarySizePx: Int = 152,
     val anchorX: Int = 120,
     val anchorY: Int = 140,
     val primaryColor: Int = 0xFF22D3EE.toInt(),
@@ -1854,8 +1854,8 @@ internal fun EditorMotionTab(
                 }
                 Spacer(Modifier.height(6.dp))
             }
-            Text("Diameter: ${draft.rotarySizePx}px", color = colors.textSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
-            Slider(value = draft.rotarySizePx.toFloat(), onValueChange = { onDraftChange(draft.copy(rotarySizePx = it.roundToInt())) }, valueRange = 64f..240f)
+            Text("Diameter: ${draft.rotarySizePx}px (fw15 safe ≤160px • avoids u16 alpha wrap)", color = colors.textSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+            Slider(value = draft.rotarySizePx.toFloat().coerceAtMost(160f), onValueChange = { onDraftChange(draft.copy(rotarySizePx = it.roundToInt().coerceAtMost(160))) }, valueRange = 64f..160f)
             Text("Spin Center Anchor: (${draft.anchorX}, ${draft.anchorY})", color = colors.textSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
             Slider(value = draft.anchorX.toFloat(), onValueChange = { onDraftChange(draft.copy(anchorX = it.roundToInt())) }, valueRange = 40f..200f)
             Slider(value = draft.anchorY.toFloat(), onValueChange = { onDraftChange(draft.copy(anchorY = it.roundToInt())) }, valueRange = 40f..240f)
@@ -1956,18 +1956,18 @@ internal fun EditorMotionTab(
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Mask left (tens) digit", color = colors.textPrimary, fontSize = 11.5.sp)
-                    Text("Hides duplicate 0..5 sprite using a solid patch", color = colors.textSecondary, fontSize = 9.5.sp)
+                    Text("Auto-mask left (tens) digit", color = colors.textPrimary, fontSize = 11.5.sp)
+                    Text("Crops matching BG patch to hide duplicate 0..5 sprite", color = colors.textSecondary, fontSize = 9.5.sp)
                 }
                 Switch(checked = draft.maskLeftDigit, onCheckedChange = { onDraftChange(draft.copy(maskLeftDigit = it)) })
             }
             if (draft.maskLeftDigit && !draft.useExperimentalSecondLo) {
-                StudioColorRow("Mask Patch Color", draft.maskColor) { onDraftChange(draft.copy(maskColor = it)) }
+                StudioColorRow("Fallback Mask Color", draft.maskColor) { onDraftChange(draft.copy(maskColor = it)) }
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Experimental: secondlo probe", color = colors.textPrimary, fontSize = 11.5.sp)
-                    Text("Tests native single-digit 0..9 on fw 15 (no mask)", color = colors.textSecondary, fontSize = 9.5.sp)
+                    Text("Experimental: secondlo", color = colors.textPrimary, fontSize = 11.5.sp)
+                    Text("Skipped on boAt Xtend fw 15 (keep OFF for Xtend)", color = colors.textSecondary, fontSize = 9.5.sp)
                 }
                 Switch(checked = draft.useExperimentalSecondLo, onCheckedChange = { onDraftChange(draft.copy(useExperimentalSecondLo = it)) })
             }
