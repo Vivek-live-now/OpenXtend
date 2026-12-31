@@ -201,10 +201,11 @@ class IwfContainerCodecTest {
         assertEquals(0x00, bgr565[16].toInt() and 0xFF)
         assertEquals(0x1F, bgr565[17].toInt() and 0xFF)
 
-        // 3. RGB222 (0x02) — 1 byte per pixel + alpha plane because last pixel alpha=0x80
+        // 3. RGB222 (0x02) — opaque 1 byte per pixel
         val rgb222 = NativeIwfBuilder.encodeRawImage(2, 2, pixels, formatByte = NativeIwfBuilder.FORMAT_RGB222)
         assertEquals(0x02, rgb222[8].toInt() and 0xFF)
-        assertEquals(16 + 4 + 2, rgb222.size)
+        assertEquals(0x00, rgb222[9].toInt() and 0xFF)
+        assertEquals(16 + 4, rgb222.size)
 
         // 4. ARGB888 (0x88) — 4 bytes per pixel
         val argb888 = NativeIwfBuilder.encodeRawImage(2, 2, pixels, formatByte = NativeIwfBuilder.FORMAT_ARGB888)
