@@ -402,6 +402,7 @@ object NativeIwfBuilder {
             WatchFaceStyle.ANALOG_CLASSIC -> buildNativeAnalogFromConfig(
                 config = config,
                 blockSize = blockSize,
+                customPhoto = customPhoto,
                 previewWidth = previewWidth,
                 previewHeight = previewHeight,
                 previewFileName = previewFileName,
@@ -1099,6 +1100,7 @@ object NativeIwfBuilder {
     private fun buildNativeAnalogFromConfig(
         config: WatchFaceConfig,
         blockSize: Int,
+        customPhoto: Bitmap? = null,
         previewWidth: Int = PREVIEW_WIDTH,
         previewHeight: Int = PREVIEW_HEIGHT,
         previewFileName: String = "preview.png",
@@ -1131,34 +1133,18 @@ object NativeIwfBuilder {
 
         val bgBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bgBmp)
-        drawBgGradient(canvas, w, h, bgTop, bgBottom)
+        if (customPhoto != null) {
+            val cropped = cropPhotoTo240x280(customPhoto)
+            canvas.drawBitmap(cropped, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG))
+            if (cropped !== customPhoto) cropped.recycle()
+            val dimA = (config.analogBgDim.coerceIn(0f, 0.85f) * 255).toInt()
+            if (dimA > 0) canvas.drawColor(Color.argb(dimA, 0, 0, 0))
+        } else {
+            drawBgGradient(canvas, w, h, bgTop, bgBottom)
+        }
 
-        val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 2f
-            color = withAlpha(primary, 120)
-        }
-        canvas.drawCircle(cx, cy, 102f, ringPaint)
-
-        // 12 hour markers
-        val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            strokeCap = Paint.Cap.ROUND
-        }
-        for (i in 0 until 12) {
-            val angle = Math.toRadians((i * 30 - 90).toDouble())
-            val major = i % 3 == 0
-            val rOuter = 96f
-            val rInner = if (major) 80f else 87f
-            tickPaint.strokeWidth = if (major) 3.5f else 2f
-            tickPaint.color = if (major) primary else secondary
-            canvas.drawLine(
-                (cx + cos(angle) * rInner).toFloat(),
-                (cy + sin(angle) * rInner).toFloat(),
-                (cx + cos(angle) * rOuter).toFloat(),
-                (cy + sin(angle) * rOuter).toFloat(),
-                tickPaint
-            )
-        }
+        val dialStyle = AnalogDialStyle.entries.firstOrNull { it.id == config.analogDialStyleId } ?: AnalogDialStyle.MINIMAL_TICKS
+        WatchFaceAssetStudio.renderAnalogDialOverlay(canvas, w, h, dialStyle, primary, secondary)
 
         val label = config.customLabel.trim().take(12).uppercase().ifBlank { "OPENXTEND" }
         canvas.drawText(label, cx, cy - 44f, labelPaint(13f, primary, boldMono, 0.08f))
@@ -1260,14 +1246,22 @@ object NativeIwfBuilder {
             items.add("""{"widget":"custom","type":"distance","x":186,"y":248,"w":44,"h":$smH,"fgcolor":"0xFFFFFFFF","fgrender":"0x0","align":"left","metricinch":1,"font":"num_dist","fontnum":11}""")
         }
 
-        // Hand sprites (even widths for clean 4bpp alpha packing)
-        val hourBmp = renderHandBitmap(16, 76, 8f, 62f, 7f, secondary, primary)
-        val minBmp = renderHandBitmap(14, 102, 7f, 88f, 5f, primary, secondary)
-        val secBmp = if (config.showSeconds) {
-            renderSecondHandBitmap(10, 120, 5f, 96f, Color.rgb(255, 82, 82))
+        // Hand sprites rendered via WatchFaceAssetStudio (7 selectable needle styles!)
+        val handStyle = AnalogHandStyle.entries.firstOrNull { it.id == config.analogHandStyleId } ?: AnalogHandStyle.DAUPHINE
+        val secStyle = if (handStyle == AnalogHandStyle.BATON) AnalogHandStyle.LOLLIPOP else handStyle
+        val hAsset = WatchFaceAssetStudio.renderAnalogHand(false, handStyle, 58, 12, 7.5f, secondary, Color.WHITE, primary)
+        val mAsset = WatchFaceAssetStudio.renderAnalogHand(false, handStyle, 84, 14, 5.5f, primary, Color.WHITE, primary)
+        val hourBmp = WatchFaceAssetStudio.decodePng(hAsset.pngBytes)!!
+        val minBmp = WatchFaceAssetStudio.decodePng(mAsset.pngBytes)!!
+        val sAsset = if (config.showSeconds) {
+            WatchFaceAssetStudio.renderAnalogHand(true, secStyle, 94, 22, 2.5f, Color.rgb(255, 82, 82), Color.WHITE, primary)
         } else {
-            renderSecondHandBitmap(2, 2, 1f, 1f, Color.TRANSPARENT)
+            null
         }
+        val secBmp = sAsset?.let { WatchFaceAssetStudio.decodePng(it.pngBytes) }
+            ?: Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
+        val secPx = sAsset?.pivotX ?: 1
+        val secPy = sAsset?.pivotY ?: 1
 
         // Preview thumbnail with sample 10:10 hands + complication samples
         val previewFull = bgBmp.copy(Bitmap.Config.ARGB_8888, true)
@@ -1282,15 +1276,15 @@ object NativeIwfBuilder {
         if (showCalories) pCanvas.drawText("248", 204f, 261f, labelPaint(11f, flameOrange, boldMono, 0.02f))
         else if (showWeather) pCanvas.drawText("27°C", 206f, 261f, labelPaint(11f, sTop, boldMono, 0.02f))
         else if (showDistance) pCanvas.drawText("4.8", 204f, 261f, labelPaint(11f, distCyan, boldMono, 0.02f))
-        drawRotatedHand(pCanvas, hourBmp, 8f, 62f, cx, cy, 305f)
-        drawRotatedHand(pCanvas, minBmp, 7f, 88f, cx, cy, 60f)
+        drawRotatedHand(pCanvas, hourBmp, hAsset.pivotX.toFloat(), hAsset.pivotY.toFloat(), cx, cy, 305f)
+        drawRotatedHand(pCanvas, minBmp, mAsset.pivotX.toFloat(), mAsset.pivotY.toFloat(), cx, cy, 60f)
         if (config.showSeconds) {
-            drawRotatedHand(pCanvas, secBmp, 5f, 96f, cx, cy, 180f)
+            drawRotatedHand(pCanvas, secBmp, secPx.toFloat(), secPy.toFloat(), cx, cy, 180f)
         }
         val previewBmp = Bitmap.createScaledBitmap(previewFull, previewWidth, previewHeight, true)
         previewFull.recycle()
 
-        val watchWidget = """{"widget":"watch","type":"time","x":0,"y":0,"w":$w,"h":$h,"stepless_rotation":0,"second":"ss.png","fgcolor":"0xFFFFFFFF","seccenterx":5,"seccentery":96,"secanchorx":${w / 2},"secanchory":${h / 2},"minute":"m.png","mincenterx":7,"mincentery":88,"minanchorx":${w / 2},"minanchory":${h / 2},"hour":"h.png","hourcenterx":8,"hourcentery":62,"houranchorx":${w / 2},"houranchory":${h / 2}}"""
+        val watchWidget = """{"widget":"watch","type":"time","x":0,"y":0,"w":$w,"h":$h,"stepless_rotation":0,"second":"ss.png","fgcolor":"0xFFFFFFFF","seccenterx":$secPx,"seccentery":$secPy,"secanchorx":${w / 2},"secanchory":${h / 2},"minute":"m.png","mincenterx":${mAsset.pivotX},"mincentery":${mAsset.pivotY},"minanchorx":${w / 2},"minanchory":${h / 2},"hour":"h.png","hourcenterx":${hAsset.pivotX},"hourcentery":${hAsset.pivotY},"houranchorx":${w / 2},"houranchory":${h / 2}}"""
         items.add(watchWidget)
         val iwfJson = """{"version":$iwfVersion,"clouddialversion":3,"preview":"$previewFileName","name":"$safeName","author":"OpenXtend","description":"ID206","deviceId":"ID206","bluetooth":false,"disturb":false,"battery":$showBattery,"environment":"Production","bkground":"bg.png","item":[${items.joinToString(",")}]}"""
         val fontJson = """{"item":[${fontItems.joinToString(",")}]}"""
@@ -2147,7 +2141,6 @@ object NativeIwfBuilder {
         showDistance: Boolean
     ) {
         val w = width.toFloat()
-        val h = height.toFloat()
 
         // Deep matte charcoal background so the pastel pink beam glows sharply
         drawBgGradient(canvas, width, height, bgTop, bgBottom)

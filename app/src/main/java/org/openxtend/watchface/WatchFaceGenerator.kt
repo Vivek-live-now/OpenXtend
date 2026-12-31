@@ -101,7 +101,7 @@ object WatchFaceGenerator {
             WatchFaceStyle.ANALOG_CLASSIC -> drawAnalogClassic(
                 canvas, size, s, config, primary, secondary, muted, surfaceTint,
                 hour24, minute, second, shortDate, label,
-                safeSteps, safeHr, safeBattery, tempC
+                safeSteps, safeHr, safeBattery, tempC, customPhoto
             )
 
             WatchFaceStyle.DESIGNER_SHOWCASE -> drawDesignerShowcase(
@@ -394,53 +394,29 @@ object WatchFaceGenerator {
         steps: Int,
         heartRate: Int,
         battery: Int,
-        tempC: Int
+        tempC: Int,
+        customPhoto: Bitmap? = null
     ) {
         val cx = size / 2f
         val cy = size / 2f
-        val radius = 104f * s
 
-        // Outer dial ring
-        val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 1.6f * s
-            color = withAlpha(primary, 90)
+        if (customPhoto != null) {
+            val scale = maxOf(size.toFloat() / customPhoto.width, size.toFloat() / customPhoto.height)
+            val sw = (customPhoto.width * scale).toInt().coerceAtLeast(size)
+            val sh = (customPhoto.height * scale).toInt().coerceAtLeast(size)
+            val scaled = Bitmap.createScaledBitmap(customPhoto, sw, sh, true)
+            val x = ((sw - size) / 2).coerceAtLeast(0)
+            val y = ((sh - size) / 2).coerceAtLeast(0)
+            val cropped = Bitmap.createBitmap(scaled, x, y, size, size)
+            canvas.drawBitmap(cropped, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG))
+            if (cropped !== scaled) cropped.recycle()
+            if (scaled !== customPhoto) scaled.recycle()
+            val dimA = (config.analogBgDim.coerceIn(0f, 0.85f) * 255).toInt()
+            if (dimA > 0) canvas.drawColor(Color.argb(dimA, 0, 0, 0))
         }
-        canvas.drawCircle(cx, cy, radius, ringPaint)
 
-        // 60 minute ticks + 12 major hour ticks
-        val minorTickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = withAlpha(muted, 130)
-            strokeWidth = 1.2f * s
-            strokeCap = Paint.Cap.ROUND
-        }
-        val majorTickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = primary
-            strokeWidth = 2.8f * s
-            strokeCap = Paint.Cap.ROUND
-        }
-        for (i in 0 until 60) {
-            val angle = Math.toRadians(i * 6.0 - 90.0)
-            val isMajor = i % 5 == 0
-            val isQuarter = i % 15 == 0
-            val innerR = when {
-                isQuarter -> radius - 14f * s
-                isMajor -> radius - 10f * s
-                else -> radius - 5f * s
-            }
-            val outerR = radius - 1.5f * s
-            val paint = if (isMajor) majorTickPaint.apply {
-                color = if (isQuarter) secondary else primary
-                strokeWidth = if (isQuarter) 3.2f * s else 2.4f * s
-            } else minorTickPaint
-            canvas.drawLine(
-                (cx + cos(angle) * innerR).toFloat(),
-                (cy + sin(angle) * innerR).toFloat(),
-                (cx + cos(angle) * outerR).toFloat(),
-                (cy + sin(angle) * outerR).toFloat(),
-                paint
-            )
-        }
+        val dialStyle = AnalogDialStyle.entries.firstOrNull { it.id == config.analogDialStyleId } ?: AnalogDialStyle.MINIMAL_TICKS
+        WatchFaceAssetStudio.renderAnalogDialOverlay(canvas, size, size, dialStyle, primary, secondary)
 
         // Subtle label below 12 o'clock
         if (label.isNotEmpty()) {
@@ -483,35 +459,45 @@ object WatchFaceGenerator {
             canvas.drawText(subItems.joinToString(" · "), cx, cy + 56f * s, subPaint)
         }
 
-        // Hands
-        val hourAngle = ((hour24 % 12) + minute / 60.0) * 30.0 - 90.0
-        val minAngle = (minute + second / 60.0) * 6.0 - 90.0
-        val secAngle = second * 6.0 - 90.0
+        // Hands rendered via WatchFaceAssetStudio (matching compiled .iwf!)
+        val handStyle = AnalogHandStyle.entries.firstOrNull { it.id == config.analogHandStyleId } ?: AnalogHandStyle.DAUPHINE
+        val secStyle = if (handStyle == AnalogHandStyle.BATON) AnalogHandStyle.LOLLIPOP else handStyle
+        val hourAngleDeg = ((hour24 % 12) + minute / 60f) * 30f
+        val minAngleDeg = (minute + second / 60f) * 6f
+        val secAngleDeg = second * 6f
 
-        drawHand(canvas, cx, cy, hourAngle, 52f * s, 6f * s, primary)
-        drawHand(canvas, cx, cy, minAngle, 76f * s, 3.8f * s, primary)
-
-        // Subtle inner cutout line on hour/min hands for precision feel
-        drawHand(canvas, cx, cy, hourAngle, 44f * s, 1.5f * s, Color.BLACK)
-        drawHand(canvas, cx, cy, minAngle, 66f * s, 1.0f * s, Color.BLACK)
-
-        if (config.showSeconds) {
-            val rad = secAngle * PI / 180.0
-            val tailX = (cx - cos(rad) * 18f * s).toFloat()
-            val tailY = (cy - sin(rad) * 18f * s).toFloat()
-            val tipX = (cx + cos(rad) * 86f * s).toFloat()
-            val tipY = (cy + sin(rad) * 86f * s).toFloat()
-            val secPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = secondary
-                strokeWidth = 1.8f * s
-                strokeCap = Paint.Cap.ROUND
+        val hAsset = WatchFaceAssetStudio.renderAnalogHand(false, handStyle, (52f * s).toInt().coerceAtLeast(18), (11f * s).toInt(), 6.8f * s, secondary, Color.WHITE, primary)
+        val mAsset = WatchFaceAssetStudio.renderAnalogHand(false, handStyle, (74f * s).toInt().coerceAtLeast(24), (13f * s).toInt(), 5.0f * s, primary, Color.WHITE, primary)
+        WatchFaceAssetStudio.decodePng(hAsset.pngBytes)?.let { bmp ->
+            val m = android.graphics.Matrix().apply {
+                postTranslate(-hAsset.pivotX.toFloat(), -hAsset.pivotY.toFloat())
+                postRotate(hourAngleDeg)
+                postTranslate(cx, cy)
             }
-            canvas.drawLine(tailX, tailY, tipX, tipY, secPaint)
+            canvas.drawBitmap(bmp, m, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+            bmp.recycle()
         }
-
-        // Center cap
-        canvas.drawCircle(cx, cy, 5.5f * s, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = secondary })
-        canvas.drawCircle(cx, cy, 2.5f * s, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK })
+        WatchFaceAssetStudio.decodePng(mAsset.pngBytes)?.let { bmp ->
+            val m = android.graphics.Matrix().apply {
+                postTranslate(-mAsset.pivotX.toFloat(), -mAsset.pivotY.toFloat())
+                postRotate(minAngleDeg)
+                postTranslate(cx, cy)
+            }
+            canvas.drawBitmap(bmp, m, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+            bmp.recycle()
+        }
+        if (config.showSeconds) {
+            val sAsset = WatchFaceAssetStudio.renderAnalogHand(true, secStyle, (84f * s).toInt().coerceAtLeast(28), (18f * s).toInt(), 2.2f * s, Color.rgb(255, 82, 82), Color.WHITE, primary)
+            WatchFaceAssetStudio.decodePng(sAsset.pngBytes)?.let { bmp ->
+                val m = android.graphics.Matrix().apply {
+                    postTranslate(-sAsset.pivotX.toFloat(), -sAsset.pivotY.toFloat())
+                    postRotate(secAngleDeg)
+                    postTranslate(cx, cy)
+                }
+                canvas.drawBitmap(bmp, m, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+                bmp.recycle()
+            }
+        }
     }
 
     private fun drawHudTactical(

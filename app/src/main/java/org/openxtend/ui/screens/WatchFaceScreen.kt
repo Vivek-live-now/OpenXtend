@@ -125,6 +125,7 @@ fun WatchFaceScreen(
     var adaptImportedToId206 by remember { mutableStateOf(true) }
     var importedPreviewBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var customPhotoBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var showFinalProjectOnHero by remember { mutableStateOf(true) }
 
     LaunchedEffect(installedDials) {
         if (installedDials.isNotEmpty() && installedDials.none { it.name == selectedTargetSlot }) {
@@ -223,12 +224,16 @@ fun WatchFaceScreen(
                     NativeIwfBuilder.cropPhotoTo240x280(decoded)
                 }
                 customPhotoBitmap = cropped
-                if (config.style != WatchFaceStyle.PHOTO_WALLPAPER) {
-                    val photoPreset = presets.firstOrNull { it.style == WatchFaceStyle.PHOTO_WALLPAPER }
-                    config = photoPreset ?: config.copy(style = WatchFaceStyle.PHOTO_WALLPAPER)
+                if (config.style == WatchFaceStyle.ANALOG_CLASSIC) {
+                    actionMessage = "Photo applied as Analog Classic background (240×280)!" to false
+                } else {
+                    if (config.style != WatchFaceStyle.PHOTO_WALLPAPER) {
+                        val photoPreset = presets.firstOrNull { it.style == WatchFaceStyle.PHOTO_WALLPAPER }
+                        config = photoPreset ?: config.copy(style = WatchFaceStyle.PHOTO_WALLPAPER)
+                    }
+                    probeNameMode = 5 // auto-select wallpaper.z (3rd slot)
+                    actionMessage = "Photo cropped to 240×280 for wallpaper.z (3rd slot)!" to false
                 }
-                probeNameMode = 5 // auto-select wallpaper.z (3rd slot)
-                actionMessage = "Photo cropped to 240×280 for wallpaper.z (3rd slot)!" to false
             } catch (e: Exception) {
                 actionMessage = "Photo load failed: ${e.message}" to true
             } finally {
@@ -317,6 +322,7 @@ fun WatchFaceScreen(
                 }
                 importedProject = parsed
                 adaptImportedToId206 = true
+                showFinalProjectOnHero = true
                 actionMessage = "Loaded VeryWatchTool project '${parsed.projectName}' (${parsed.sourceDeviceId} ${parsed.sourceWidth}×${parsed.sourceHeight}, ${parsed.widgetSummaries.size} widgets)" to false
             } catch (e: Exception) {
                 actionMessage = "Project ZIP load failed: ${e.message}" to true
@@ -376,17 +382,55 @@ fun WatchFaceScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                val heroBmp = if (showFinalProjectOnHero && importedPreviewBitmap != null) {
+                    importedPreviewBitmap!!
+                } else {
+                    previewBitmap
+                }
+                val showingFinal = showFinalProjectOnHero && importedProject != null && importedPreviewBitmap != null
                 WatchBezelPreview(
-                    bitmap = previewBitmap,
+                    bitmap = heroBmp,
                     accentHex = config.primaryColorHex
                 )
+                if (importedProject != null) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        StudioToggleChip(
+                            label = "★ Final Project",
+                            selected = showFinalProjectOnHero,
+                            accent = AppTheme.colors.secondary,
+                            onClick = { showFinalProjectOnHero = true }
+                        )
+                        StudioToggleChip(
+                            label = "Studio Preset",
+                            selected = !showFinalProjectOnHero,
+                            accent = AppTheme.colors.primary,
+                            onClick = { showFinalProjectOnHero = false }
+                        )
+                        OutlinedButton(
+                            onClick = { editorProject = importedProject },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, AppTheme.colors.primary)
+                        ) {
+                            Text("Edit", color = AppTheme.colors.primary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
                 Text(
-                    text = "${config.name.uppercase()} • ${config.style.displayName.uppercase()} • " +
-                        when {
-                            allLiveTelemetry -> "LIVE WATCH DATA"
-                            anyLiveTelemetry -> "LIVE + PREVIEW FALLBACKS"
-                            else -> "PREVIEW DATA"
-                        },
+                    text = if (showingFinal) {
+                        val proj = importedProject!!
+                        "FINAL PREVIEW: ${proj.projectName.uppercase()} • ${proj.widgetSummaries.size} LAYERS • ${proj.subFolderImages.size} FONTS"
+                    } else {
+                        "${config.name.uppercase()} • ${config.style.displayName.uppercase()} • " +
+                            when {
+                                allLiveTelemetry -> "LIVE WATCH DATA"
+                                anyLiveTelemetry -> "LIVE + PREVIEW FALLBACKS"
+                                else -> "PREVIEW DATA"
+                            }
+                    },
                     color = AppTheme.colors.textSecondary,
                     fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace,
@@ -1013,6 +1057,92 @@ fun WatchFaceScreen(
                 }
             }
 
+            if (config.style == WatchFaceStyle.ANALOG_CLASSIC) {
+                Spacer(modifier = Modifier.height(10.dp))
+                HorizontalDivider(color = AppTheme.colors.border, thickness = 1.dp)
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "ANALOG DIAL, NEEDLES & PHOTO BACKGROUND",
+                    color = AppTheme.colors.primary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { photoPickerLauncher.launch("image/*") },
+                        border = BorderStroke(1.dp, AppTheme.colors.primary),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.PhotoLibrary, contentDescription = null, tint = AppTheme.colors.primary, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (customPhotoBitmap == null) "Pick Photo BG" else "Change Photo BG",
+                            color = AppTheme.colors.primary,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    if (customPhotoBitmap != null) {
+                        OutlinedButton(
+                            onClick = { customPhotoBitmap = null },
+                            border = BorderStroke(1.dp, AppTheme.colors.border),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text("Clear", color = AppTheme.colors.textSecondary, fontSize = 11.5.sp)
+                        }
+                    }
+                }
+                if (customPhotoBitmap != null) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Photo Dim Scrim: ${(config.analogBgDim * 100).toInt()}% (keeps hands legible)",
+                        color = AppTheme.colors.textSecondary,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Slider(
+                        value = config.analogBgDim,
+                        onValueChange = { config = config.copy(analogBgDim = it) },
+                        valueRange = 0f..0.8f,
+                        colors = SliderDefaults.colors(thumbColor = AppTheme.colors.primary, activeTrackColor = AppTheme.colors.primary)
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text("Dial Face Style:", color = AppTheme.colors.textSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    AnalogDialStyle.entries.forEach { d ->
+                        FilterChip(
+                            selected = config.analogDialStyleId == d.id,
+                            onClick = { config = config.copy(analogDialStyleId = d.id) },
+                            label = { Text(d.label, fontSize = 10.sp, fontFamily = FontFamily.Monospace) }
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                Text("Needle / Hand Style:", color = AppTheme.colors.textSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    AnalogHandStyle.entries.forEach { hs ->
+                        FilterChip(
+                            selected = config.analogHandStyleId == hs.id,
+                            onClick = { config = config.copy(analogHandStyleId = hs.id) },
+                            label = { Text(hs.label, fontSize = 10.sp, fontFamily = FontFamily.Monospace) }
+                        )
+                    }
+                }
+            }
+
             if (config.style == WatchFaceStyle.PHOTO_WALLPAPER) {
                 Spacer(modifier = Modifier.height(10.dp))
                 HorizontalDivider(color = AppTheme.colors.border, thickness = 1.dp)
@@ -1435,7 +1565,10 @@ fun WatchFaceScreen(
                         )
                         Text(
                             text = "Src: ${proj.sourceDeviceId} (${proj.sourceWidth}×${proj.sourceHeight})\n" +
-                                "Widgets: ${proj.widgetSummaries.size} • Fonts: ${proj.subFolderImages.size} • Root imgs: ${proj.rootImages.size}",
+                                "Widgets: ${proj.widgetSummaries.size} • Fonts: ${proj.subFolderImages.size} • Root imgs: ${proj.rootImages.size}" +
+                                (WatchFaceAssetStudio.countUnusedAssets(proj).let { (uf, ur) ->
+                                    if (uf > 0 || ur > 0) "\nUnused: $uf font(s), $ur img(s) (auto-cleaned on flash)" else ""
+                                }),
                             color = AppTheme.colors.textSecondary,
                             fontSize = 10.5.sp,
                             fontFamily = FontFamily.Monospace
@@ -1862,6 +1995,7 @@ fun WatchFaceScreen(
                         res.fold(
                             onSuccess = { proj ->
                                 importedProject = proj
+                                showFinalProjectOnHero = true
                                 editorProject = proj
                             },
                             onFailure = { err ->

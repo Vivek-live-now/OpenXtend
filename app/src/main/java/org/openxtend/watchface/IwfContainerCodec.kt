@@ -841,6 +841,10 @@ object IwfContainerCodec {
         if ((root["compress"] as? String)?.equals("LZ4", ignoreCase = true) == true) {
             issues.add(ProjectIssue(ProjectIssueLevel.WARN, "compress=\"LZ4\" will be rewritten to ID206-safe FastLZ"))
         }
+        val (unusedFolders, unusedRoots) = WatchFaceAssetStudio.countUnusedAssets(project)
+        if (unusedFolders > 0 || unusedRoots > 0) {
+            issues.add(ProjectIssue(ProjectIssueLevel.WARN, "$unusedFolders unused font folder(s) & $unusedRoots unused root image(s) — optimize to shrink .iwf.lz"))
+        }
         if (issues.none { it.level == ProjectIssueLevel.ERROR }) {
             issues.add(0, ProjectIssue(ProjectIssueLevel.OK, "${items.size} widget(s) valid • ${project.subFolderImages.size} font folder(s) • ${project.rootImages.size} root image(s)"))
         }
@@ -1064,6 +1068,19 @@ object IwfContainerCodec {
      * Compiles an imported VeryWatchTool / CloudDialMake project ZIP into a boAt Xtend-ready
      * native `iwf\0` + `FastLz` `.iwf.lz` bundle (`RAW\0` `0x85` RGB565 BE or `102` `MONO4`).
      */
+    fun estimateCompiledLzBytes(
+        project: ImportedWatchProject,
+        adaptToId206: Boolean = true
+    ): Int {
+        val optimized = WatchFaceAssetStudio.pruneUnusedAssets(project)
+        val rawRootBytes = optimized.rootImages.values.sumOf { it.size * 3 }
+        val rawSubBytes = optimized.subFolderImages.values.sumOf { m -> m.values.sumOf { it.size * 2 } }
+        val overhead = 24_000 // preview + JSON + TOC
+        val rawEst = (rawRootBytes + rawSubBytes + overhead).coerceAtLeast(18_000)
+        // FastLZ RGB565 typically achieves ~35-50% size on ID206 faces
+        return (rawEst * 0.45f).roundToInt()
+    }
+
     fun compileProjectToNativeIwf(
         project: ImportedWatchProject,
         adaptToId206: Boolean = true,
@@ -1072,18 +1089,20 @@ object IwfContainerCodec {
         previewFileName: String = "preview.png",
         blockSize: Int = FastLz.DEFAULT_BLOCK_SIZE,
         previewFormat: Int = NativeIwfBuilder.FORMAT_ARGB565,
-        iwfVersion: Int? = null
+        iwfVersion: Int? = null,
+        pruneUnused: Boolean = true
     ): NativeIwfBundle {
-        val targetW = if (adaptToId206) NativeIwfBuilder.ID206_WIDTH else project.sourceWidth
-        val targetH = if (adaptToId206) NativeIwfBuilder.ID206_HEIGHT else project.sourceHeight
-        val sx = if (adaptToId206) targetW.toFloat() / project.sourceWidth else 1f
-        val sy = if (adaptToId206) targetH.toFloat() / project.sourceHeight else 1f
+        val projectToCompile = if (pruneUnused) WatchFaceAssetStudio.pruneUnusedAssets(project) else project
+        val targetW = if (adaptToId206) NativeIwfBuilder.ID206_WIDTH else projectToCompile.sourceWidth
+        val targetH = if (adaptToId206) NativeIwfBuilder.ID206_HEIGHT else projectToCompile.sourceHeight
+        val sx = if (adaptToId206) targetW.toFloat() / projectToCompile.sourceWidth else 1f
+        val sy = if (adaptToId206) targetH.toFloat() / projectToCompile.sourceHeight else 1f
         val handScale = min(sx, sy)
 
         val rewrittenIwf = rewriteIwfJsonForTarget(
-            iwfJsonRaw = project.iwfJsonRaw,
-            sourceW = project.sourceWidth,
-            sourceH = project.sourceHeight,
+            iwfJsonRaw = projectToCompile.iwfJsonRaw,
+            sourceW = projectToCompile.sourceWidth,
+            sourceH = projectToCompile.sourceHeight,
             targetW = targetW,
             targetH = targetH,
             previewFileName = previewFileName,
@@ -1108,12 +1127,12 @@ object IwfContainerCodec {
         }
 
         addUnique("iwf.json", rewrittenIwf.toByteArray(StandardCharsets.UTF_8))
-        project.iwf1JsonRaw?.let { addUnique("iwf1.json", it.toByteArray(StandardCharsets.UTF_8)) }
-        val fontJson = project.fontJsonRaw ?: """{"item":[]}"""
+        projectToCompile.iwf1JsonRaw?.let { addUnique("iwf1.json", it.toByteArray(StandardCharsets.UTF_8)) }
+        val fontJson = projectToCompile.fontJsonRaw ?: """{"item":[]}"""
         addUnique("font.json", fontJson.toByteArray(StandardCharsets.UTF_8))
 
         // Always render a clean preview thumbnail sized for the watch switcher
-        val renderedPreviewFull = renderProjectPreviewBitmap(project, adaptToId206 = adaptToId206)
+        val renderedPreviewFull = renderProjectPreviewBitmap(projectToCompile, adaptToId206 = adaptToId206)
         val previewScaled = Bitmap.createScaledBitmap(renderedPreviewFull, previewWidth, previewHeight, true)
         renderedPreviewFull.recycle()
         addUnique(
@@ -1128,9 +1147,9 @@ object IwfContainerCodec {
         previewScaled.recycle()
 
         // Encode root images (skip original preview since we generated exact previewFileName)
-        val originalPreviewName = ((parseJson(project.iwfJsonRaw) as? Map<*, *>)?.get("preview") as? String)
+        val originalPreviewName = ((parseJson(projectToCompile.iwfJsonRaw) as? Map<*, *>)?.get("preview") as? String)
             ?.let(::stripCloudDialSuffix)
-        for ((rawName, imgBytes) in project.rootImages) {
+        for ((rawName, imgBytes) in projectToCompile.rootImages) {
             val cleanName = stripCloudDialSuffix(rawName)
             if (cleanName.equals(previewFileName, ignoreCase = true) ||
                 (originalPreviewName != null && cleanName.equals(originalPreviewName, ignoreCase = true))
@@ -1167,8 +1186,8 @@ object IwfContainerCodec {
         }
 
         // Encode subfolder font/animation assets (<fontName>_<symbol>)
-        for ((folder, files) in project.subFolderImages) {
-            val bpp = project.fontBppByName[folder] ?: 16
+        for ((folder, files) in projectToCompile.subFolderImages) {
+            val bpp = projectToCompile.fontBppByName[folder] ?: 16
             for ((stem, imgBytes) in files) {
                 val cleanStem = stripCloudDialSuffix(stem)
                 val bmp = decodePngOrBmp(imgBytes) ?: continue

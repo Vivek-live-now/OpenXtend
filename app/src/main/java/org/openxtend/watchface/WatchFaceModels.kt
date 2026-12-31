@@ -49,7 +49,10 @@ data class WatchFaceConfig(
     val photoPosition: Int = 0, // Legacy 0=Top, 1=Center, 2=Bottom
     val wallpaperGridLocation: Int = 8, // V3 0x0032: 1..9 (3x3 grid), 55 (center vertical); 0 is invalid
     val wallpaperWidgetType: Int = 1,   // 1=Week/Date, 2=Steps, 3=Distance, 4=Calories, 5=HR, 6=Battery
-    val wallpaperHideWidget: Boolean = false
+    val wallpaperHideWidget: Boolean = false,
+    val analogDialStyleId: String = "minimal",
+    val analogHandStyleId: String = "dauphine",
+    val analogBgDim: Float = 0.25f
 )
 
 /**

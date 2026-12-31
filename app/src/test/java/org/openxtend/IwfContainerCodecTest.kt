@@ -298,10 +298,24 @@ class IwfContainerCodecTest {
         assertEquals(1, IwfContainerCodec.hitTestWidgetIndex(reimported, true, 50f, 60f))
         assertEquals(-1, IwfContainerCodec.hitTestWidgetIndex(reimported, true, 230f, 270f))
 
-        // Verify Studio catalogs
-        assertEquals(8, StudioFontStyle.entries.size)
+        // Verify Studio catalogs (Ultimate Edition)
+        assertEquals(10, StudioFontStyle.entries.size)
         assertEquals(8, AnalogDialStyle.entries.size)
         assertEquals(7, AnalogHandStyle.entries.size)
         assertEquals(6, BgPatternStyle.entries.size)
+        assertEquals(6, StickerShape.entries.size)
+
+        // Verify orphaned font folder & unused root image pruning (fixes 238KB bloat!)
+        val bloated = reimported.copy(
+            rootImages = reimported.rootImages + ("unused_old.png" to fakePng),
+            subFolderImages = reimported.subFolderImages + ("orphan_font_1" to mapOf("0" to fakePng)),
+            fontBppByName = reimported.fontBppByName + ("orphan_font_1" to 16)
+        )
+        assertEquals(1 to 1, WatchFaceAssetStudio.countUnusedAssets(bloated))
+        val pruned = WatchFaceAssetStudio.pruneUnusedAssets(bloated)
+        assertEquals(0 to 0, WatchFaceAssetStudio.countUnusedAssets(pruned))
+        assertFalse(pruned.subFolderImages.containsKey("orphan_font_1"))
+        assertFalse(pruned.rootImages.containsKey("unused_old.png"))
+        assertTrue(IwfContainerCodec.estimateCompiledLzBytes(pruned, true) > 0)
     }
 }

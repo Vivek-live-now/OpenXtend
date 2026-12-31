@@ -149,7 +149,7 @@ fun CloudDialEditorDialog(
     val scope = rememberCoroutineScope()
     val colors = AppTheme.colors
 
-    var project by remember(initialProject.projectName) { mutableStateOf(initialProject) }
+    var project by remember { mutableStateOf(initialProject) }
     var undoStack by remember { mutableStateOf<List<ImportedWatchProject>>(emptyList()) }
     var redoStack by remember { mutableStateOf<List<ImportedWatchProject>>(emptyList()) }
     var activeTab by remember { mutableStateOf(EditorTab.CANVAS) }
@@ -161,8 +161,11 @@ fun CloudDialEditorDialog(
     // Canvas UX options
     var showGrid by remember { mutableStateOf(false) }
     var snapToCenter by remember { mutableStateOf(true) }
+    var lockedIndices by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var simLiveTick by remember { mutableStateOf(false) }
     var colorGlowOnBake by remember { mutableStateOf(false) }
-    var bakeGradientSec by remember { mutableStateOf<Int?>(null) }
+    var useBakeGradient by remember { mutableStateOf(false) }
+    var bakeGradientSec by remember { mutableIntStateOf(0xFFFB7185.toInt()) }
 
     // Custom font import state
     var customTypeface by remember { mutableStateOf<Typeface?>(null) }
@@ -208,6 +211,21 @@ fun CloudDialEditorDialog(
             delay(2800L)
             statusBanner = null
         }
+    }
+
+    LaunchedEffect(simLiveTick) {
+        while (simLiveTick) {
+            delay(1000L)
+            simSec = (simSec + 1) % 60
+            if (simSec == 0) {
+                simMin = (simMin + 1) % 60
+                if (simMin == 0) simHour = (simHour + 1) % 24
+            }
+        }
+    }
+
+    val estLzKb = remember(project, adaptToId206) {
+        (IwfContainerCodec.estimateCompiledLzBytes(project, adaptToId206) / 1024).coerceAtLeast(1)
     }
 
     val imagePickerLauncher = rememberLauncherForActivityResult(
@@ -539,12 +557,12 @@ fun CloudDialEditorDialog(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            text = "Tap widget to select • Drag to move",
+                                            text = "Tap • Drag • Lock",
                                             color = colors.textSecondary,
                                             fontSize = 10.sp,
                                             fontFamily = FontFamily.Monospace
                                         )
-                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                             FilterChip(
                                                 selected = showGrid,
                                                 onClick = { showGrid = !showGrid },
@@ -555,6 +573,11 @@ fun CloudDialEditorDialog(
                                                 selected = snapToCenter,
                                                 onClick = { snapToCenter = !snapToCenter },
                                                 label = { Text("Snap", fontSize = 9.5.sp, fontFamily = FontFamily.Monospace) }
+                                            )
+                                            FilterChip(
+                                                selected = simLiveTick,
+                                                onClick = { simLiveTick = !simLiveTick },
+                                                label = { Text(if (simLiveTick) "⏸" else "▶", fontSize = 10.sp) }
                                             )
                                         }
                                     }
@@ -579,16 +602,19 @@ fun CloudDialEditorDialog(
                                                         if (hit >= 0) selectedIdx = hit
                                                     }
                                                 }
-                                                .pointerInput(safeSelectedIdx, items.size, snapToCenter) {
+                                                .pointerInput(safeSelectedIdx, items.size, snapToCenter, lockedIndices) {
                                                     detectDragGestures(
                                                         onDragStart = {
                                                             dragAccumX = 0f
                                                             dragAccumY = 0f
-                                                            undoStack = (undoStack + project).takeLast(14)
-                                                            redoStack = emptyList()
+                                                            if (safeSelectedIdx !in lockedIndices) {
+                                                                undoStack = (undoStack + project).takeLast(14)
+                                                                redoStack = emptyList()
+                                                            }
                                                         },
                                                         onDrag = { change, dragAmount ->
                                                             change.consume()
+                                                            if (safeSelectedIdx in lockedIndices) return@detectDragGestures
                                                             dragAccumX += dragAmount.x
                                                             dragAccumY += dragAmount.y
                                                             val dxPx = (dragAccumX * (240f / 216f)).roundToInt()
@@ -743,6 +769,65 @@ fun CloudDialEditorDialog(
                                                     shape = RoundedCornerShape(6.dp)
                                                 ) { Text("Center Y", fontSize = 9.5.sp, fontFamily = FontFamily.Monospace) }
                                             }
+                                            Spacer(Modifier.height(4.dp))
+                                            // 9-Point Anchor Snap + Lock + Z-Order Front/Back
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                val isLocked = safeSelectedIdx in lockedIndices
+                                                FilterChip(
+                                                    selected = isLocked,
+                                                    onClick = {
+                                                        lockedIndices = if (isLocked) lockedIndices - safeSelectedIdx else lockedIndices + safeSelectedIdx
+                                                    },
+                                                    label = { Text(if (isLocked) "Locked" else "Lock", fontSize = 9.5.sp) }
+                                                )
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        @Suppress("UNCHECKED_CAST")
+                                                        val copy = IwfContainerCodec.parseJson(project.iwfJsonRaw) as LinkedHashMap<String, Any?>
+                                                        @Suppress("UNCHECKED_CAST")
+                                                        val list = copy["item"] as MutableList<Any?>
+                                                        if (safeSelectedIdx < list.lastIndex) {
+                                                            val m = list.removeAt(safeSelectedIdx)
+                                                            list.add(m)
+                                                            commitRoot(copy)
+                                                            selectedIdx = list.lastIndex
+                                                        }
+                                                    },
+                                                    contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp),
+                                                    shape = RoundedCornerShape(6.dp)
+                                                ) { Text("Front", fontSize = 9.5.sp, fontFamily = FontFamily.Monospace) }
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        @Suppress("UNCHECKED_CAST")
+                                                        val copy = IwfContainerCodec.parseJson(project.iwfJsonRaw) as LinkedHashMap<String, Any?>
+                                                        @Suppress("UNCHECKED_CAST")
+                                                        val list = copy["item"] as MutableList<Any?>
+                                                        if (safeSelectedIdx > 0) {
+                                                            val m = list.removeAt(safeSelectedIdx)
+                                                            list.add(0, m)
+                                                            commitRoot(copy)
+                                                            selectedIdx = 0
+                                                        }
+                                                    },
+                                                    contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp),
+                                                    shape = RoundedCornerShape(6.dp)
+                                                ) { Text("Back", fontSize = 9.5.sp, fontFamily = FontFamily.Monospace) }
+                                                listOf(
+                                                    "TL" to (12 to 12), "TC" to ((240 - iw) / 2 to 12), "TR" to (228 - iw to 12),
+                                                    "C" to ((240 - iw) / 2 to (280 - ih) / 2),
+                                                    "BL" to (12 to 268 - ih), "BC" to ((240 - iw) / 2 to 268 - ih), "BR" to (228 - iw to 268 - ih)
+                                                ).forEach { (lbl, pos) ->
+                                                    OutlinedButton(
+                                                        onClick = { mutateItem(safeSelectedIdx) { it["x"] = pos.first; it["y"] = pos.second } },
+                                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                                        shape = RoundedCornerShape(6.dp)
+                                                    ) { Text(lbl, fontSize = 9.sp, fontFamily = FontFamily.Monospace) }
+                                                }
+                                            }
 
                                             PropSlider("X", ix, -20..240) { v -> mutateItem(safeSelectedIdx, false) { it["x"] = v } }
                                             PropSlider("Y", iy, -20..280) { v -> mutateItem(safeSelectedIdx, false) { it["y"] = v } }
@@ -782,11 +867,18 @@ fun CloudDialEditorDialog(
                                                     fontWeight = FontWeight.Bold,
                                                     fontFamily = FontFamily.Monospace
                                                 )
-                                                FilterChip(
-                                                    selected = colorGlowOnBake,
-                                                    onClick = { colorGlowOnBake = !colorGlowOnBake },
-                                                    label = { Text("Glow", fontSize = 9.5.sp, fontFamily = FontFamily.Monospace) }
-                                                )
+                                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    FilterChip(
+                                                        selected = useBakeGradient,
+                                                        onClick = { useBakeGradient = !useBakeGradient },
+                                                        label = { Text("Grad", fontSize = 9.5.sp, fontFamily = FontFamily.Monospace) }
+                                                    )
+                                                    FilterChip(
+                                                        selected = colorGlowOnBake,
+                                                        onClick = { colorGlowOnBake = !colorGlowOnBake },
+                                                        label = { Text("Glow", fontSize = 9.5.sp, fontFamily = FontFamily.Monospace) }
+                                                    )
+                                                }
                                             }
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
@@ -804,7 +896,7 @@ fun CloudDialEditorDialog(
                                                             .background(col)
                                                             .clickable {
                                                                 scope.launch {
-                                                                    val sec = bakeGradientSec ?: argb
+                                                                    val sec = if (useBakeGradient) bakeGradientSec else argb
                                                                     val updated = withContext(Dispatchers.IO) {
                                                                         WatchFaceAssetStudio.recolorWidgetAssets(
                                                                             project = project,
@@ -821,6 +913,24 @@ fun CloudDialEditorDialog(
                                                     )
                                                 }
                                             }
+                                            if (useBakeGradient) {
+                                                Spacer(Modifier.height(6.dp))
+                                                StudioColorRow("Gradient Bottom Color", bakeGradientSec) { sec ->
+                                                    bakeGradientSec = sec
+                                                    scope.launch {
+                                                        val updated = withContext(Dispatchers.IO) {
+                                                            WatchFaceAssetStudio.recolorWidgetAssets(
+                                                                project = project,
+                                                                widgetIndex = safeSelectedIdx,
+                                                                primaryColor = curArgb,
+                                                                secondaryColor = sec,
+                                                                glow = colorGlowOnBake
+                                                            )
+                                                        }
+                                                        pushProject(updated)
+                                                    }
+                                                }
+                                            }
                                             Spacer(Modifier.height(6.dp))
                                             OutlinedButton(
                                                 onClick = {
@@ -829,7 +939,7 @@ fun CloudDialEditorDialog(
                                                             WatchFaceAssetStudio.recolorAllFontsAndHands(
                                                                 project = project,
                                                                 primaryColor = curArgb,
-                                                                secondaryColor = bakeGradientSec ?: curArgb,
+                                                                secondaryColor = if (useBakeGradient) bakeGradientSec else curArgb,
                                                                 glow = colorGlowOnBake
                                                             )
                                                         }
@@ -936,6 +1046,12 @@ fun CloudDialEditorDialog(
                             EditorTab.ANALOG -> EditorAnalogTab(
                                 project = project,
                                 onUpdateProject = { pushProject(it) },
+                                onPickBgPhoto = {
+                                    val bgKey = (parsedRoot?.get("bkground") as? String).orEmpty().ifBlank { "bg.png" }
+                                    pendingImageTarget = bgKey to true
+                                    pendingAddNewRootImage = false
+                                    imagePickerLauncher.launch("image/*")
+                                },
                                 onStatus = ::showToastStatus
                             )
 
@@ -1146,12 +1262,28 @@ fun CloudDialEditorDialog(
                             }
 
                             EditorTab.CHECK -> {
+                                val (unusedF, unusedR) = remember(project) { WatchFaceAssetStudio.countUnusedAssets(project) }
                                 LazyColumn(
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .padding(14.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
+                                    if (unusedF > 0 || unusedR > 0) {
+                                        item {
+                                            Button(
+                                                onClick = {
+                                                    pushProject(WatchFaceAssetStudio.pruneUnusedAssets(project))
+                                                    showToastStatus("Optimized! Removed $unusedF font(s) & $unusedR image(s).")
+                                                },
+                                                colors = ButtonDefaults.buttonColors(containerColor = colors.amber, contentColor = colors.background),
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Text("Auto-Fix: Prune $unusedF Font(s) & $unusedR Image(s)", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
                                     itemsIndexed(issues) { _, issue ->
                                         val (col, ic) = when (issue.level) {
                                             ProjectIssueLevel.OK -> colors.secondary to Icons.Default.CheckCircle
@@ -1180,15 +1312,39 @@ fun CloudDialEditorDialog(
                     }
                 }
 
-                // Bottom action bar
+                // Bottom action bar with live compiled size pill
                 HorizontalDivider(color = colors.border, thickness = 1.dp)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(colors.surface)
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+                val sizeCol = when {
+                    estLzKb > 230 -> colors.red
+                    estLzKb > 170 -> colors.amber
+                    else -> colors.secondary
+                }
+                Column(modifier = Modifier.fillMaxWidth().background(colors.surface)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Est. .iwf.lz: ~${estLzKb} KB / 256 KB max",
+                            color = sizeCol,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Text(
+                            text = "Auto-prune ON • ${project.subFolderImages.size} fonts",
+                            color = colors.textSecondary,
+                            fontSize = 9.5.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                     OutlinedButton(
                         onClick = { onSaveZip(project) },
                         border = BorderStroke(1.dp, colors.border),
@@ -1208,7 +1364,7 @@ fun CloudDialEditorDialog(
                         Text("Save .iwf.lz", color = colors.secondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
                     Button(
-                        onClick = { onFlashProject(project) },
+                        onClick = { onFlashProject(WatchFaceAssetStudio.pruneUnusedAssets(project)) },
                         enabled = isConnected,
                         colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.background),
                         shape = RoundedCornerShape(10.dp),
@@ -1217,6 +1373,7 @@ fun CloudDialEditorDialog(
                     ) {
                         Text("Flash", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
+                }
                 }
             }
         }

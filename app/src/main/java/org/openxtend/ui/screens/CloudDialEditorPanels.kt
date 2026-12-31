@@ -80,6 +80,7 @@ import org.openxtend.watchface.AnalogHandStyle
 import org.openxtend.watchface.BgPatternStyle
 import org.openxtend.watchface.ImportedWatchProject
 import org.openxtend.watchface.IwfContainerCodec
+import org.openxtend.watchface.StickerShape
 import org.openxtend.watchface.StudioFontStyle
 import org.openxtend.watchface.WatchFaceAssetStudio
 import kotlin.math.roundToInt
@@ -170,6 +171,10 @@ internal fun EditorAssetsTab(
     var bgPreview by remember { mutableStateOf<Bitmap?>(null) }
     var editingRootKey by remember { mutableStateOf<String?>(null) }
     var recoloringFolder by remember { mutableStateOf<String?>(null) }
+    var showAddStickerDialog by remember { mutableStateOf(false) }
+    val (unusedFolderCount, unusedRootCount) = remember(project) {
+        WatchFaceAssetStudio.countUnusedAssets(project)
+    }
 
     LaunchedEffect(bgPattern, bgTop, bgBot, bgAccent) {
         bgPreview = withContext(Dispatchers.IO) {
@@ -185,6 +190,44 @@ internal fun EditorAssetsTab(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // 0. Smart Optimizer Banner (fixes orphaned font bloat!)
+        if (unusedFolderCount > 0 || unusedRootCount > 0) {
+            SmartCard(accentBorder = colors.amber) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "OPTIMIZE FACE SIZE",
+                            color = colors.amber,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Text(
+                            text = "$unusedFolderCount unused font(s) & $unusedRootCount unused image(s) found",
+                            color = colors.textPrimary,
+                            fontSize = 10.5.sp
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            val pruned = WatchFaceAssetStudio.pruneUnusedAssets(project)
+                            onUpdateProject(pruned)
+                            onStatus("Cleaned $unusedFolderCount font(s) & $unusedRootCount image(s)!")
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.amber, contentColor = colors.background),
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text("Clean Now", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
         // 1. Root Images Card
         SmartCard {
             Row(
@@ -206,15 +249,25 @@ internal fun EditorAssetsTab(
                         fontSize = 10.sp
                     )
                 }
-                OutlinedButton(
-                    onClick = onAddNewRootImage,
-                    border = BorderStroke(1.dp, colors.primary),
-                    shape = RoundedCornerShape(8.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                ) {
-                    Icon(Icons.Default.AddPhotoAlternate, null, tint = colors.primary, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Add", color = colors.primary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    OutlinedButton(
+                        onClick = { showAddStickerDialog = true },
+                        border = BorderStroke(1.dp, colors.secondary),
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 7.dp, vertical = 4.dp)
+                    ) {
+                        Text("+ Shape", color = colors.secondary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = onAddNewRootImage,
+                        border = BorderStroke(1.dp, colors.primary),
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 7.dp, vertical = 4.dp)
+                    ) {
+                        Icon(Icons.Default.AddPhotoAlternate, null, tint = colors.primary, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(3.dp))
+                        Text("Photo", color = colors.primary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
             Spacer(Modifier.height(10.dp))
@@ -563,6 +616,62 @@ internal fun EditorAssetsTab(
         }
     }
 
+    if (showAddStickerDialog) {
+        var shape by remember { mutableStateOf(StickerShape.ROUNDED_CARD) }
+        var sColor by remember { mutableIntStateOf(0xFF22D3EE.toInt()) }
+        var sW by remember { mutableIntStateOf(160) }
+        var sH by remember { mutableIntStateOf(52) }
+        var sAlpha by remember { mutableFloatStateOf(0.55f) }
+        AlertDialog(
+            onDismissRequest = { showAddStickerDialog = false },
+            containerColor = colors.card,
+            title = { Text("Add Shape / Sticker Layer", color = colors.primary, fontSize = 15.sp, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        StickerShape.entries.forEach { st ->
+                            FilterChip(selected = shape == st, onClick = { shape = st }, label = { Text(st.label, fontSize = 10.sp) })
+                        }
+                    }
+                    StudioColorRow("Shape Color", sColor) { sColor = it }
+                    Text("Width: ${sW}px • Height: ${sH}px • Opacity: ${(sAlpha * 100).roundToInt()}%", color = colors.textSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                    Slider(value = sW.toFloat(), onValueChange = { sW = it.roundToInt() }, valueRange = 20f..236f)
+                    Slider(value = sH.toFloat(), onValueChange = { sH = it.roundToInt() }, valueRange = 16f..260f)
+                    Slider(value = sAlpha, onValueChange = { sAlpha = it }, valueRange = 0.15f..1f)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val png = WatchFaceAssetStudio.generateStickerPng(shape, sW, sH, sColor, (sAlpha * 255).roundToInt())
+                    val nextRoots = project.rootImages.toMutableMap()
+                    var n = 1
+                    var fn = "shape_${shape.id}_$n.png"
+                    while (nextRoots.containsKey(fn)) { n++; fn = "shape_${shape.id}_$n.png" }
+                    nextRoots[fn] = png
+                    @Suppress("UNCHECKED_CAST")
+                    val root = runCatching { IwfContainerCodec.parseJson(project.iwfJsonRaw) as? LinkedHashMap<String, Any?> }.getOrNull()
+                    val nextJson = if (root != null) {
+                        @Suppress("UNCHECKED_CAST")
+                        val list = (root["item"] as? MutableList<Any?>) ?: mutableListOf<Any?>().also { root["item"] = it }
+                        list.add(
+                            linkedMapOf<String, Any?>(
+                                "widget" to "custom", "type" to "icon", "bg" to fn,
+                                "x" to (240 - sW) / 2, "y" to (280 - sH) / 2, "w" to sW, "h" to sH
+                            )
+                        )
+                        IwfContainerCodec.stringifyJson(root)
+                    } else project.iwfJsonRaw
+                    onUpdateProject(project.copy(iwfJsonRaw = nextJson, rootImages = nextRoots))
+                    onStatus("Added ${shape.label} sticker ($fn)!")
+                    showAddStickerDialog = false
+                }) { Text("Add Layer", color = colors.primary, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddStickerDialog = false }) { Text("Cancel", color = colors.textSecondary) }
+            }
+        )
+    }
+
     // Folder recolor dialog (re-bakes actual PNG glyphs so fw 15 shows the new color!)
     recoloringFolder?.let { folder ->
         var pri by remember(folder) { mutableIntStateOf(0xFF22D3EE.toInt()) }
@@ -853,6 +962,7 @@ internal fun EditorFontsTab(
 internal fun EditorAnalogTab(
     project: ImportedWatchProject,
     onUpdateProject: (ImportedWatchProject) -> Unit,
+    onPickBgPhoto: () -> Unit,
     onStatus: (String) -> Unit
 ) {
     val colors = AppTheme.colors
@@ -861,7 +971,13 @@ internal fun EditorAnalogTab(
     var minStyle by remember { mutableStateOf(AnalogHandStyle.DAUPHINE) }
     var secStyle by remember { mutableStateOf(AnalogHandStyle.LOLLIPOP) }
     var includeSecond by remember { mutableStateOf(true) }
-    var stampOnExistingBg by remember { mutableStateOf(false) }
+    var stampOnExistingBg by remember { mutableStateOf(true) }
+    var bgDimAlpha by remember { mutableFloatStateOf(0.28f) }
+    var anchorX by remember { mutableIntStateOf(120) }
+    var anchorY by remember { mutableIntStateOf(140) }
+    var handLengthScale by remember { mutableFloatStateOf(1f) }
+    var handThicknessScale by remember { mutableFloatStateOf(1f) }
+    var clearDigitalLayers by remember { mutableStateOf(false) }
 
     var dialColor by remember { mutableIntStateOf(0xFF22D3EE.toInt()) }
     var hourColor by remember { mutableIntStateOf(0xFFFFFFFF.toInt()) }
@@ -871,14 +987,64 @@ internal fun EditorAnalogTab(
     var bgTop by remember { mutableIntStateOf(0xFF141B2D.toInt()) }
     var bgBottom by remember { mutableIntStateOf(0xFF05080F.toInt()) }
 
+    val parsedRoot = remember(project.iwfJsonRaw) {
+        runCatching { IwfContainerCodec.parseJson(project.iwfJsonRaw) as? Map<*, *> }.getOrNull()
+    }
+    val bgName = (parsedRoot?.get("bkground") as? String).orEmpty()
+    val existingBgBytes = remember(project.rootImages, bgName) {
+        if (bgName.isBlank()) null
+        else project.rootImages.entries.firstOrNull {
+            it.key.equals(bgName, ignoreCase = true) ||
+                IwfContainerCodec.stripCloudDialSuffix(it.key).equals(IwfContainerCodec.stripCloudDialSuffix(bgName), ignoreCase = true)
+        }?.value
+    }
+
     var analogPreview by remember { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(dialStyle, hourStyle, minStyle, secStyle, includeSecond, dialColor, hourColor, minColor, secColor, capColor, bgTop, bgBottom) {
+    LaunchedEffect(dialStyle, hourStyle, minStyle, secStyle, includeSecond, dialColor, hourColor, minColor, secColor, capColor, bgTop, bgBottom, stampOnExistingBg, existingBgBytes, bgDimAlpha, anchorX, anchorY, handLengthScale, handThicknessScale) {
         analogPreview = withContext(Dispatchers.IO) {
-            WatchFaceAssetStudio.renderAnalogPreviewComposite(
-                dialStyle, hourStyle, minStyle, secStyle,
-                dialColor, hourColor, minColor, secColor, capColor,
-                includeSecond, bgTop, bgBottom
-            )
+            val w = 240; val h = 280
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val c = android.graphics.Canvas(bmp)
+            val baseBg = if (stampOnExistingBg && existingBgBytes != null) {
+                WatchFaceAssetStudio.decodePng(existingBgBytes)?.let { raw ->
+                    Bitmap.createScaledBitmap(raw, w, h, true).also { if (it !== raw) raw.recycle() }
+                }
+            } else null
+            if (baseBg != null) {
+                c.drawBitmap(baseBg, 0f, 0f, null)
+                baseBg.recycle()
+                if (bgDimAlpha > 0f) c.drawColor(android.graphics.Color.argb((bgDimAlpha * 255).roundToInt(), 0, 0, 0))
+            } else {
+                val bgBytes = WatchFaceAssetStudio.generateBackgroundPng(w, h, BgPatternStyle.RADIAL_GLOW, bgTop, bgBottom, dialColor)
+                WatchFaceAssetStudio.decodePng(bgBytes)?.let { c.drawBitmap(it, 0f, 0f, null); it.recycle() }
+            }
+            WatchFaceAssetStudio.renderAnalogDialOverlay(c, w, h, dialStyle, dialColor, android.graphics.Color.WHITE)
+            val hHand = WatchFaceAssetStudio.renderAnalogHand(false, hourStyle, (58 * handLengthScale).roundToInt(), (12 * handLengthScale).roundToInt(), 7.5f * handThicknessScale, hourColor, android.graphics.Color.WHITE, capColor)
+            val mHand = WatchFaceAssetStudio.renderAnalogHand(false, minStyle, (84 * handLengthScale).roundToInt(), (14 * handLengthScale).roundToInt(), 5.5f * handThicknessScale, minColor, android.graphics.Color.WHITE, capColor)
+            listOf(hHand to 304f, mHand to 48f).forEach { (hand, ang) ->
+                WatchFaceAssetStudio.decodePng(hand.pngBytes)?.let { hb ->
+                    val m = android.graphics.Matrix().apply {
+                        postTranslate(-hand.pivotX.toFloat(), -hand.pivotY.toFloat())
+                        postRotate(ang)
+                        postTranslate(anchorX.toFloat(), anchorY.toFloat())
+                    }
+                    c.drawBitmap(hb, m, android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG))
+                    hb.recycle()
+                }
+            }
+            if (includeSecond) {
+                val sHand = WatchFaceAssetStudio.renderAnalogHand(true, secStyle, (94 * handLengthScale).roundToInt(), (22 * handLengthScale).roundToInt(), 2.5f * handThicknessScale, secColor, android.graphics.Color.WHITE, capColor)
+                WatchFaceAssetStudio.decodePng(sHand.pngBytes)?.let { sb ->
+                    val m = android.graphics.Matrix().apply {
+                        postTranslate(-sHand.pivotX.toFloat(), -sHand.pivotY.toFloat())
+                        postRotate(210f)
+                        postTranslate(anchorX.toFloat(), anchorY.toFloat())
+                    }
+                    c.drawBitmap(sb, m, android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG))
+                    sb.recycle()
+                }
+            }
+            bmp
         }
     }
 
@@ -969,15 +1135,42 @@ internal fun EditorAnalogTab(
             Spacer(Modifier.height(8.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Stamp dial onto existing BG", color = colors.textPrimary, fontSize = 11.5.sp)
-                    Text("Keep Neko/photo artwork under the analog hands", color = colors.textSecondary, fontSize = 9.5.sp)
+                    Text("Stamp dial onto existing/photo BG", color = colors.textPrimary, fontSize = 11.5.sp)
+                    Text("Keep Neko or your gallery photo behind analog hands", color = colors.textSecondary, fontSize = 9.5.sp)
                 }
                 Switch(checked = stampOnExistingBg, onCheckedChange = { stampOnExistingBg = it })
             }
-            if (!stampOnExistingBg) {
+            if (stampOnExistingBg) {
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = onPickBgPhoto,
+                    border = BorderStroke(1.dp, colors.secondary),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.PhotoLibrary, null, tint = colors.secondary, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Pick Photo BG for Analog", color = colors.secondary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                }
+                Text("BG Dim Scrim: ${(bgDimAlpha * 100).roundToInt()}%", color = colors.textSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                Slider(value = bgDimAlpha, onValueChange = { bgDimAlpha = it }, valueRange = 0f..0.8f)
+            } else {
                 Spacer(Modifier.height(6.dp))
                 StudioColorRow("Dial BG Center", bgTop) { bgTop = it }
                 StudioColorRow("Dial BG Edge", bgBottom) { bgBottom = it }
+            }
+
+            Spacer(Modifier.height(6.dp))
+            Text("Hand Length: ${(handLengthScale * 100).roundToInt()}% • Thickness: ${(handThicknessScale * 100).roundToInt()}%", color = colors.textSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+            Slider(value = handLengthScale, onValueChange = { handLengthScale = it }, valueRange = 0.55f..1.2f)
+            Slider(value = handThicknessScale, onValueChange = { handThicknessScale = it }, valueRange = 0.6f..1.5f)
+            Text("Center Anchor: ($anchorX, $anchorY)", color = colors.textSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+            Slider(value = anchorX.toFloat(), onValueChange = { anchorX = it.roundToInt() }, valueRange = 40f..200f)
+            Slider(value = anchorY.toFloat(), onValueChange = { anchorY = it.roundToInt() }, valueRange = 40f..240f)
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Pure Analog (remove digital layers)", color = colors.textPrimary, fontSize = 11.5.sp)
+                Switch(checked = clearDigitalLayers, onCheckedChange = { clearDigitalLayers = it })
             }
 
             Spacer(Modifier.height(10.dp))
@@ -997,7 +1190,13 @@ internal fun EditorAnalogTab(
                         includeSecond = includeSecond,
                         stampOnExistingBg = stampOnExistingBg,
                         bgTop = bgTop,
-                        bgBottom = bgBottom
+                        bgBottom = bgBottom,
+                        bgDimAlpha = bgDimAlpha,
+                        anchorX = anchorX,
+                        anchorY = anchorY,
+                        handLengthScale = handLengthScale,
+                        handThicknessScale = handThicknessScale,
+                        clearDigitalLayers = clearDigitalLayers
                     )
                     onUpdateProject(updated)
                     onStatus("Applied ${dialStyle.label} dial + ${hourStyle.label}/${minStyle.label} hands!")

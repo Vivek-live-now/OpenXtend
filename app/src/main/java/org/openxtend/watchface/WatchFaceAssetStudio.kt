@@ -36,7 +36,18 @@ enum class StudioFontStyle(val id: String, val label: String, val subtitle: Stri
     SERIF_CLASSIC("serif", "Serif", "Luxury dial"),
     LCD_DIGITAL("lcd", "LCD 7-Seg", "Retro Casio"),
     RETRO_PIXEL("pixel", "Pixel 5×7", "8-bit arcade"),
-    NEON_OUTLINE("neon", "Neon Line", "Hollow glow")
+    NEON_OUTLINE("neon", "Neon Line", "Hollow glow"),
+    GOTHIC_SLAB("slab", "Heavy Slab", "Sport block"),
+    DOT_MATRIX("dots", "LED Matrix", "Dot grid")
+}
+
+enum class StickerShape(val id: String, val label: String) {
+    CIRCLE("circle", "Circle"),
+    ROUNDED_CARD("card", "Card"),
+    PILL_BAR("pill", "Pill"),
+    BORDER_FRAME("frame", "Frame"),
+    HEART("heart", "Heart"),
+    STAR("star", "Star")
 }
 
 enum class AnalogDialStyle(val id: String, val label: String) {
@@ -324,13 +335,15 @@ object WatchFaceAssetStudio {
         }
 
         val nextJson = IwfContainerCodec.stringifyJson(root)
-        return project.copy(
-            iwfJsonRaw = nextJson,
-            fontJsonRaw = nextFontJson,
-            rootImages = nextRoots,
-            subFolderImages = nextSubs,
-            fontBppByName = nextBpp,
-            widgetSummaries = summarizeItems(items)
+        return pruneUnusedAssets(
+            project.copy(
+                iwfJsonRaw = nextJson,
+                fontJsonRaw = nextFontJson,
+                rootImages = nextRoots,
+                subFolderImages = nextSubs,
+                fontBppByName = nextBpp,
+                widgetSummaries = summarizeItems(items)
+            )
         )
     }
 
@@ -604,12 +617,14 @@ object WatchFaceAssetStudio {
             nextFontJson = upsertFontJsonEntry(nextFontJson, fName, bpp = 16)
         }
 
-        return project.copy(
-            iwfJsonRaw = IwfContainerCodec.stringifyJson(root),
-            fontJsonRaw = nextFontJson,
-            subFolderImages = nextSubs,
-            fontBppByName = nextBpp,
-            widgetSummaries = summarizeItems(items)
+        return pruneUnusedAssets(
+            project.copy(
+                iwfJsonRaw = IwfContainerCodec.stringifyJson(root),
+                fontJsonRaw = nextFontJson,
+                subFolderImages = nextSubs,
+                fontBppByName = nextBpp,
+                widgetSummaries = summarizeItems(items)
+            )
         )
     }
 
@@ -682,8 +697,10 @@ object WatchFaceAssetStudio {
             StudioFontStyle.ROUNDED_MODERN -> Typeface.create("sans-serif-medium", Typeface.BOLD)
             StudioFontStyle.MINIMAL_THIN -> Typeface.create("sans-serif-light", Typeface.NORMAL)
             StudioFontStyle.SERIF_CLASSIC -> Typeface.create(Typeface.SERIF, Typeface.BOLD)
+            StudioFontStyle.GOTHIC_SLAB -> Typeface.create(Typeface.SERIF, Typeface.BOLD)
             StudioFontStyle.LCD_DIGITAL,
-            StudioFontStyle.RETRO_PIXEL -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            StudioFontStyle.RETRO_PIXEL,
+            StudioFontStyle.DOT_MATRIX -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             StudioFontStyle.NEON_OUTLINE -> Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         }
     }
@@ -740,7 +757,10 @@ object WatchFaceAssetStudio {
             return renderSevenSegmentGlyph(ch[0], height, primaryColor, secondaryColor, glow)
         }
         if (style == StudioFontStyle.RETRO_PIXEL && (ch.length == 1 && ch[0] in PIXEL_5X7)) {
-            return renderPixelGlyph(ch[0], height, primaryColor, secondaryColor, glow)
+            return renderPixelGlyph(ch[0], height, primaryColor, secondaryColor, glow, asDots = false)
+        }
+        if (style == StudioFontStyle.DOT_MATRIX && (ch.length == 1 && ch[0] in PIXEL_5X7)) {
+            return renderPixelGlyph(ch[0], height, primaryColor, secondaryColor, glow, asDots = true)
         }
 
         val isNarrow = ch in setOf(":", ".", "/", "-")
@@ -774,6 +794,14 @@ object WatchFaceAssetStudio {
             p.strokeJoin = Paint.Join.ROUND
             p.shader = grad
             c.drawText(ch, w / 2f, baseline, p)
+        } else if (style == StudioFontStyle.GOTHIC_SLAB) {
+            val sp = Paint(p).apply {
+                this.style = Paint.Style.FILL_AND_STROKE
+                this.strokeWidth = maxOf(1.4f, height * 0.045f)
+                this.strokeJoin = Paint.Join.MITER
+                this.shader = grad
+            }
+            c.drawText(ch, w / 2f, baseline, sp)
         } else {
             if (strokeWidth > 0f) {
                 val sp = Paint(p).apply {
@@ -885,7 +913,8 @@ object WatchFaceAssetStudio {
         height: Int,
         primaryColor: Int,
         secondaryColor: Int,
-        glow: Boolean
+        glow: Boolean,
+        asDots: Boolean = false
     ): Bitmap {
         val rows = PIXEL_5X7[ch] ?: return Bitmap.createBitmap(8, height, Bitmap.Config.ARGB_8888)
         val cols = rows[0].length
@@ -896,22 +925,34 @@ object WatchFaceAssetStudio {
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         val grad = LinearGradient(0f, pad.toFloat(), 0f, (h - pad).toFloat(), primaryColor, secondaryColor, Shader.TileMode.CLAMP)
-        val p = Paint().apply { shader = grad }
-        val gap = (cell * 0.14f).coerceAtLeast(0.5f)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = grad }
+        val gap = (cell * 0.16f).coerceAtLeast(0.5f)
         for (ry in 0 until 7) {
             for (rx in 0 until cols) {
                 if (rows[ry][rx] == '#') {
                     val left = pad + rx * cell + gap / 2f
                     val top = pad + ry * cell + gap / 2f
                     val rect = RectF(left, top, left + cell - gap, top + cell - gap)
-                    if (glow) {
-                        c.drawRect(rect, Paint().apply {
-                            color = primaryColor
-                            maskFilter = BlurMaskFilter(2.5f, BlurMaskFilter.Blur.NORMAL)
-                            alpha = 170
-                        })
+                    if (asDots) {
+                        val r = min(rect.width(), rect.height()) / 2f
+                        if (glow) {
+                            c.drawCircle(rect.centerX(), rect.centerY(), r * 1.1f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                color = primaryColor
+                                maskFilter = BlurMaskFilter(2.5f, BlurMaskFilter.Blur.NORMAL)
+                                alpha = 180
+                            })
+                        }
+                        c.drawCircle(rect.centerX(), rect.centerY(), r, p)
+                    } else {
+                        if (glow) {
+                            c.drawRect(rect, Paint().apply {
+                                color = primaryColor
+                                maskFilter = BlurMaskFilter(2.5f, BlurMaskFilter.Blur.NORMAL)
+                                alpha = 170
+                            })
+                        }
+                        c.drawRect(rect, p)
                     }
-                    c.drawRect(rect, p)
                 }
             }
         }
@@ -1275,16 +1316,25 @@ object WatchFaceAssetStudio {
         includeSecond: Boolean,
         stampOnExistingBg: Boolean,
         bgTop: Int,
-        bgBottom: Int
+        bgBottom: Int,
+        bgDimAlpha: Float = 0.25f,
+        anchorX: Int = ID206_W / 2,
+        anchorY: Int = ID206_H / 2,
+        handLengthScale: Float = 1f,
+        handThicknessScale: Float = 1f,
+        clearDigitalLayers: Boolean = false
     ): ImportedWatchProject {
         @Suppress("UNCHECKED_CAST")
         val root = runCatching { IwfContainerCodec.parseJson(project.iwfJsonRaw) as? LinkedHashMap<String, Any?> }.getOrNull()
             ?: return project
         @Suppress("UNCHECKED_CAST")
         val items = (root["item"] as? MutableList<Any?>) ?: mutableListOf<Any?>().also { root["item"] = it }
+        if (clearDigitalLayers) {
+            items.removeAll { (it as? Map<*, *>)?.get("widget")?.toString() != "watch" }
+        }
         val nextRoots = project.rootImages.toMutableMap()
 
-        // 1. Background + dial ticks
+        // 1. Background + dim scrim + dial ticks
         val bgName = (root["bkground"] as? String).orEmpty().ifBlank { "bg.png" }
         val bgBaseBmp = if (stampOnExistingBg) {
             nextRoots.entries.firstOrNull {
@@ -1301,10 +1351,12 @@ object WatchFaceAssetStudio {
 
         val bgBmp = bgBaseBmp ?: run {
             val bytes = generateBackgroundPng(ID206_W, ID206_H, BgPatternStyle.RADIAL_GLOW, bgTop, bgBottom, dialColor)
-            val b = decodePng(bytes)!!.copy(Bitmap.Config.ARGB_8888, true)
-            b
+            decodePng(bytes)!!.copy(Bitmap.Config.ARGB_8888, true)
         }
         val bgCanvas = Canvas(bgBmp)
+        if (stampOnExistingBg && bgDimAlpha > 0f) {
+            bgCanvas.drawColor(Color.argb((bgDimAlpha.coerceIn(0f, 0.85f) * 255).roundToInt(), 0, 0, 0))
+        }
         renderAnalogDialOverlay(bgCanvas, ID206_W, ID206_H, dialStyle, dialColor, Color.WHITE)
         val cleanBgKey = IwfContainerCodec.stripCloudDialSuffix(bgName)
         nextRoots[cleanBgKey] = bitmapToPng(bgBmp)
@@ -1312,11 +1364,15 @@ object WatchFaceAssetStudio {
         bgBmp.recycle()
 
         // 2. Render & store hands
-        val hAsset = renderAnalogHand(false, hourStyle, 58, 12, 7.5f, hourColor, Color.WHITE, capColor)
-        val mAsset = renderAnalogHand(false, minStyle, 84, 14, 5.5f, minColor, Color.WHITE, capColor)
+        val ls = handLengthScale.coerceIn(0.5f, 1.25f)
+        val ts = handThicknessScale.coerceIn(0.55f, 1.6f)
+        val hAsset = renderAnalogHand(false, hourStyle, (58 * ls).roundToInt(), (12 * ls).roundToInt(), 7.5f * ts, hourColor, Color.WHITE, capColor)
+        val mAsset = renderAnalogHand(false, minStyle, (84 * ls).roundToInt(), (14 * ls).roundToInt(), 5.5f * ts, minColor, Color.WHITE, capColor)
         nextRoots["hour_hand.png"] = hAsset.pngBytes
         nextRoots["min_hand.png"] = mAsset.pngBytes
 
+        val ax = anchorX.coerceIn(20, ID206_W - 20)
+        val ay = anchorY.coerceIn(20, ID206_H - 20)
         val watchItem = linkedMapOf<String, Any?>(
             "widget" to "watch",
             "type" to "time",
@@ -1327,22 +1383,22 @@ object WatchFaceAssetStudio {
             "hour" to "hour_hand.png",
             "hourcenterx" to hAsset.pivotX,
             "hourcentery" to hAsset.pivotY,
-            "houranchorx" to ID206_W / 2,
-            "houranchory" to ID206_H / 2,
+            "houranchorx" to ax,
+            "houranchory" to ay,
             "minute" to "min_hand.png",
             "mincenterx" to mAsset.pivotX,
             "mincentery" to mAsset.pivotY,
-            "minanchorx" to ID206_W / 2,
-            "minanchory" to ID206_H / 2
+            "minanchorx" to ax,
+            "minanchory" to ay
         )
         if (includeSecond) {
-            val sAsset = renderAnalogHand(true, secStyle, 94, 22, 2.5f, secColor, Color.WHITE, capColor)
+            val sAsset = renderAnalogHand(true, secStyle, (94 * ls).roundToInt(), (22 * ls).roundToInt(), 2.5f * ts, secColor, Color.WHITE, capColor)
             nextRoots["sec_hand.png"] = sAsset.pngBytes
             watchItem["second"] = "sec_hand.png"
             watchItem["seccenterx"] = sAsset.pivotX
             watchItem["seccentery"] = sAsset.pivotY
-            watchItem["secanchorx"] = ID206_W / 2
-            watchItem["secanchory"] = ID206_H / 2
+            watchItem["secanchorx"] = ax
+            watchItem["secanchory"] = ay
         }
 
         // Replace existing watch item if present, else append on top
@@ -1353,11 +1409,125 @@ object WatchFaceAssetStudio {
             items.add(watchItem)
         }
 
-        return project.copy(
-            iwfJsonRaw = IwfContainerCodec.stringifyJson(root),
-            rootImages = nextRoots,
-            widgetSummaries = summarizeItems(items)
+        return pruneUnusedAssets(
+            project.copy(
+                iwfJsonRaw = IwfContainerCodec.stringifyJson(root),
+                rootImages = nextRoots,
+                widgetSummaries = summarizeItems(items)
+            )
         )
+    }
+
+    // -------------------------------------------------------------------------
+    // Sticker / Shape Generator
+    // -------------------------------------------------------------------------
+
+    fun generateStickerPng(
+        shape: StickerShape,
+        width: Int,
+        height: Int,
+        color: Int,
+        alpha: Int = 210
+    ): ByteArray {
+        val w = width.coerceIn(12, 240)
+        val h = height.coerceIn(12, 280)
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val col = Color.argb(alpha.coerceIn(20, 255), Color.red(color), Color.green(color), Color.blue(color))
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = col }
+        when (shape) {
+            StickerShape.CIRCLE -> c.drawOval(RectF(2f, 2f, w - 2f, h - 2f), p)
+            StickerShape.ROUNDED_CARD -> c.drawRoundRect(RectF(2f, 2f, w - 2f, h - 2f), 16f, 16f, p)
+            StickerShape.PILL_BAR -> c.drawRoundRect(RectF(2f, 2f, w - 2f, h - 2f), min(w, h) / 2f, min(w, h) / 2f, p)
+            StickerShape.BORDER_FRAME -> {
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = 3f
+                c.drawRoundRect(RectF(3f, 3f, w - 3f, h - 3f), 18f, 18f, p)
+            }
+            StickerShape.HEART -> {
+                val path = Path().apply {
+                    moveTo(w / 2f, h * 0.85f)
+                    cubicTo(w * 0.08f, h * 0.58f, w * 0.05f, h * 0.14f, w * 0.34f, h * 0.22f)
+                    cubicTo(w * 0.44f, h * 0.25f, w * 0.5f, h * 0.36f, w * 0.5f, h * 0.36f)
+                    cubicTo(w * 0.5f, h * 0.36f, w * 0.56f, h * 0.25f, w * 0.66f, h * 0.22f)
+                    cubicTo(w * 0.95f, h * 0.14f, w * 0.92f, h * 0.58f, w / 2f, h * 0.85f)
+                    close()
+                }
+                c.drawPath(path, p)
+            }
+            StickerShape.STAR -> {
+                val path = Path()
+                val cx = w / 2f; val cy = h / 2f
+                val rOut = min(w, h) * 0.45f
+                val rIn = rOut * 0.42f
+                for (i in 0 until 10) {
+                    val r = if (i % 2 == 0) rOut else rIn
+                    val a = (i * 36.0 - 90.0) * PI / 180.0
+                    val x = (cx + cos(a) * r).toFloat()
+                    val y = (cy + sin(a) * r).toFloat()
+                    if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                }
+                path.close()
+                c.drawPath(path, p)
+            }
+        }
+        val bytes = bitmapToPng(bmp)
+        bmp.recycle()
+        return bytes
+    }
+
+    // -------------------------------------------------------------------------
+    // Auto-Prune Unused Assets (Fixes 238 KB / 159-asset font bloat bug!)
+    // -------------------------------------------------------------------------
+
+    fun countUnusedAssets(project: ImportedWatchProject): Pair<Int, Int> {
+        val (usedFolders, usedRoots) = collectReferencedAssets(project.iwfJsonRaw)
+        val unusedFolders = project.subFolderImages.keys.count { it.lowercase(Locale.US) !in usedFolders }
+        val unusedRoots = project.rootImages.keys.count { IwfContainerCodec.stripCloudDialSuffix(it).lowercase(Locale.US) !in usedRoots }
+        return unusedFolders to unusedRoots
+    }
+
+    fun pruneUnusedAssets(project: ImportedWatchProject): ImportedWatchProject {
+        val (usedFolders, usedRoots) = collectReferencedAssets(project.iwfJsonRaw)
+        val nextSubs = project.subFolderImages.filterKeys { it.lowercase(Locale.US) in usedFolders }
+        val nextRoots = project.rootImages.filterKeys { IwfContainerCodec.stripCloudDialSuffix(it).lowercase(Locale.US) in usedRoots }
+        val nextBpp = project.fontBppByName.filterKeys { it.lowercase(Locale.US) in usedFolders }
+
+        // Rebuild font.json with only active folders
+        val fontItems = nextSubs.keys.map { fn ->
+            linkedMapOf<String, Any?>("name" to fn, "bpp" to (nextBpp[fn] ?: 16), "format" to "png")
+        }
+        val nextFontJson = IwfContainerCodec.stringifyJson(linkedMapOf<String, Any?>("item" to fontItems))
+        return project.copy(
+            fontJsonRaw = nextFontJson,
+            rootImages = nextRoots,
+            subFolderImages = nextSubs,
+            fontBppByName = nextBpp
+        )
+    }
+
+    private fun collectReferencedAssets(iwfJsonRaw: String): Pair<Set<String>, Set<String>> {
+        val usedFolders = mutableSetOf<String>()
+        val usedRoots = mutableSetOf<String>()
+        val root = runCatching { IwfContainerCodec.parseJson(iwfJsonRaw) as? Map<*, *> }.getOrNull() ?: return usedFolders to usedRoots
+        (root["bkground"] as? String)?.takeIf { it.isNotBlank() }?.let {
+            usedRoots.add(IwfContainerCodec.stripCloudDialSuffix(it).lowercase(Locale.US))
+        }
+        (root["preview"] as? String)?.takeIf { it.isNotBlank() }?.let {
+            usedRoots.add(IwfContainerCodec.stripCloudDialSuffix(it).lowercase(Locale.US))
+        }
+        (root["item"] as? List<*>)?.forEach { elem ->
+            val m = elem as? Map<*, *> ?: return@forEach
+            listOf("font", "animaicon").forEach { k ->
+                (m[k] as? String)?.takeIf { it.isNotBlank() }?.let { usedFolders.add(it.lowercase(Locale.US)) }
+            }
+            listOf("bg", "fg", "hour", "minute", "second").forEach { k ->
+                (m[k] as? String)?.takeIf { it.isNotBlank() }?.let {
+                    usedRoots.add(IwfContainerCodec.stripCloudDialSuffix(it).lowercase(Locale.US))
+                }
+            }
+        }
+        return usedFolders to usedRoots
     }
 
     // -------------------------------------------------------------------------
