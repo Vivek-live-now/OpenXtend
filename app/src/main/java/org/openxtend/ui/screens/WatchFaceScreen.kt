@@ -45,6 +45,8 @@ import org.openxtend.ble.BulkTransferState
 import org.openxtend.ble.IdoBulkTransferManager
 import org.openxtend.ble.TransferState
 import org.openxtend.ble.WatchDialEntry
+import org.openxtend.ui.components.CollapsibleSmartSection
+import org.openxtend.ui.components.FluidStatusBadge
 import org.openxtend.ui.theme.*
 import org.openxtend.watchface.*
 
@@ -93,6 +95,7 @@ fun WatchFaceScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val colors = AppTheme.colors
     val presets = remember { presetConfigs() }
 
     var config by remember { mutableStateOf(presets.first()) }
@@ -109,6 +112,9 @@ fun WatchFaceScreen(
     var switcherPreviewSize by remember { mutableStateOf(120 to 140) } // ~33KB RAW, matches witch2.iwf.lz preview_2.bmp (33,504 B)
     var switcherPreviewExt by remember { mutableStateOf("bmp") }
     var switcherPreviewStem by remember { mutableStateOf("preview") }
+    var previewFormat by remember { mutableIntStateOf(NativeIwfBuilder.FORMAT_ARGB565) } // 0x85 vs 0x05 (pure RGB565 opaque)
+    var iwfVersion by remember { mutableIntStateOf(1) } // 1 or 2 (witch2.iwf.lz uses 2)
+    var editorProject by remember { mutableStateOf<ImportedWatchProject?>(null) }
     var showAdvancedTools by remember { mutableStateOf(false) }
     var probeResult by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     var showNativeFlashDialog by remember { mutableStateOf(false) }
@@ -323,7 +329,7 @@ fun WatchFaceScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(DarkBackground)
+            .background(colors.background)
             .verticalScroll(rememberScrollState())
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -337,50 +343,30 @@ fun WatchFaceScreen(
             Column {
                 Text(
                     text = "WATCH FACE STUDIO",
-                    color = AccentCyan,
+                    color = colors.primary,
                     fontSize = 19.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace
                 )
                 Text(
-                    text = "240×280 (ID206) • .IWF / .IWF.LZ SIDELOADER",
-                    color = TextSecondary,
-                    fontSize = 11.sp,
+                    text = "240×280 (ID206) • CLOUD-DIAL STUDIO + .IWF.LZ",
+                    color = colors.textSecondary,
+                    fontSize = 10.5.sp,
                     fontFamily = FontFamily.Monospace
                 )
             }
-            Surface(
-                color = if (isConnected) AccentGreen.copy(alpha = 0.14f) else SurfaceDark,
-                shape = RoundedCornerShape(20.dp),
-                border = BorderStroke(1.dp, if (isConnected) AccentGreen else SurfaceBorder)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(if (isConnected) AccentGreen else AccentRed)
-                    )
-                    Text(
-                        text = if (isConnected) "LINKED" else "OFFLINE",
-                        color = if (isConnected) AccentGreen else TextSecondary,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace
-                    )
-                }
-            }
+            FluidStatusBadge(
+                label = if (isConnected) "LINKED" else "OFFLINE",
+                accent = if (isConnected) colors.secondary else colors.red,
+                pulse = isConnected
+            )
         }
 
         // Live 240x240 Watch Bezel Preview
         Card(
-            colors = CardDefaults.cardColors(containerColor = CardBackground),
+            colors = CardDefaults.cardColors(containerColor = colors.card),
             shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.dp, SurfaceBorder),
+            border = BorderStroke(1.dp, colors.border),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
@@ -401,7 +387,7 @@ fun WatchFaceScreen(
                             anyLiveTelemetry -> "LIVE + PREVIEW FALLBACKS"
                             else -> "PREVIEW DATA"
                         },
-                    color = TextSecondary,
+                    color = AppTheme.colors.textSecondary,
                     fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace,
                     maxLines = 1,
@@ -429,7 +415,7 @@ fun WatchFaceScreen(
             ) {
                 Text(
                     text = dialListStatus,
-                    color = if (installedDials.isNotEmpty()) AccentGreen else TextSecondary,
+                    color = if (installedDials.isNotEmpty()) AppTheme.colors.secondary else AppTheme.colors.textSecondary,
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
                     modifier = Modifier.weight(1f),
@@ -441,20 +427,20 @@ fun WatchFaceScreen(
                     onClick = { onFetchDials?.invoke() },
                     enabled = isConnected && !isFetchingDials && !isTransferring,
                     shape = RoundedCornerShape(8.dp),
-                    border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.7f)),
+                    border = BorderStroke(1.dp, AppTheme.colors.primary.copy(alpha = 0.7f)),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                 ) {
                     if (isFetchingDials) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(14.dp),
                             strokeWidth = 2.dp,
-                            color = AccentCyan
+                            color = AppTheme.colors.primary
                         )
                     } else {
-                        Icon(Icons.Default.Refresh, contentDescription = null, tint = AccentCyan, modifier = Modifier.size(15.dp))
+                        Icon(Icons.Default.Refresh, contentDescription = null, tint = AppTheme.colors.primary, modifier = Modifier.size(15.dp))
                     }
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Fetch", fontSize = 11.sp, color = TextPrimary, fontWeight = FontWeight.Bold)
+                    Text("Fetch", fontSize = 11.sp, color = AppTheme.colors.textPrimary, fontWeight = FontWeight.Bold)
                 }
             }
 
@@ -462,7 +448,7 @@ fun WatchFaceScreen(
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = "$stockDialCount stock + $customDialCount custom — boAt Xtend allows ~2–3 custom + wallpaper.z (Auto Unique avoids colliding names):",
-                    color = TextSecondary,
+                    color = AppTheme.colors.textSecondary,
                     fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace
                 )
@@ -470,9 +456,9 @@ fun WatchFaceScreen(
                 installedDials.forEach { dial ->
                     val isSelected = selectedTargetSlot == dial.name
                     Surface(
-                        color = if (isSelected) AccentCyan.copy(alpha = 0.12f) else SurfaceDark,
+                        color = if (isSelected) AppTheme.colors.primary.copy(alpha = 0.12f) else AppTheme.colors.surface,
                         shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, if (isSelected) AccentCyan else SurfaceBorder),
+                        border = BorderStroke(1.dp, if (isSelected) AppTheme.colors.primary else AppTheme.colors.border),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 3.dp)
@@ -492,15 +478,15 @@ fun WatchFaceScreen(
                                     selected = isSelected,
                                     onClick = { selectedTargetSlot = dial.name },
                                     colors = RadioButtonDefaults.colors(
-                                        selectedColor = AccentCyan,
-                                        unselectedColor = TextSecondary
+                                        selectedColor = AppTheme.colors.primary,
+                                        unselectedColor = AppTheme.colors.textSecondary
                                     ),
                                     modifier = Modifier.size(20.dp)
                                 )
                                 Column {
                                     Text(
                                         text = dial.name,
-                                        color = TextPrimary,
+                                        color = AppTheme.colors.textPrimary,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
                                         fontFamily = FontFamily.Monospace
@@ -508,7 +494,7 @@ fun WatchFaceScreen(
                                     Text(
                                         text = "type=${dial.dialType}" +
                                             if (dial.isActiveReported) " • reported active*" else "",
-                                        color = TextSecondary,
+                                        color = AppTheme.colors.textSecondary,
                                         fontSize = 10.sp,
                                         fontFamily = FontFamily.Monospace
                                     )
@@ -523,7 +509,7 @@ fun WatchFaceScreen(
                                     enabled = isConnected && !isTransferring,
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                                 ) {
-                                    Text("Use", color = AccentGreen, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    Text("Use", color = AppTheme.colors.secondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                 }
                                 if (!dial.name.startsWith("local_", ignoreCase = true) && onDeleteDial != null) {
                                     IconButton(
@@ -534,7 +520,7 @@ fun WatchFaceScreen(
                                         Icon(
                                             imageVector = Icons.Default.Delete,
                                             contentDescription = "Delete ${dial.name}",
-                                            tint = AccentRed,
+                                            tint = AppTheme.colors.red,
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
@@ -547,7 +533,7 @@ fun WatchFaceScreen(
                     text = (if (dialListMaxSize > 0L) "Reported maxSize=$dialListMaxSize • " else "") +
                         (if (screenInfoSummary.isNotBlank()) "Screen: $screenInfoSummary • " else "") +
                         "*Active flag may stay stale. Delete a custom face if D1 01 0E (full) appears.",
-                    color = TextSecondary,
+                    color = AppTheme.colors.textSecondary,
                     fontSize = 9.5.sp,
                     fontFamily = FontFamily.Monospace,
                     modifier = Modifier.padding(top = 4.dp)
@@ -556,12 +542,12 @@ fun WatchFaceScreen(
             pendingDeleteDial?.let { dialName ->
                 AlertDialog(
                     onDismissRequest = { pendingDeleteDial = null },
-                    title = { Text("Delete Watch Face?", color = AccentRed) },
+                    title = { Text("Delete Watch Face?", color = AppTheme.colors.red) },
                     text = {
                         Text(
                             "Send V3 0x0008 (operate=2) to delete \"$dialName\" from the watch and free storage space?\n\n" +
                                 "The face list will refresh automatically after deletion.",
-                            color = TextPrimary,
+                            color = AppTheme.colors.textPrimary,
                             fontSize = 13.sp
                         )
                     },
@@ -572,57 +558,25 @@ fun WatchFaceScreen(
                                 onDeleteDial?.invoke(dialName)
                             }
                         ) {
-                            Text("Delete", color = AccentRed, fontWeight = FontWeight.Bold)
+                            Text("Delete", color = AppTheme.colors.red, fontWeight = FontWeight.Bold)
                         }
                     },
                     dismissButton = {
                         TextButton(onClick = { pendingDeleteDial = null }) {
-                            Text("Cancel", color = TextSecondary)
+                            Text("Cancel", color = AppTheme.colors.textSecondary)
                         }
                     },
-                    containerColor = CardBackground
+                    containerColor = AppTheme.colors.card
                 )
             }
             Spacer(modifier = Modifier.height(6.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(SurfaceDark)
-                    .clickable { showAdvancedTools = !showAdvancedTools }
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            CollapsibleSmartSection(
+                title = "ADVANCED & DIAGNOSTICS",
+                subtitle = "$resolvedUploadName • preview=${if (previewFormat == NativeIwfBuilder.FORMAT_RGB565) "0x05" else "0x85"} • v$iwfVersion",
+                icon = Icons.Default.Tune,
+                expanded = showAdvancedTools,
+                onToggle = { showAdvancedTools = !showAdvancedTools }
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Tune,
-                        contentDescription = null,
-                        tint = AccentCyan,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Text(
-                        text = "Advanced & Protocol Diagnostics ($resolvedUploadName)",
-                        color = TextPrimary,
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        fontFamily = FontFamily.Monospace,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Icon(
-                    imageVector = if (showAdvancedTools) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                    contentDescription = if (showAdvancedTools) "Hide advanced" else "Show advanced",
-                    tint = TextSecondary,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-            if (showAdvancedTools) {
-            Spacer(modifier = Modifier.height(6.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -630,7 +584,7 @@ fun WatchFaceScreen(
             ) {
                 Text(
                     text = "Send D1 08 pre-info (unsupported on fw 15 — keep OFF)",
-                    color = TextSecondary,
+                    color = AppTheme.colors.textSecondary,
                     fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace,
                     modifier = Modifier.weight(1f)
@@ -639,11 +593,11 @@ fun WatchFaceScreen(
                     checked = sendD1SetFileInfo,
                     onCheckedChange = { sendD1SetFileInfo = it },
                     colors = SwitchDefaults.colors(
-                        checkedThumbColor = DarkBackground,
-                        checkedTrackColor = AccentCyan,
-                        uncheckedThumbColor = TextSecondary,
-                        uncheckedTrackColor = SurfaceDark,
-                        uncheckedBorderColor = SurfaceBorder
+                        checkedThumbColor = AppTheme.colors.background,
+                        checkedTrackColor = AppTheme.colors.primary,
+                        uncheckedThumbColor = AppTheme.colors.textSecondary,
+                        uncheckedTrackColor = AppTheme.colors.surface,
+                        uncheckedBorderColor = AppTheme.colors.border
                     )
                 )
             }
@@ -654,21 +608,21 @@ fun WatchFaceScreen(
             ) {
                 Text(
                     text = "D1 type:",
-                    color = TextSecondary,
+                    color = AppTheme.colors.textSecondary,
                     fontSize = 10.5.sp,
                     fontFamily = FontFamily.Monospace
                 )
                 StudioToggleChip(
                     label = "0x02 FastLZ (.iwf.lz)",
                     selected = d1Compression == 0x02,
-                    accent = AccentCyan,
+                    accent = AppTheme.colors.primary,
                     modifier = Modifier.weight(1f),
                     onClick = { d1Compression = 0x02 }
                 )
                 StudioToggleChip(
                     label = "0x00 Raw (.iwf)",
                     selected = d1Compression == 0x00,
-                    accent = AccentCyan,
+                    accent = AppTheme.colors.primary,
                     modifier = Modifier.weight(1f),
                     onClick = { d1Compression = 0x00 }
                 )
@@ -681,7 +635,7 @@ fun WatchFaceScreen(
             ) {
                 Text(
                     text = "fileType:",
-                    color = TextSecondary,
+                    color = AppTheme.colors.textSecondary,
                     fontSize = 10.5.sp,
                     fontFamily = FontFamily.Monospace
                 )
@@ -689,7 +643,7 @@ fun WatchFaceScreen(
                     StudioToggleChip(
                         label = lbl,
                         selected = d1FileType == ft,
-                        accent = AccentCyan,
+                        accent = AppTheme.colors.primary,
                         modifier = Modifier.weight(1f),
                         onClick = { d1FileType = ft }
                     )
@@ -703,21 +657,21 @@ fun WatchFaceScreen(
             ) {
                 Text(
                     text = "FastLZ blk:",
-                    color = TextSecondary,
+                    color = AppTheme.colors.textSecondary,
                     fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace
                 )
                 StudioToggleChip(
                     label = "1024 B (ID206)",
                     selected = fastLzBlockSize == 1024,
-                    accent = AccentGreen,
+                    accent = AppTheme.colors.secondary,
                     modifier = Modifier.weight(1f),
                     onClick = { fastLzBlockSize = 1024 }
                 )
                 StudioToggleChip(
                     label = "4096 B",
                     selected = fastLzBlockSize == 4096,
-                    accent = AccentCyan,
+                    accent = AppTheme.colors.primary,
                     modifier = Modifier.weight(1f),
                     onClick = { fastLzBlockSize = 4096 }
                 )
@@ -725,7 +679,7 @@ fun WatchFaceScreen(
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = "Probe name (no data sent — safe D1 01 check):",
-                color = TextSecondary,
+                color = AppTheme.colors.textSecondary,
                 fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace
             )
@@ -754,7 +708,7 @@ fun WatchFaceScreen(
             }
             Text(
                 text = "Next upload filename: $resolvedUploadName",
-                color = AccentGreen,
+                color = AppTheme.colors.secondary,
                 fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace,
                 modifier = Modifier.padding(top = 2.dp, bottom = 4.dp)
@@ -762,7 +716,7 @@ fun WatchFaceScreen(
             if (isWallpaperZMode) {
                 Text(
                     text = "wallpaper.z mode: builds makePhoto 240×280 RAW\\0 FastLZ (no iwf\\0, op=3 OFF) + V3 0x0032 style",
-                    color = AccentCyan,
+                    color = AppTheme.colors.primary,
                     fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace,
                     modifier = Modifier.padding(bottom = 4.dp)
@@ -770,7 +724,7 @@ fun WatchFaceScreen(
             } else {
                 Text(
                     text = "Switcher preview thumbnail ($previewFileName ${switcherPreviewSize.first}×${switcherPreviewSize.second}):",
-                    color = TextSecondary,
+                    color = AppTheme.colors.textSecondary,
                     fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace
                 )
@@ -808,6 +762,52 @@ fun WatchFaceScreen(
                         )
                     }
                 }
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Preview pixel format & iwf.json version (test black carousel preview on fw 15):",
+                    color = AppTheme.colors.textSecondary,
+                    fontSize = 9.5.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    StudioToggleChip(
+                        label = "fmt 0x85 (ARGB565)",
+                        selected = previewFormat == NativeIwfBuilder.FORMAT_ARGB565,
+                        accent = AppTheme.colors.primary,
+                        modifier = Modifier.weight(1f),
+                        onClick = { previewFormat = NativeIwfBuilder.FORMAT_ARGB565 }
+                    )
+                    StudioToggleChip(
+                        label = "fmt 0x05 (RGB565)",
+                        selected = previewFormat == NativeIwfBuilder.FORMAT_RGB565,
+                        accent = AppTheme.colors.secondary,
+                        modifier = Modifier.weight(1f),
+                        onClick = { previewFormat = NativeIwfBuilder.FORMAT_RGB565 }
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    StudioToggleChip(
+                        label = "iwf.json v1",
+                        selected = iwfVersion == 1,
+                        accent = AppTheme.colors.primary,
+                        modifier = Modifier.weight(1f),
+                        onClick = { iwfVersion = 1 }
+                    )
+                    StudioToggleChip(
+                        label = "iwf.json v2 (witch2)",
+                        selected = iwfVersion == 2,
+                        accent = AppTheme.colors.secondary,
+                        modifier = Modifier.weight(1f),
+                        onClick = { iwfVersion = 2 }
+                    )
+                }
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -820,7 +820,7 @@ fun WatchFaceScreen(
                     } else {
                         "Include V3 0x0008 op=3 before upload/probe"
                     },
-                    color = TextSecondary,
+                    color = AppTheme.colors.textSecondary,
                     fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace,
                     modifier = Modifier.weight(1f)
@@ -830,11 +830,11 @@ fun WatchFaceScreen(
                     enabled = !isWallpaperZMode,
                     onCheckedChange = { probePrepareSlot = it },
                     colors = SwitchDefaults.colors(
-                        checkedThumbColor = DarkBackground,
-                        checkedTrackColor = AccentCyan,
-                        uncheckedThumbColor = TextSecondary,
-                        uncheckedTrackColor = SurfaceDark,
-                        uncheckedBorderColor = SurfaceBorder
+                        checkedThumbColor = AppTheme.colors.background,
+                        checkedTrackColor = AppTheme.colors.primary,
+                        uncheckedThumbColor = AppTheme.colors.textSecondary,
+                        uncheckedTrackColor = AppTheme.colors.surface,
+                        uncheckedBorderColor = AppTheme.colors.border
                     )
                 )
             }
@@ -856,7 +856,9 @@ fun WatchFaceScreen(
                                     customPhoto = customPhotoBitmap,
                                     previewWidth = switcherPreviewSize.first,
                                     previewHeight = switcherPreviewSize.second,
-                                    previewFileName = previewFileName
+                                    previewFileName = previewFileName,
+                                    previewFormat = previewFormat,
+                                    iwfVersion = iwfVersion
                                 )
                             }
                         }
@@ -877,25 +879,25 @@ fun WatchFaceScreen(
                     }
                 },
                 enabled = isConnected && !isWorking && !isTransferring,
-                border = BorderStroke(1.dp, AccentGreen.copy(alpha = 0.7f)),
+                border = BorderStroke(1.dp, AppTheme.colors.secondary.copy(alpha = 0.7f)),
                 shape = RoundedCornerShape(8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Icon(Icons.Default.NetworkCheck, contentDescription = null, tint = AccentGreen, modifier = Modifier.size(16.dp))
+                Icon(Icons.Default.NetworkCheck, contentDescription = null, tint = AppTheme.colors.secondary, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Safe D1 01 Probe (No Data Sent)", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = AccentGreen)
+                Text("Safe D1 01 Probe (No Data Sent)", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = AppTheme.colors.secondary)
             }
             probeResult?.let { (msg, isErr) ->
                 Spacer(modifier = Modifier.height(6.dp))
                 Surface(
-                    color = (if (isErr) AccentRed else AccentGreen).copy(alpha = 0.12f),
+                    color = (if (isErr) AppTheme.colors.red else AppTheme.colors.secondary).copy(alpha = 0.12f),
                     shape = RoundedCornerShape(8.dp),
-                    border = BorderStroke(1.dp, if (isErr) AccentRed else AccentGreen),
+                    border = BorderStroke(1.dp, if (isErr) AppTheme.colors.red else AppTheme.colors.secondary),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
                         text = msg,
-                        color = if (isErr) AccentRed else AccentGreen,
+                        color = if (isErr) AppTheme.colors.red else AppTheme.colors.secondary,
                         fontSize = 10.sp,
                         fontFamily = FontFamily.Monospace,
                         modifier = Modifier.padding(8.dp)
@@ -913,13 +915,13 @@ fun WatchFaceScreen(
             ) {
                 presets.forEach { preset ->
                     val selected = config.preset == preset.preset
-                    val accent = parseComposeColor(preset.primaryColorHex, AccentCyan)
+                    val accent = parseComposeColor(preset.primaryColorHex, AppTheme.colors.primary)
                     Surface(
-                        color = if (selected) accent.copy(alpha = 0.14f) else SurfaceDark,
+                        color = if (selected) accent.copy(alpha = 0.14f) else AppTheme.colors.surface,
                         shape = RoundedCornerShape(10.dp),
                         border = BorderStroke(
                             width = if (selected) 1.5.dp else 1.dp,
-                            color = if (selected) accent else SurfaceBorder
+                            color = if (selected) accent else AppTheme.colors.border
                         ),
                         modifier = Modifier
                             .width(146.dp)
@@ -948,7 +950,7 @@ fun WatchFaceScreen(
                                 )
                                 Text(
                                     text = preset.name,
-                                    color = TextPrimary,
+                                    color = AppTheme.colors.textPrimary,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
@@ -957,7 +959,7 @@ fun WatchFaceScreen(
                             }
                             Text(
                                 text = preset.preset.subtitle,
-                                color = TextSecondary,
+                                color = AppTheme.colors.textSecondary,
                                 fontSize = 10.sp,
                                 fontFamily = FontFamily.Monospace,
                                 maxLines = 1
@@ -992,7 +994,7 @@ fun WatchFaceScreen(
                             StudioToggleChip(
                                 label = style.displayName,
                                 selected = config.style == style,
-                                accent = AccentCyan,
+                                accent = AppTheme.colors.primary,
                                 modifier = Modifier.weight(1f),
                                 onClick = {
                                     config = config.copy(style = style)
@@ -1013,11 +1015,11 @@ fun WatchFaceScreen(
 
             if (config.style == WatchFaceStyle.PHOTO_WALLPAPER) {
                 Spacer(modifier = Modifier.height(10.dp))
-                HorizontalDivider(color = SurfaceBorder, thickness = 1.dp)
+                HorizontalDivider(color = AppTheme.colors.border, thickness = 1.dp)
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
                     text = "CUSTOM PHOTO (3RD SLOT: wallpaper.z)",
-                    color = AccentCyan,
+                    color = AppTheme.colors.primary,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace
@@ -1029,15 +1031,15 @@ fun WatchFaceScreen(
                 ) {
                     OutlinedButton(
                         onClick = { photoPickerLauncher.launch("image/*") },
-                        border = BorderStroke(1.dp, AccentCyan),
+                        border = BorderStroke(1.dp, AppTheme.colors.primary),
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.Default.PhotoLibrary, contentDescription = null, tint = AccentCyan, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.PhotoLibrary, contentDescription = null, tint = AppTheme.colors.primary, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = if (customPhotoBitmap == null) "Pick Gallery Photo" else "Change Photo",
-                            color = AccentCyan,
+                            color = AppTheme.colors.primary,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -1045,17 +1047,17 @@ fun WatchFaceScreen(
                     if (customPhotoBitmap != null) {
                         OutlinedButton(
                             onClick = { customPhotoBitmap = null },
-                            border = BorderStroke(1.dp, SurfaceBorder),
+                            border = BorderStroke(1.dp, AppTheme.colors.border),
                             shape = RoundedCornerShape(8.dp)
                         ) {
-                            Text("Reset", color = TextSecondary, fontSize = 11.5.sp)
+                            Text("Reset", color = AppTheme.colors.textSecondary, fontSize = 11.5.sp)
                         }
                     }
                 }
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
                     text = "Clock Position (V3 0x0032 3×3 grid — 0 is invalid on fw 15):",
-                    color = TextSecondary,
+                    color = AppTheme.colors.textSecondary,
                     fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace
                 )
@@ -1074,7 +1076,7 @@ fun WatchFaceScreen(
                                 StudioToggleChip(
                                     label = "$lbl ($loc)",
                                     selected = config.wallpaperGridLocation == loc,
-                                    accent = AccentGreen,
+                                    accent = AppTheme.colors.secondary,
                                     modifier = Modifier.weight(1f),
                                     onClick = { config = config.copy(wallpaperGridLocation = loc) }
                                 )
@@ -1085,7 +1087,7 @@ fun WatchFaceScreen(
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
                     text = "Sub-Widget (above/below clock):",
-                    color = TextSecondary,
+                    color = AppTheme.colors.textSecondary,
                     fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace
                 )
@@ -1118,7 +1120,7 @@ fun WatchFaceScreen(
                 ) {
                     Text(
                         text = "Show sub-widget (hide_type=${if (config.wallpaperHideWidget) 1 else 0})",
-                        color = TextPrimary,
+                        color = AppTheme.colors.textPrimary,
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace
                     )
@@ -1126,11 +1128,11 @@ fun WatchFaceScreen(
                         checked = !config.wallpaperHideWidget,
                         onCheckedChange = { show -> config = config.copy(wallpaperHideWidget = !show) },
                         colors = SwitchDefaults.colors(
-                            checkedThumbColor = DarkBackground,
-                            checkedTrackColor = AccentCyan,
-                            uncheckedThumbColor = TextSecondary,
-                            uncheckedTrackColor = SurfaceDark,
-                            uncheckedBorderColor = SurfaceBorder
+                            checkedThumbColor = AppTheme.colors.background,
+                            checkedTrackColor = AppTheme.colors.primary,
+                            uncheckedThumbColor = AppTheme.colors.textSecondary,
+                            uncheckedTrackColor = AppTheme.colors.surface,
+                            uncheckedBorderColor = AppTheme.colors.border
                         )
                     )
                 }
@@ -1146,7 +1148,7 @@ fun WatchFaceScreen(
                             actionMessage = "Applied V3 0x0032 style (loc=${config.wallpaperGridLocation}, widget=${config.wallpaperWidgetType}, hide=$hideType)" to false
                         },
                         enabled = isConnected && !isWorking && !isTransferring,
-                        colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = DarkBackground),
+                        colors = ButtonDefaults.buttonColors(containerColor = AppTheme.colors.primary, contentColor = AppTheme.colors.background),
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -1173,7 +1175,7 @@ fun WatchFaceScreen(
                             .clip(CircleShape)
                             .border(
                                 width = if (isSelected) 2.5.dp else 1.dp,
-                                color = if (isSelected) TextPrimary else SurfaceBorder,
+                                color = if (isSelected) AppTheme.colors.textPrimary else AppTheme.colors.border,
                                 shape = CircleShape
                             )
                             .padding(4.dp)
@@ -1191,7 +1193,7 @@ fun WatchFaceScreen(
                             Icon(
                                 imageVector = Icons.Default.Check,
                                 contentDescription = swatch.label,
-                                tint = DarkBackground,
+                                tint = AppTheme.colors.background,
                                 modifier = Modifier.size(16.dp)
                             )
                         }
@@ -1210,17 +1212,17 @@ fun WatchFaceScreen(
                     Text("Custom Label (max 16)", fontFamily = FontFamily.Monospace, fontSize = 11.sp)
                 },
                 singleLine = true,
-                placeholder = { Text("OPENXTEND", color = TextSecondary) },
+                placeholder = { Text("OPENXTEND", color = AppTheme.colors.textSecondary) },
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = AccentCyan,
-                    unfocusedBorderColor = SurfaceBorder,
-                    focusedTextColor = TextPrimary,
-                    unfocusedTextColor = TextPrimary,
-                    focusedLabelColor = AccentCyan,
-                    unfocusedLabelColor = TextSecondary,
-                    cursorColor = AccentCyan,
-                    focusedContainerColor = SurfaceDark,
-                    unfocusedContainerColor = SurfaceDark
+                    focusedBorderColor = AppTheme.colors.primary,
+                    unfocusedBorderColor = AppTheme.colors.border,
+                    focusedTextColor = AppTheme.colors.textPrimary,
+                    unfocusedTextColor = AppTheme.colors.textPrimary,
+                    focusedLabelColor = AppTheme.colors.primary,
+                    unfocusedLabelColor = AppTheme.colors.textSecondary,
+                    cursorColor = AppTheme.colors.primary,
+                    focusedContainerColor = AppTheme.colors.surface,
+                    unfocusedContainerColor = AppTheme.colors.surface
                 ),
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.fillMaxWidth()
@@ -1241,7 +1243,7 @@ fun WatchFaceScreen(
                             StudioToggleChip(
                                 label = widget.displayName,
                                 selected = enabled,
-                                accent = AccentGreen,
+                                accent = AppTheme.colors.secondary,
                                 modifier = Modifier.weight(1f),
                                 onClick = {
                                     val next = if (enabled) config.enabledWidgets - widget else config.enabledWidgets + widget
@@ -1257,7 +1259,7 @@ fun WatchFaceScreen(
             }
 
             Spacer(modifier = Modifier.height(10.dp))
-            HorizontalDivider(color = SurfaceBorder, thickness = 1.dp)
+            HorizontalDivider(color = AppTheme.colors.border, thickness = 1.dp)
             Spacer(modifier = Modifier.height(6.dp))
 
             Row(
@@ -1267,7 +1269,7 @@ fun WatchFaceScreen(
             ) {
                 Text(
                     text = "24-Hour Clock (pushes 0x03 0x11 on flash)",
-                    color = TextPrimary,
+                    color = AppTheme.colors.textPrimary,
                     fontSize = 12.sp,
                     fontFamily = FontFamily.Monospace
                 )
@@ -1275,11 +1277,11 @@ fun WatchFaceScreen(
                     checked = config.is24Hour,
                     onCheckedChange = { config = config.copy(is24Hour = it) },
                     colors = SwitchDefaults.colors(
-                        checkedThumbColor = DarkBackground,
-                        checkedTrackColor = AccentCyan,
-                        uncheckedThumbColor = TextSecondary,
-                        uncheckedTrackColor = SurfaceDark,
-                        uncheckedBorderColor = SurfaceBorder
+                        checkedThumbColor = AppTheme.colors.background,
+                        checkedTrackColor = AppTheme.colors.primary,
+                        uncheckedThumbColor = AppTheme.colors.textSecondary,
+                        uncheckedTrackColor = AppTheme.colors.surface,
+                        uncheckedBorderColor = AppTheme.colors.border
                     )
                 )
             }
@@ -1291,7 +1293,7 @@ fun WatchFaceScreen(
             ) {
                 Text(
                     text = "Show Seconds",
-                    color = TextPrimary,
+                    color = AppTheme.colors.textPrimary,
                     fontSize = 13.sp,
                     fontFamily = FontFamily.Monospace
                 )
@@ -1299,11 +1301,11 @@ fun WatchFaceScreen(
                     checked = config.showSeconds,
                     onCheckedChange = { config = config.copy(showSeconds = it) },
                     colors = SwitchDefaults.colors(
-                        checkedThumbColor = DarkBackground,
-                        checkedTrackColor = AccentCyan,
-                        uncheckedThumbColor = TextSecondary,
-                        uncheckedTrackColor = SurfaceDark,
-                        uncheckedBorderColor = SurfaceBorder
+                        checkedThumbColor = AppTheme.colors.background,
+                        checkedTrackColor = AppTheme.colors.primary,
+                        uncheckedThumbColor = AppTheme.colors.textSecondary,
+                        uncheckedTrackColor = AppTheme.colors.surface,
+                        uncheckedBorderColor = AppTheme.colors.border
                     )
                 )
             }
@@ -1332,7 +1334,7 @@ fun WatchFaceScreen(
                             } else {
                                 "fw 15 confirmed static on frame 0 (turn=0/1 tested; keeps static artwork)"
                             },
-                            color = TextSecondary,
+                            color = AppTheme.colors.textSecondary,
                             fontSize = 10.sp
                         )
                     }
@@ -1340,11 +1342,11 @@ fun WatchFaceScreen(
                         checked = config.animateArtwork,
                         onCheckedChange = { config = config.copy(animateArtwork = it) },
                         colors = SwitchDefaults.colors(
-                            checkedThumbColor = DarkBackground,
+                            checkedThumbColor = AppTheme.colors.background,
                             checkedTrackColor = Color(0xFFFFD54F),
-                            uncheckedThumbColor = TextSecondary,
-                            uncheckedTrackColor = SurfaceDark,
-                            uncheckedBorderColor = SurfaceBorder
+                            uncheckedThumbColor = AppTheme.colors.textSecondary,
+                            uncheckedTrackColor = AppTheme.colors.surface,
+                            uncheckedBorderColor = AppTheme.colors.border
                         )
                     )
                 }
@@ -1352,9 +1354,9 @@ fun WatchFaceScreen(
 
             Spacer(modifier = Modifier.height(6.dp))
             Surface(
-                color = SurfaceDark,
+                color = AppTheme.colors.surface,
                 shape = RoundedCornerShape(8.dp),
-                border = BorderStroke(1.dp, SurfaceBorder),
+                border = BorderStroke(1.dp, AppTheme.colors.border),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -1363,7 +1365,7 @@ fun WatchFaceScreen(
                 ) {
                     Text(
                         text = "Watch: HR=${if (watchHeartRate > 0) "$watchHeartRate" else "--"} • Steps=$watchSteps • Weather=${watchTempC?.let { "${it}°C" } ?: "Not synced"} • Format=${if (watchIs24Hour) "24h" else "12h"}",
-                        color = TextSecondary,
+                        color = AppTheme.colors.textSecondary,
                         fontSize = 10.sp,
                         fontFamily = FontFamily.Monospace
                     )
@@ -1374,15 +1376,15 @@ fun WatchFaceScreen(
                             actionMessage = "Pushed ${if (config.is24Hour) "24h" else "12h"} format + syncing live weather..." to false
                         },
                         enabled = isConnected && !isWorking && !isTransferring,
-                        border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.7f)),
+                        border = BorderStroke(1.dp, AppTheme.colors.primary.copy(alpha = 0.7f)),
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(Icons.Default.Sync, contentDescription = null, tint = AccentCyan, modifier = Modifier.size(15.dp))
+                        Icon(Icons.Default.Sync, contentDescription = null, tint = AppTheme.colors.primary, modifier = Modifier.size(15.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = "Sync ${if (config.is24Hour) "24h" else "12h"} Clock & Weather Now",
-                            color = AccentCyan,
+                            color = AppTheme.colors.primary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -1405,7 +1407,7 @@ fun WatchFaceScreen(
                             .height(126.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(Color.Black)
-                            .border(1.dp, AccentCyan.copy(alpha = 0.6f), RoundedCornerShape(14.dp)),
+                            .border(1.dp, AppTheme.colors.primary.copy(alpha = 0.6f), RoundedCornerShape(14.dp)),
                         contentAlignment = Alignment.Center
                     ) {
                         val bmp = importedPreviewBitmap
@@ -1417,7 +1419,7 @@ fun WatchFaceScreen(
                                 modifier = Modifier.fillMaxSize()
                             )
                         } else {
-                            CircularProgressIndicator(modifier = Modifier.size(22.dp), color = AccentCyan)
+                            CircularProgressIndicator(modifier = Modifier.size(22.dp), color = AppTheme.colors.primary)
                         }
                     }
                     Column(
@@ -1426,7 +1428,7 @@ fun WatchFaceScreen(
                     ) {
                         Text(
                             text = proj.projectName,
-                            color = AccentCyan,
+                            color = AppTheme.colors.primary,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace
@@ -1434,7 +1436,7 @@ fun WatchFaceScreen(
                         Text(
                             text = "Src: ${proj.sourceDeviceId} (${proj.sourceWidth}×${proj.sourceHeight})\n" +
                                 "Widgets: ${proj.widgetSummaries.size} • Fonts: ${proj.subFolderImages.size} • Root imgs: ${proj.rootImages.size}",
-                            color = TextSecondary,
+                            color = AppTheme.colors.textSecondary,
                             fontSize = 10.5.sp,
                             fontFamily = FontFamily.Monospace
                         )
@@ -1456,7 +1458,7 @@ fun WatchFaceScreen(
                 ) {
                     Text(
                         text = "Adapt layout & assets to 240×280 (ID206)",
-                        color = TextPrimary,
+                        color = AppTheme.colors.textPrimary,
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace,
                         modifier = Modifier.weight(1f)
@@ -1465,11 +1467,11 @@ fun WatchFaceScreen(
                         checked = adaptImportedToId206,
                         onCheckedChange = { adaptImportedToId206 = it },
                         colors = SwitchDefaults.colors(
-                            checkedThumbColor = DarkBackground,
-                            checkedTrackColor = AccentCyan,
-                            uncheckedThumbColor = TextSecondary,
-                            uncheckedTrackColor = SurfaceDark,
-                            uncheckedBorderColor = SurfaceBorder
+                            checkedThumbColor = AppTheme.colors.background,
+                            checkedTrackColor = AppTheme.colors.primary,
+                            uncheckedThumbColor = AppTheme.colors.textSecondary,
+                            uncheckedTrackColor = AppTheme.colors.surface,
+                            uncheckedBorderColor = AppTheme.colors.border
                         )
                     )
                 }
@@ -1489,7 +1491,9 @@ fun WatchFaceScreen(
                                         previewWidth = switcherPreviewSize.first,
                                         previewHeight = switcherPreviewSize.second,
                                         previewFileName = previewFileName,
-                                        blockSize = fastLzBlockSize
+                                        blockSize = fastLzBlockSize,
+                                        previewFormat = previewFormat,
+                                        iwfVersion = iwfVersion
                                     )
                                     NativeIwfBuilder.saveBundleToDownloads(context, bundle)
                                         .map { bundle to it }
@@ -1504,11 +1508,11 @@ fun WatchFaceScreen(
                             }
                         },
                         enabled = !isWorking && !isTransferring,
-                        border = BorderStroke(1.dp, AccentGreen),
+                        border = BorderStroke(1.dp, AppTheme.colors.secondary),
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text("Save .iwf.lz", color = AccentGreen, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text("Save .iwf.lz", color = AppTheme.colors.secondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
                     Button(
                         onClick = {
@@ -1526,7 +1530,9 @@ fun WatchFaceScreen(
                                             previewWidth = switcherPreviewSize.first,
                                             previewHeight = switcherPreviewSize.second,
                                             previewFileName = previewFileName,
-                                            blockSize = fastLzBlockSize
+                                            blockSize = fastLzBlockSize,
+                                            previewFormat = previewFormat,
+                                            iwfVersion = iwfVersion
                                         )
                                     }
                                 }
@@ -1550,7 +1556,7 @@ fun WatchFaceScreen(
                             }
                         },
                         enabled = isConnected && !isWorking && !isTransferring,
-                        colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = DarkBackground),
+                        colors = ButtonDefaults.buttonColors(containerColor = AppTheme.colors.primary, contentColor = AppTheme.colors.background),
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier.weight(1f)
                     ) {
@@ -1558,11 +1564,27 @@ fun WatchFaceScreen(
                     }
                     OutlinedButton(
                         onClick = { importedProject = null },
-                        border = BorderStroke(1.dp, SurfaceBorder),
+                        border = BorderStroke(1.dp, AppTheme.colors.border),
                         shape = RoundedCornerShape(8.dp)
                     ) {
-                        Text("Close", color = TextSecondary, fontSize = 11.sp)
+                        Text("Close", color = AppTheme.colors.textSecondary, fontSize = 11.sp)
                     }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Button(
+                    onClick = { editorProject = proj },
+                    enabled = !isWorking && !isTransferring,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.primary.copy(alpha = 0.16f),
+                        contentColor = colors.primary
+                    ),
+                    border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.65f)),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Open Widget Editor (Cloud-Dial)", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -1571,16 +1593,16 @@ fun WatchFaceScreen(
         SectionCard(title = "EXPORT & SIDELOAD") {
             actionMessage?.let { (msg, isError) ->
                 Surface(
-                    color = (if (isError) AccentRed else AccentGreen).copy(alpha = 0.12f),
+                    color = (if (isError) AppTheme.colors.red else AppTheme.colors.secondary).copy(alpha = 0.12f),
                     shape = RoundedCornerShape(8.dp),
-                    border = BorderStroke(1.dp, if (isError) AccentRed else AccentGreen),
+                    border = BorderStroke(1.dp, if (isError) AppTheme.colors.red else AppTheme.colors.secondary),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 10.dp)
                 ) {
                     Text(
                         text = msg,
-                        color = if (isError) AccentRed else AccentGreen,
+                        color = if (isError) AppTheme.colors.red else AppTheme.colors.secondary,
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace,
                         modifier = Modifier.padding(10.dp)
@@ -1606,7 +1628,9 @@ fun WatchFaceScreen(
                                     customPhoto = customPhotoBitmap,
                                     previewWidth = switcherPreviewSize.first,
                                     previewHeight = switcherPreviewSize.second,
-                                    previewFileName = previewFileName
+                                    previewFileName = previewFileName,
+                                    previewFormat = previewFormat,
+                                    iwfVersion = iwfVersion
                                 )
                             }
                             val saved = NativeIwfBuilder.saveBundleToDownloads(context, bundle)
@@ -1627,8 +1651,8 @@ fun WatchFaceScreen(
                 },
                 enabled = !isWorking && !isTransferring,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = AccentGreen,
-                    contentColor = DarkBackground
+                    containerColor = AppTheme.colors.secondary,
+                    contentColor = AppTheme.colors.background
                 ),
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.fillMaxWidth()
@@ -1644,10 +1668,10 @@ fun WatchFaceScreen(
                 onClick = { showNativeFlashDialog = true },
                 enabled = isConnected && !isWorking && !isTransferring,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = AccentCyan,
-                    contentColor = DarkBackground,
-                    disabledContainerColor = SurfaceDark,
-                    disabledContentColor = TextSecondary
+                    containerColor = AppTheme.colors.primary,
+                    contentColor = AppTheme.colors.background,
+                    disabledContainerColor = AppTheme.colors.surface,
+                    disabledContentColor = AppTheme.colors.textSecondary
                 ),
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.fillMaxWidth()
@@ -1668,7 +1692,7 @@ fun WatchFaceScreen(
             if (showNativeFlashDialog) {
                 AlertDialog(
                     onDismissRequest = { showNativeFlashDialog = false },
-                    title = { Text("Flash Native Watch Face?", color = AccentCyan) },
+                    title = { Text("Flash Native Watch Face?", color = AppTheme.colors.primary) },
                     text = {
                         val pName = resolvedUploadName
                         val op3Note = if (effectivePrepareSlot) "ON (${selectedTargetSlot.ifBlank { "none" }})" else "OFF (new slot)"
@@ -1682,7 +1706,7 @@ fun WatchFaceScreen(
                                 "• name=$pName, fileType=0x${"%02X".format(d1FileType)}, comp=0x${"%02X".format(d1Compression)}, blk=${fastLzBlockSize}B\n" +
                                 "• V3 0x0008 op=3: $op3Note\n\n" +
                                 "Includes all enabled widgets plus Seconds & AM/PM. Use Auto Unique to keep multiple custom faces installed (or wallpaper.z for the 3rd photo slot).",
-                            color = TextPrimary,
+                            color = AppTheme.colors.textPrimary,
                             fontSize = 12.5.sp
                         )
                     },
@@ -1706,7 +1730,9 @@ fun WatchFaceScreen(
                                                 customPhoto = customPhotoBitmap,
                                                 previewWidth = switcherPreviewSize.first,
                                                 previewHeight = switcherPreviewSize.second,
-                                                previewFileName = previewFileName
+                                                previewFileName = previewFileName,
+                                                previewFormat = previewFormat,
+                                                iwfVersion = iwfVersion
                                             )
                                         }
                                         val data = if (d1Compression == 0x02) bundle.compressedIwfLz else bundle.rawIwf
@@ -1737,15 +1763,15 @@ fun WatchFaceScreen(
                                 }
                             }
                         ) {
-                            Text("Flash Now", color = AccentCyan, fontWeight = FontWeight.Bold)
+                            Text("Flash Now", color = AppTheme.colors.primary, fontWeight = FontWeight.Bold)
                         }
                     },
                     dismissButton = {
                         TextButton(onClick = { showNativeFlashDialog = false }) {
-                            Text("Cancel", color = TextSecondary)
+                            Text("Cancel", color = AppTheme.colors.textSecondary)
                         }
                     },
-                    containerColor = CardBackground
+                    containerColor = AppTheme.colors.card
                 )
             }
 
@@ -1770,19 +1796,19 @@ fun WatchFaceScreen(
                     }
                 },
                 enabled = !isWorking && !isTransferring,
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
-                border = BorderStroke(1.dp, SurfaceBorder),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = AppTheme.colors.textPrimary),
+                border = BorderStroke(1.dp, AppTheme.colors.border),
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Icon(Icons.Default.Download, contentDescription = null, tint = AccentCyan)
+                Icon(Icons.Default.Download, contentDescription = null, tint = AppTheme.colors.primary)
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("Export Preview PNG + IWF1 (Local Only)", fontSize = 11.5.sp)
             }
 
             Text(
                 text = "All 5 styles (Neko Designer, Digital Stacked, Digital Center, HUD Tactical, Analog Classic) compile to native 240×280 iwf\\0. Digital & Neko faces bake RGB565 gradients + glow directly into glyphs and include Date, Week, Steps, HR, Battery, Weather, Seconds & AM/PM!",
-                color = TextSecondary,
+                color = AppTheme.colors.textSecondary,
                 fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace,
                 modifier = Modifier.padding(top = 6.dp)
@@ -1791,11 +1817,11 @@ fun WatchFaceScreen(
             pendingUnsafeFile?.let { (fileName, bytes, summary) ->
                 AlertDialog(
                     onDismissRequest = { pendingUnsafeFile = null },
-                    title = { Text("Non-Native .iwf Rejected", color = AccentRed) },
+                    title = { Text("Non-Native .iwf Rejected", color = AppTheme.colors.red) },
                     text = {
                         Text(
                             "$summary\n\nTarget slot: ${selectedTargetSlot.ifBlank { "(none)" }}\n\nSending a non-native file can be rejected with D1 02 09 or wedge the watch.",
-                            color = TextPrimary,
+                            color = AppTheme.colors.textPrimary,
                             fontSize = 13.sp
                         )
                     },
@@ -1809,16 +1835,53 @@ fun WatchFaceScreen(
                                 onFlashBytes?.invoke(fileName, bytes, slot, sendD1SetFileInfo, d1Compression, d1FileType, effectivePrepareSlot, null, 0xFFFFFF, 0, 1)
                             }
                         ) {
-                            Text("Force Send", color = AccentRed, fontWeight = FontWeight.Bold)
+                            Text("Force Send", color = AppTheme.colors.red, fontWeight = FontWeight.Bold)
                         }
                     },
                     dismissButton = {
                         TextButton(onClick = { pendingUnsafeFile = null }) {
-                            Text("Cancel", color = TextSecondary)
+                            Text("Cancel", color = AppTheme.colors.textSecondary)
                         }
                     },
-                    containerColor = CardBackground
+                    containerColor = AppTheme.colors.card
                 )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Button(
+                onClick = {
+                    scope.launch {
+                        isWorking = true
+                        val res = withContext(Dispatchers.IO) {
+                            runCatching {
+                                IwfContainerCodec.projectFromStudioConfig(config, customPhotoBitmap)
+                            }
+                        }
+                        isWorking = false
+                        res.fold(
+                            onSuccess = { proj ->
+                                importedProject = proj
+                                editorProject = proj
+                            },
+                            onFailure = { err ->
+                                actionMessage = "Editor open failed: ${err.message}" to true
+                            }
+                        )
+                    }
+                },
+                enabled = !isWorking && !isTransferring,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.primary.copy(alpha = 0.16f),
+                    contentColor = colors.primary
+                ),
+                border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.65f)),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Default.Edit, contentDescription = null)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Open Widget Editor (Cloud-Dial)", fontWeight = FontWeight.Bold, fontSize = 12.sp)
             }
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -1839,14 +1902,14 @@ fun WatchFaceScreen(
                     }
                 },
                 enabled = !isWorking && !isTransferring,
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
-                border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.55f)),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = AppTheme.colors.textPrimary),
+                border = BorderStroke(1.dp, AppTheme.colors.primary.copy(alpha = 0.55f)),
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Icon(Icons.Default.FolderZip, contentDescription = null, tint = AccentCyan)
+                Icon(Icons.Default.FolderZip, contentDescription = null, tint = AppTheme.colors.primary)
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Export Editable .zip (VeryWatchTool)", fontSize = 11.5.sp, color = AccentCyan, fontWeight = FontWeight.SemiBold)
+                Text("Export Editable .zip (VeryWatchTool)", fontSize = 11.5.sp, color = AppTheme.colors.primary, fontWeight = FontWeight.SemiBold)
             }
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -1856,14 +1919,14 @@ fun WatchFaceScreen(
                     zipPickerLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "*/*"))
                 },
                 enabled = !isWorking && !isTransferring,
-                border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.75f)),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
+                border = BorderStroke(1.dp, AppTheme.colors.primary.copy(alpha = 0.75f)),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = AppTheme.colors.textPrimary),
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Icon(Icons.Default.Archive, contentDescription = null, tint = AccentCyan)
+                Icon(Icons.Default.Archive, contentDescription = null, tint = AppTheme.colors.primary)
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Import Project .zip (CloudDialMake)", fontWeight = FontWeight.SemiBold, color = AccentCyan)
+                Text("Import Project .zip (CloudDialMake)", fontWeight = FontWeight.SemiBold, color = AppTheme.colors.primary)
             }
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -1873,12 +1936,12 @@ fun WatchFaceScreen(
                     filePickerLauncher.launch(arrayOf("*/*"))
                 },
                 enabled = !isWorking && !isTransferring,
-                border = BorderStroke(1.dp, SurfaceBorder),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
+                border = BorderStroke(1.dp, AppTheme.colors.border),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = AppTheme.colors.textPrimary),
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Icon(Icons.Default.UploadFile, contentDescription = null, tint = AccentGreen)
+                Icon(Icons.Default.UploadFile, contentDescription = null, tint = AppTheme.colors.secondary)
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("Inspect / Flash Local .iwf / .iwf.lz", fontWeight = FontWeight.SemiBold)
             }
@@ -1887,7 +1950,7 @@ fun WatchFaceScreen(
                 val previewBmp = remember(info) { info.previewBitmap() ?: info.bgBitmap() }
                 AlertDialog(
                     onDismissRequest = { pendingInspectedBinary = null },
-                    title = { Text("Inspected: ${info.name}", color = AccentCyan, fontSize = 16.sp) },
+                    title = { Text("Inspected: ${info.name}", color = AppTheme.colors.primary, fontSize = 16.sp) },
                     text = {
                         Column(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1901,7 +1964,7 @@ fun WatchFaceScreen(
                                         .height(140.dp)
                                         .clip(RoundedCornerShape(14.dp))
                                         .background(Color.Black)
-                                        .border(1.dp, AccentCyan.copy(alpha = 0.6f), RoundedCornerShape(14.dp)),
+                                        .border(1.dp, AppTheme.colors.primary.copy(alpha = 0.6f), RoundedCornerShape(14.dp)),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Image(
@@ -1917,7 +1980,7 @@ fun WatchFaceScreen(
                                     "Device: ${info.deviceId} • Assets: ${info.fileCount} • v${info.version}\n" +
                                     "Size: ${origBytes.size} B (raw ${info.rawSize} B)" +
                                     (if (info.isSinglePhotoZ) " • Single RAW\\0 Photo" else ""),
-                                color = TextPrimary,
+                                color = AppTheme.colors.textPrimary,
                                 fontSize = 11.sp,
                                 fontFamily = FontFamily.Monospace
                             )
@@ -1925,7 +1988,7 @@ fun WatchFaceScreen(
                                 Text(
                                     text = "Widgets (${info.widgetSummaries.size}): " +
                                         info.widgetSummaries.take(8).joinToString(", "),
-                                    color = TextSecondary,
+                                    color = AppTheme.colors.textSecondary,
                                     fontSize = 10.sp,
                                     fontFamily = FontFamily.Monospace
                                 )
@@ -1959,7 +2022,7 @@ fun WatchFaceScreen(
                                     }
                                 }
                             ) {
-                                Text("Export .zip", color = AccentGreen, fontWeight = FontWeight.Bold)
+                                Text("Export .zip", color = AppTheme.colors.secondary, fontWeight = FontWeight.Bold)
                             }
                             TextButton(
                                 enabled = isConnected && onFlashBytes != null && !isTransferring,
@@ -1985,16 +2048,16 @@ fun WatchFaceScreen(
                                     onFlashBytes?.invoke(sendName, sendBytes, slot, sendD1SetFileInfo, sendComp, d1FileType, effectivePrepareSlot, null, 0xFFFFFF, 0, 1)
                                 }
                             ) {
-                                Text("Flash", color = AccentCyan, fontWeight = FontWeight.Bold)
+                                Text("Flash", color = AppTheme.colors.primary, fontWeight = FontWeight.Bold)
                             }
                         }
                     },
                     dismissButton = {
                         TextButton(onClick = { pendingInspectedBinary = null }) {
-                            Text("Close", color = TextSecondary)
+                            Text("Close", color = AppTheme.colors.textSecondary)
                         }
                     },
-                    containerColor = CardBackground
+                    containerColor = AppTheme.colors.card
                 )
             }
 
@@ -2004,11 +2067,105 @@ fun WatchFaceScreen(
                 text = "• Verified live on boAt Xtend fw 15: CloudDialMake iwf\\0 + RAW\\0 RGB565 BE + 1024 B FastLZ (.iwf.lz) flashed & rendered!\n" +
                     "• Auto Unique picks a fresh name (e.g. neko_1.iwf.lz, solar_1.iwf.lz) so multiple custom faces can coexist alongside wallpaper.z\n" +
                     "• Delete a custom face (trash icon above) if D1 01 0E (storage full) appears • Keep D1 08 OFF on fw 15",
-                color = TextSecondary,
+                color = AppTheme.colors.textSecondary,
                 fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace
             )
         }
+    }
+    editorProject?.let { editing ->
+        CloudDialEditorDialog(
+            initialProject = editing,
+            adaptToId206 = adaptImportedToId206,
+            isConnected = isConnected,
+            onDismiss = { editorProject = null },
+            onProjectUpdated = { updated ->
+                editorProject = updated
+                importedProject = updated
+            },
+            onSaveZip = { proj ->
+                scope.launch {
+                    isWorking = true
+                    val res = withContext(Dispatchers.IO) {
+                        val zipBytes = IwfContainerCodec.exportProjectToZip(proj)
+                        IwfContainerCodec.saveProjectZipToDownloads(context, proj.projectName, zipBytes)
+                    }
+                    isWorking = false
+                    actionMessage = res.fold(
+                        onSuccess = { path -> "Saved edited project ZIP:\n• $path" to false },
+                        onFailure = { err -> "ZIP save failed: ${err.message}" to true }
+                    )
+                }
+            },
+            onSaveIwfLz = { proj ->
+                scope.launch {
+                    isWorking = true
+                    val res = withContext(Dispatchers.IO) {
+                        val bundle = IwfContainerCodec.compileProjectToNativeIwf(
+                            project = proj,
+                            adaptToId206 = adaptImportedToId206,
+                            previewWidth = switcherPreviewSize.first,
+                            previewHeight = switcherPreviewSize.second,
+                            previewFileName = previewFileName,
+                            blockSize = fastLzBlockSize,
+                            previewFormat = previewFormat,
+                            iwfVersion = iwfVersion
+                        )
+                        NativeIwfBuilder.saveBundleToDownloads(context, bundle)
+                            .map { bundle to it }
+                    }
+                    isWorking = false
+                    actionMessage = res.fold(
+                        onSuccess = { (bundle, paths) ->
+                            "Compiled edited '${proj.projectName}' (-${bundle.compressionRatioPercent}%):\n• ${paths.first}\n• ${paths.second}" to false
+                        },
+                        onFailure = { err -> "Compile failed: ${err.message}" to true }
+                    )
+                }
+            },
+            onFlashProject = { proj ->
+                editorProject = null
+                importedProject = proj
+                scope.launch {
+                    if (!hasFetchedDials && installedDials.isEmpty()) {
+                        actionMessage = "Fetch installed watch faces first before flashing." to true
+                        return@launch
+                    }
+                    isWorking = true
+                    val compiled = withContext(Dispatchers.IO) {
+                        runCatching {
+                            IwfContainerCodec.compileProjectToNativeIwf(
+                                project = proj,
+                                adaptToId206 = adaptImportedToId206,
+                                previewWidth = switcherPreviewSize.first,
+                                previewHeight = switcherPreviewSize.second,
+                                previewFileName = previewFileName,
+                                blockSize = fastLzBlockSize,
+                                previewFormat = previewFormat,
+                                iwfVersion = iwfVersion
+                            )
+                        }
+                    }
+                    isWorking = false
+                    compiled.fold(
+                        onSuccess = { bundle ->
+                            val uploadName = NativeIwfBuilder.suggestUniqueDialName(
+                                proj.projectName,
+                                installedDials.map { it.name },
+                                activeExt
+                            )
+                            val payload = if (d1Compression == 0x02) bundle.compressedIwfLz else bundle.rawIwf
+                            val slot = if (effectivePrepareSlot) selectedTargetSlot.ifBlank { installedDials.lastOrNull()?.name.orEmpty() } else ""
+                            actionMessage = "Flashing edited '$uploadName' (${payload.size} B, ${bundle.fileCount} assets)..." to false
+                            onFlashBytes?.invoke(uploadName, payload, slot, sendD1SetFileInfo, d1Compression, d1FileType, effectivePrepareSlot, null, 0xFFFFFF, 0, 1)
+                        },
+                        onFailure = { err ->
+                            actionMessage = "Compile failed: ${err.message}" to true
+                        }
+                    )
+                }
+            }
+        )
     }
 }
 
@@ -2017,7 +2174,7 @@ private fun WatchBezelPreview(
     bitmap: android.graphics.Bitmap,
     accentHex: String
 ) {
-    val accent = parseComposeColor(accentHex, AccentCyan)
+    val accent = parseComposeColor(accentHex, AppTheme.colors.primary)
     Box(contentAlignment = Alignment.Center) {
         // Subtle ambient halo tinted to the active watch face accent
         Box(
@@ -2056,7 +2213,7 @@ private fun WatchBezelPreview(
                 .border(
                     width = 2.dp,
                     brush = Brush.linearGradient(
-                        listOf(accent.copy(alpha = 0.7f), SurfaceBorder, accent.copy(alpha = 0.25f))
+                        listOf(accent.copy(alpha = 0.7f), AppTheme.colors.border, accent.copy(alpha = 0.25f))
                     ),
                     shape = RoundedCornerShape(36.dp)
                 )
@@ -2084,14 +2241,14 @@ private fun TransferProgressCard(
     onDismiss: (() -> Unit)? = null
 ) {
     val accent = when (transferState.state) {
-        TransferState.COMPLETE -> AccentGreen
-        TransferState.ERROR -> AccentRed
-        else -> AccentCyan
+        TransferState.COMPLETE -> AppTheme.colors.secondary
+        TransferState.ERROR -> AppTheme.colors.red
+        else -> AppTheme.colors.primary
     }
     val percent = (transferState.progress * 100f).toInt().coerceIn(0, 100)
 
     Card(
-        colors = CardDefaults.cardColors(containerColor = CardBackground),
+        colors = CardDefaults.cardColors(containerColor = AppTheme.colors.card),
         shape = RoundedCornerShape(12.dp),
         border = BorderStroke(1.dp, accent.copy(alpha = 0.7f)),
         modifier = Modifier.fillMaxWidth()
@@ -2114,7 +2271,7 @@ private fun TransferProgressCard(
                 )
                 Text(
                     text = "${transferState.bytesSent}/${transferState.totalBytes} B",
-                    color = TextSecondary,
+                    color = AppTheme.colors.textSecondary,
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace
                 )
@@ -2123,7 +2280,7 @@ private fun TransferProgressCard(
             LinearProgressIndicator(
                 progress = { transferState.progress.coerceIn(0f, 1f) },
                 color = accent,
-                trackColor = SurfaceDark,
+                trackColor = AppTheme.colors.surface,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(6.dp)
@@ -2137,7 +2294,7 @@ private fun TransferProgressCard(
             ) {
                 Text(
                     text = transferState.statusMessage.ifBlank { transferState.fileName },
-                    color = TextPrimary,
+                    color = AppTheme.colors.textPrimary,
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
                     maxLines = 2,
@@ -2152,7 +2309,7 @@ private fun TransferProgressCard(
                     ) {
                         Text(
                             text = "CANCEL",
-                            color = AccentRed,
+                            color = AppTheme.colors.red,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace
@@ -2168,7 +2325,7 @@ private fun TransferProgressCard(
                     ) {
                         Text(
                             text = "DISMISS",
-                            color = TextSecondary,
+                            color = AppTheme.colors.textSecondary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace
@@ -2179,7 +2336,7 @@ private fun TransferProgressCard(
             if (transferState.lastAckHex.isNotBlank()) {
                 Text(
                     text = "Last ACK: ${transferState.lastAckHex}",
-                    color = TextSecondary,
+                    color = AppTheme.colors.textSecondary,
                     fontSize = 9.5.sp,
                     fontFamily = FontFamily.Monospace,
                     maxLines = 1,
@@ -2196,15 +2353,15 @@ private fun SectionCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     Card(
-        colors = CardDefaults.cardColors(containerColor = CardBackground),
+        colors = CardDefaults.cardColors(containerColor = AppTheme.colors.card),
         shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, SurfaceBorder),
+        border = BorderStroke(1.dp, AppTheme.colors.border),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Text(
                 text = title,
-                color = TextSecondary,
+                color = AppTheme.colors.textSecondary,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace
@@ -2224,9 +2381,9 @@ private fun StudioToggleChip(
     onClick: () -> Unit
 ) {
     Surface(
-        color = if (selected) accent.copy(alpha = 0.16f) else SurfaceDark,
+        color = if (selected) accent.copy(alpha = 0.16f) else AppTheme.colors.surface,
         shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(1.dp, if (selected) accent else SurfaceBorder),
+        border = BorderStroke(1.dp, if (selected) accent else AppTheme.colors.border),
         modifier = modifier.clickable(onClick = onClick)
     ) {
         Box(
@@ -2235,7 +2392,7 @@ private fun StudioToggleChip(
         ) {
             Text(
                 text = label,
-                color = if (selected) accent else TextSecondary,
+                color = if (selected) accent else AppTheme.colors.textSecondary,
                 fontSize = 11.sp,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                 fontFamily = FontFamily.Monospace,

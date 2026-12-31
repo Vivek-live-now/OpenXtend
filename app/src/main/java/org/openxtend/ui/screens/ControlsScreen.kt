@@ -18,6 +18,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.openxtend.model.WatchSettings
+import org.openxtend.ui.components.ThemeSelectorStrip
 import org.openxtend.ui.theme.*
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -26,6 +27,8 @@ import kotlin.math.roundToInt
 fun ControlsScreen(
     isConnected: Boolean,
     settings: WatchSettings,
+    currentTheme: AppThemePreset = AppThemePreset.CYBER_OLED,
+    onSelectTheme: (AppThemePreset) -> Unit = {},
     weatherSummary: String = "",
     onToggleRaiseToWake: (Boolean) -> Unit,
     onToggleMusicControl: (Boolean) -> Unit,
@@ -89,25 +92,34 @@ fun ControlsScreen(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(DarkBackground),
+            .background(AppTheme.colors.background),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         item {
             Text(
                 text = "HARDWARE CONTROLS",
-                color = AccentCyan,
+                color = AppTheme.colors.primary,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace
             )
         }
 
+        item {
+            SectionCard(title = "APP APPEARANCE & THEME") {
+                ThemeSelectorStrip(
+                    selected = currentTheme,
+                    onSelect = onSelectTheme
+                )
+            }
+        }
+
         if (!isConnected) {
             item {
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = SurfaceDark),
-                    border = BorderStroke(1.dp, AccentRed.copy(alpha = 0.4f)),
+                    colors = CardDefaults.cardColors(containerColor = AppTheme.colors.surface),
+                    border = BorderStroke(1.dp, AppTheme.colors.red.copy(alpha = 0.4f)),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -119,12 +131,12 @@ fun ControlsScreen(
                         Icon(
                             imageVector = Icons.Default.BluetoothDisabled,
                             contentDescription = null,
-                            tint = AccentRed,
+                            tint = AppTheme.colors.red,
                             modifier = Modifier.size(20.dp)
                         )
                         Text(
                             text = "Connect your boAt Xtend to configure device settings.",
-                            color = TextSecondary,
+                            color = AppTheme.colors.textSecondary,
                             fontSize = 13.sp
                         )
                     }
@@ -167,20 +179,20 @@ fun ControlsScreen(
                         Icon(
                             imageVector = Icons.Default.BrightnessHigh,
                             contentDescription = null,
-                            tint = if (isConnected) AccentCyan else TextSecondary,
+                            tint = if (isConnected) AppTheme.colors.primary else AppTheme.colors.textSecondary,
                             modifier = Modifier.size(22.dp)
                         )
                         Spacer(modifier = Modifier.width(12.dp))
                         Text(
                             text = "Screen Brightness",
-                            color = TextPrimary,
+                            color = AppTheme.colors.textPrimary,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 15.sp
                         )
                     }
                     Text(
                         text = "${draftBrightness.roundToInt()}%",
-                        color = if (isConnected) AccentCyan else TextSecondary,
+                        color = if (isConnected) AppTheme.colors.primary else AppTheme.colors.textSecondary,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace
@@ -195,11 +207,11 @@ fun ControlsScreen(
                     valueRange = 10f..100f,
                     enabled = isConnected,
                     colors = SliderDefaults.colors(
-                        thumbColor = AccentCyan,
-                        activeTrackColor = AccentCyan,
-                        inactiveTrackColor = SurfaceBorder,
-                        disabledThumbColor = TextSecondary,
-                        disabledActiveTrackColor = SurfaceBorder
+                        thumbColor = AppTheme.colors.primary,
+                        activeTrackColor = AppTheme.colors.primary,
+                        inactiveTrackColor = AppTheme.colors.border,
+                        disabledThumbColor = AppTheme.colors.textSecondary,
+                        disabledActiveTrackColor = AppTheme.colors.border
                     )
                 )
 
@@ -210,20 +222,20 @@ fun ControlsScreen(
                     Icon(
                         imageVector = Icons.Default.Timer,
                         contentDescription = null,
-                        tint = TextSecondary,
+                        tint = AppTheme.colors.textSecondary,
                         modifier = Modifier.size(22.dp)
                     )
                     Spacer(modifier = Modifier.width(12.dp))
                     Column {
                         Text(
                             text = "Screen Timeout",
-                            color = TextSecondary,
+                            color = AppTheme.colors.textSecondary,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 15.sp
                         )
                         Text(
                             text = "Disabled for safety (0x03 0x27 is Factory Default on A200)",
-                            color = AccentRed.copy(alpha = 0.85f),
+                            color = AppTheme.colors.red.copy(alpha = 0.85f),
                             fontSize = 10.sp,
                             fontFamily = FontFamily.Monospace
                         )
@@ -245,13 +257,13 @@ fun ControlsScreen(
                     Icon(
                         imageVector = Icons.Default.Watch,
                         contentDescription = null,
-                        tint = if (isConnected) AccentCyan else TextSecondary,
+                        tint = if (isConnected) AppTheme.colors.primary else AppTheme.colors.textSecondary,
                         modifier = Modifier.size(22.dp)
                     )
                     Spacer(modifier = Modifier.width(12.dp))
                     Text(
                         text = "Wearing Hand",
-                        color = TextPrimary,
+                        color = AppTheme.colors.textPrimary,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 15.sp
                     )
@@ -335,20 +347,20 @@ fun ControlsScreen(
                         Icon(
                             imageVector = Icons.Default.DirectionsWalk,
                             contentDescription = null,
-                            tint = if (isConnected) AccentCyan else TextSecondary,
+                            tint = if (isConnected) AppTheme.colors.primary else AppTheme.colors.textSecondary,
                             modifier = Modifier.size(22.dp)
                         )
                         Spacer(modifier = Modifier.width(12.dp))
                         Text(
                             text = "Daily Step Goal",
-                            color = TextPrimary,
+                            color = AppTheme.colors.textPrimary,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 15.sp
                         )
                     }
                     Text(
                         text = String.format(Locale.US, "%,d steps", snappedGoal),
-                        color = if (isConnected) AccentGreen else TextSecondary,
+                        color = if (isConnected) AppTheme.colors.secondary else AppTheme.colors.textSecondary,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace
@@ -365,13 +377,13 @@ fun ControlsScreen(
                     steps = 35,
                     enabled = isConnected,
                     colors = SliderDefaults.colors(
-                        thumbColor = AccentGreen,
-                        activeTrackColor = AccentGreen,
-                        inactiveTrackColor = SurfaceBorder,
-                        activeTickColor = DarkBackground,
-                        inactiveTickColor = SurfaceBorder,
-                        disabledThumbColor = TextSecondary,
-                        disabledActiveTrackColor = SurfaceBorder
+                        thumbColor = AppTheme.colors.secondary,
+                        activeTrackColor = AppTheme.colors.secondary,
+                        inactiveTrackColor = AppTheme.colors.border,
+                        activeTickColor = AppTheme.colors.background,
+                        inactiveTickColor = AppTheme.colors.border,
+                        disabledThumbColor = AppTheme.colors.textSecondary,
+                        disabledActiveTrackColor = AppTheme.colors.border
                     )
                 )
             }
@@ -489,10 +501,10 @@ fun ControlsScreen(
                     onClick = onPushWeather,
                     enabled = isConnected && settings.weatherEnabled,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = AccentCyan,
-                        contentColor = DarkBackground,
-                        disabledContainerColor = SurfaceDark,
-                        disabledContentColor = TextSecondary
+                        containerColor = AppTheme.colors.primary,
+                        contentColor = AppTheme.colors.background,
+                        disabledContainerColor = AppTheme.colors.surface,
+                        disabledContentColor = AppTheme.colors.textSecondary
                     ),
                     shape = RoundedCornerShape(8.dp),
                     modifier = Modifier.fillMaxWidth()
@@ -506,7 +518,7 @@ fun ControlsScreen(
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
                         text = "Status: $weatherSummary",
-                        color = AccentCyan,
+                        color = AppTheme.colors.primary,
                         fontSize = 12.sp,
                         fontFamily = FontFamily.Monospace
                     )
@@ -549,14 +561,14 @@ fun ControlsScreen(
                         onClick = onFindWatch,
                         enabled = isConnected,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = AccentCyan.copy(alpha = 0.16f),
-                            contentColor = AccentCyan,
-                            disabledContainerColor = SurfaceDark,
-                            disabledContentColor = TextSecondary
+                            containerColor = AppTheme.colors.primary.copy(alpha = 0.16f),
+                            contentColor = AppTheme.colors.primary,
+                            disabledContainerColor = AppTheme.colors.surface,
+                            disabledContentColor = AppTheme.colors.textSecondary
                         ),
                         border = BorderStroke(
                             1.dp,
-                            if (isConnected) AccentCyan.copy(alpha = 0.4f) else SurfaceBorder
+                            if (isConnected) AppTheme.colors.primary.copy(alpha = 0.4f) else AppTheme.colors.border
                         ),
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier.weight(1f)
@@ -569,8 +581,8 @@ fun ControlsScreen(
                         onClick = onStopFindWatch,
                         enabled = isConnected,
                         shape = RoundedCornerShape(8.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = AccentRed),
-                        border = BorderStroke(1.dp, if (isConnected) AccentRed.copy(alpha = 0.45f) else SurfaceBorder)
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = AppTheme.colors.red),
+                        border = BorderStroke(1.dp, if (isConnected) AppTheme.colors.red.copy(alpha = 0.45f) else AppTheme.colors.border)
                     ) {
                         Text("Stop", fontWeight = FontWeight.Bold)
                     }
@@ -580,7 +592,7 @@ fun ControlsScreen(
 
                 Text(
                     text = "DEVICE MANAGEMENT",
-                    color = TextSecondary,
+                    color = AppTheme.colors.textSecondary,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace
@@ -666,15 +678,15 @@ private fun SectionCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     Card(
-        colors = CardDefaults.cardColors(containerColor = CardBackground),
-        border = BorderStroke(1.dp, SurfaceBorder),
+        colors = CardDefaults.cardColors(containerColor = AppTheme.colors.card),
+        border = BorderStroke(1.dp, AppTheme.colors.border),
         shape = RoundedCornerShape(12.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(
                 text = title,
-                color = TextSecondary,
+                color = AppTheme.colors.textSecondary,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace
@@ -687,7 +699,7 @@ private fun SectionCard(
 
 @Composable
 private fun SectionDivider() {
-    HorizontalDivider(color = SurfaceBorder, modifier = Modifier.padding(vertical = 12.dp))
+    HorizontalDivider(color = AppTheme.colors.border, modifier = Modifier.padding(vertical = 12.dp))
 }
 
 @Composable
@@ -711,20 +723,20 @@ private fun ControlSwitchRow(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (enabled) AccentCyan else TextSecondary,
+                tint = if (enabled) AppTheme.colors.primary else AppTheme.colors.textSecondary,
                 modifier = Modifier.size(22.dp)
             )
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.padding(end = 8.dp)) {
                 Text(
                     text = title,
-                    color = if (enabled) TextPrimary else TextSecondary,
+                    color = if (enabled) AppTheme.colors.textPrimary else AppTheme.colors.textSecondary,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 15.sp
                 )
                 Text(
                     text = subtitle,
-                    color = TextSecondary,
+                    color = AppTheme.colors.textSecondary,
                     fontSize = 12.sp
                 )
             }
@@ -735,14 +747,14 @@ private fun ControlSwitchRow(
             onCheckedChange = onCheckedChange,
             enabled = enabled,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = DarkBackground,
-                checkedTrackColor = AccentCyan,
-                uncheckedThumbColor = TextSecondary,
-                uncheckedTrackColor = SurfaceBorder,
-                disabledCheckedThumbColor = DarkBackground,
-                disabledCheckedTrackColor = SurfaceBorder,
-                disabledUncheckedThumbColor = TextSecondary,
-                disabledUncheckedTrackColor = SurfaceDark
+                checkedThumbColor = AppTheme.colors.background,
+                checkedTrackColor = AppTheme.colors.primary,
+                uncheckedThumbColor = AppTheme.colors.textSecondary,
+                uncheckedTrackColor = AppTheme.colors.border,
+                disabledCheckedThumbColor = AppTheme.colors.background,
+                disabledCheckedTrackColor = AppTheme.colors.border,
+                disabledUncheckedThumbColor = AppTheme.colors.textSecondary,
+                disabledUncheckedTrackColor = AppTheme.colors.surface
             )
         )
     }
@@ -766,13 +778,13 @@ private fun <T> OptionChipRow(
                 onClick = { onSelect(option) },
                 enabled = enabled,
                 color = when {
-                    isSelected && enabled -> AccentCyan.copy(alpha = 0.2f)
-                    isSelected -> SurfaceBorder.copy(alpha = 0.45f)
-                    else -> SurfaceDark
+                    isSelected && enabled -> AppTheme.colors.primary.copy(alpha = 0.2f)
+                    isSelected -> AppTheme.colors.border.copy(alpha = 0.45f)
+                    else -> AppTheme.colors.surface
                 },
                 border = BorderStroke(
                     1.dp,
-                    if (isSelected && enabled) AccentCyan else SurfaceBorder
+                    if (isSelected && enabled) AppTheme.colors.primary else AppTheme.colors.border
                 ),
                 shape = RoundedCornerShape(8.dp),
                 modifier = Modifier.weight(1f)
@@ -783,7 +795,7 @@ private fun <T> OptionChipRow(
                 ) {
                     Text(
                         text = labelFor(option),
-                        color = if (isSelected && enabled) AccentCyan else TextSecondary,
+                        color = if (isSelected && enabled) AppTheme.colors.primary else AppTheme.colors.textSecondary,
                         fontSize = 12.sp,
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                         fontFamily = FontFamily.Monospace,
@@ -805,8 +817,8 @@ private fun HourStepper(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        color = SurfaceDark,
-        border = BorderStroke(1.dp, SurfaceBorder),
+        color = AppTheme.colors.surface,
+        border = BorderStroke(1.dp, AppTheme.colors.border),
         shape = RoundedCornerShape(8.dp),
         modifier = modifier
     ) {
@@ -816,7 +828,7 @@ private fun HourStepper(
         ) {
             Text(
                 text = label,
-                color = TextSecondary,
+                color = AppTheme.colors.textSecondary,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace
@@ -834,7 +846,7 @@ private fun HourStepper(
                 )
                 Text(
                     text = String.format(Locale.US, "%02d:00", hour.coerceIn(0, 23)),
-                    color = if (enabled) TextPrimary else TextSecondary,
+                    color = if (enabled) AppTheme.colors.textPrimary else AppTheme.colors.textSecondary,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace
@@ -873,13 +885,13 @@ private fun AlarmRow(
                 Icon(
                     imageVector = Icons.Default.Alarm,
                     contentDescription = null,
-                    tint = if (enabled && draftEnabled) AccentCyan else TextSecondary,
+                    tint = if (enabled && draftEnabled) AppTheme.colors.primary else AppTheme.colors.textSecondary,
                     modifier = Modifier.size(20.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = "Alarm ${index + 1}" + if (isDirty) " • Unsaved" else "",
-                    color = if (isDirty) AccentGreen else if (enabled) TextPrimary else TextSecondary,
+                    color = if (isDirty) AppTheme.colors.secondary else if (enabled) AppTheme.colors.textPrimary else AppTheme.colors.textSecondary,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 14.sp
                 )
@@ -890,10 +902,10 @@ private fun AlarmRow(
                 onCheckedChange = { draftEnabled = it },
                 enabled = enabled,
                 colors = SwitchDefaults.colors(
-                    checkedThumbColor = DarkBackground,
-                    checkedTrackColor = AccentCyan,
-                    uncheckedThumbColor = TextSecondary,
-                    uncheckedTrackColor = SurfaceBorder
+                    checkedThumbColor = AppTheme.colors.background,
+                    checkedTrackColor = AppTheme.colors.primary,
+                    uncheckedThumbColor = AppTheme.colors.textSecondary,
+                    uncheckedTrackColor = AppTheme.colors.border
                 )
             )
         }
@@ -906,8 +918,8 @@ private fun AlarmRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Surface(
-                color = SurfaceDark,
-                border = BorderStroke(1.dp, SurfaceBorder),
+                color = AppTheme.colors.surface,
+                border = BorderStroke(1.dp, AppTheme.colors.border),
                 shape = RoundedCornerShape(8.dp),
                 modifier = Modifier.weight(1f)
             ) {
@@ -923,7 +935,7 @@ private fun AlarmRow(
                     )
                     Text(
                         text = String.format(Locale.US, "%02d", draftHour),
-                        color = if (enabled) TextPrimary else TextSecondary,
+                        color = if (enabled) AppTheme.colors.textPrimary else AppTheme.colors.textSecondary,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace
@@ -936,7 +948,7 @@ private fun AlarmRow(
 
                     Text(
                         text = ":",
-                        color = AccentCyan,
+                        color = AppTheme.colors.primary,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace
@@ -949,7 +961,7 @@ private fun AlarmRow(
                     )
                     Text(
                         text = String.format(Locale.US, "%02d", draftMinute),
-                        color = if (enabled) TextPrimary else TextSecondary,
+                        color = if (enabled) AppTheme.colors.textPrimary else AppTheme.colors.textSecondary,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace
@@ -966,14 +978,14 @@ private fun AlarmRow(
                 onClick = { onApply(draftEnabled, draftHour, draftMinute) },
                 enabled = enabled,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = AccentCyan.copy(alpha = 0.2f),
-                    contentColor = AccentCyan,
-                    disabledContainerColor = SurfaceDark,
-                    disabledContentColor = TextSecondary
+                    containerColor = AppTheme.colors.primary.copy(alpha = 0.2f),
+                    contentColor = AppTheme.colors.primary,
+                    disabledContainerColor = AppTheme.colors.surface,
+                    disabledContentColor = AppTheme.colors.textSecondary
                 ),
                 border = BorderStroke(
                     1.dp,
-                    if (enabled) AccentCyan.copy(alpha = 0.45f) else SurfaceBorder
+                    if (enabled) AppTheme.colors.primary.copy(alpha = 0.45f) else AppTheme.colors.border
                 ),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                 shape = RoundedCornerShape(8.dp)
@@ -993,16 +1005,16 @@ private fun CompactStepperButton(
     Surface(
         onClick = onClick,
         enabled = enabled,
-        color = CardBackground,
+        color = AppTheme.colors.card,
         shape = RoundedCornerShape(6.dp),
-        border = BorderStroke(1.dp, SurfaceBorder),
+        border = BorderStroke(1.dp, AppTheme.colors.border),
         modifier = Modifier.size(28.dp)
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (enabled) AccentCyan else TextSecondary,
+                tint = if (enabled) AppTheme.colors.primary else AppTheme.colors.textSecondary,
                 modifier = Modifier.size(16.dp)
             )
         }
@@ -1020,14 +1032,14 @@ private fun DangerActionButton(
         onClick = onClick,
         enabled = enabled,
         colors = ButtonDefaults.buttonColors(
-            containerColor = AccentRed.copy(alpha = 0.16f),
-            contentColor = AccentRed,
-            disabledContainerColor = SurfaceDark,
-            disabledContentColor = TextSecondary
+            containerColor = AppTheme.colors.red.copy(alpha = 0.16f),
+            contentColor = AppTheme.colors.red,
+            disabledContainerColor = AppTheme.colors.surface,
+            disabledContentColor = AppTheme.colors.textSecondary
         ),
         border = BorderStroke(
             1.dp,
-            if (enabled) AccentRed.copy(alpha = 0.35f) else SurfaceBorder
+            if (enabled) AppTheme.colors.red.copy(alpha = 0.35f) else AppTheme.colors.border
         ),
         shape = RoundedCornerShape(8.dp),
         modifier = Modifier.fillMaxWidth()
@@ -1048,18 +1060,18 @@ private fun ConfirmPowerDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title, color = TextPrimary) },
-        text = { Text(message, color = TextSecondary) },
+        title = { Text(title, color = AppTheme.colors.textPrimary) },
+        text = { Text(message, color = AppTheme.colors.textSecondary) },
         confirmButton = {
             TextButton(onClick = onConfirm) {
-                Text(confirmLabel, color = AccentRed, fontWeight = FontWeight.Bold)
+                Text(confirmLabel, color = AppTheme.colors.red, fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel", color = TextSecondary)
+                Text("Cancel", color = AppTheme.colors.textSecondary)
             }
         },
-        containerColor = CardBackground
+        containerColor = AppTheme.colors.card
     )
 }

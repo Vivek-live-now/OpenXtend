@@ -198,6 +198,10 @@ class WatchSettingsRepository(context: Context) {
         get() = prefs.getBoolean(KEY_VOICE_LIVE_MONITOR, true)
         set(value) = prefs.edit().putBoolean(KEY_VOICE_LIVE_MONITOR, value).apply()
 
+    var appThemeId: String
+        get() = prefs.getString(KEY_APP_THEME_ID, "cyber_oled") ?: "cyber_oled"
+        set(value) = prefs.edit().putString(KEY_APP_THEME_ID, value).apply()
+
     var enabledNotificationAppNames: Set<String>
         get() {
             if (!prefs.getBoolean(KEY_NOTIF_PREFS_INITIALIZED, false)) {
@@ -359,6 +363,7 @@ class WatchSettingsRepository(context: Context) {
         private const val KEY_BANNER_FALLBACK_REPLY = "voice_banner_fallback_reply"
         private const val KEY_VOICE_DEBUG_ONLY = "voice_debug_only"
         private const val KEY_VOICE_LIVE_MONITOR = "voice_live_monitor"
+        private const val KEY_APP_THEME_ID = "app_theme_id"
 
         private val _notificationHistory =
             MutableStateFlow<List<NotificationHistoryEntry>>(emptyList())

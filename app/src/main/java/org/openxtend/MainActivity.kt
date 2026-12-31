@@ -15,6 +15,16 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
@@ -23,6 +33,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -44,12 +55,9 @@ import org.openxtend.ui.screens.DashboardScreen
 import org.openxtend.ui.screens.GeminiScreen
 import org.openxtend.ui.screens.NotificationsScreen
 import org.openxtend.ui.screens.WatchFaceScreen
-import org.openxtend.ui.theme.AccentCyan
-import org.openxtend.ui.theme.DarkBackground
+import org.openxtend.ui.theme.AppTheme
+import org.openxtend.ui.theme.AppThemePreset
 import org.openxtend.ui.theme.OpenXtendTheme
-import org.openxtend.ui.theme.SurfaceBorder
-import org.openxtend.ui.theme.SurfaceDark
-import org.openxtend.ui.theme.TextSecondary
 
 enum class MainTab(val title: String, val icon: ImageVector) {
     DASHBOARD("Dashboard", Icons.Default.Watch),
@@ -120,8 +128,19 @@ class MainActivity : ComponentActivity() {
         bindService(serviceIntent, serviceConnection, Context.BIND_AUTO_CREATE)
 
         setContent {
-            OpenXtendTheme {
-                MainContent()
+            val settingsRepo = remember { WatchSettingsRepository(applicationContext) }
+            var currentThemePreset by remember {
+                mutableStateOf(AppThemePreset.fromId(settingsRepo.appThemeId))
+            }
+            OpenXtendTheme(themePreset = currentThemePreset) {
+                MainContent(
+                    settingsRepo = settingsRepo,
+                    currentThemePreset = currentThemePreset,
+                    onSelectTheme = { preset ->
+                        currentThemePreset = preset
+                        settingsRepo.appThemeId = preset.id
+                    }
+                )
             }
         }
     }
@@ -162,11 +181,15 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun MainContent() {
+    private fun MainContent(
+        settingsRepo: WatchSettingsRepository,
+        currentThemePreset: AppThemePreset,
+        onSelectTheme: (AppThemePreset) -> Unit
+    ) {
+        val colors = AppTheme.colors
         val isBound by isBoundState
         val stateHolder = rememberSaveableStateHolder()
         var currentTab by remember { mutableStateOf(MainTab.DASHBOARD) }
-        val settingsRepo = remember { WatchSettingsRepository(applicationContext) }
         var settings by remember {
             val saved = settingsRepo.load()
             val mappedApps = saved.enabledNotificationAppNames.mapNotNull { name ->
@@ -254,25 +277,38 @@ class MainActivity : ComponentActivity() {
         }
 
         Scaffold(
+            containerColor = colors.background,
             bottomBar = {
-                Column(modifier = Modifier.background(SurfaceDark)) {
-                    HorizontalDivider(color = SurfaceBorder, thickness = 1.dp)
+                Column(modifier = Modifier.background(colors.surface)) {
+                    HorizontalDivider(color = colors.border, thickness = 1.dp)
                     NavigationBar(
-                        containerColor = SurfaceDark,
+                        containerColor = colors.surface,
                         tonalElevation = 0.dp
                     ) {
                         MainTab.values().forEach { tab ->
+                            val isSelected = currentTab == tab
+                            val iconScale by animateFloatAsState(
+                                targetValue = if (isSelected) 1.14f else 1f,
+                                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+                                label = "navScale_${tab.name}"
+                            )
                             NavigationBarItem(
-                                icon = { Icon(tab.icon, contentDescription = tab.title) },
+                                icon = {
+                                    Icon(
+                                        imageVector = tab.icon,
+                                        contentDescription = tab.title,
+                                        modifier = Modifier.scale(iconScale)
+                                    )
+                                },
                                 label = { Text(tab.title, maxLines = 1) },
-                                selected = (currentTab == tab),
+                                selected = isSelected,
                                 onClick = { currentTab = tab },
                                 colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = AccentCyan,
-                                    selectedTextColor = AccentCyan,
-                                    unselectedIconColor = TextSecondary,
-                                    unselectedTextColor = TextSecondary,
-                                    indicatorColor = AccentCyan.copy(alpha = 0.14f)
+                                    selectedIconColor = colors.primary,
+                                    selectedTextColor = colors.primary,
+                                    unselectedIconColor = colors.textSecondary,
+                                    unselectedTextColor = colors.textSecondary,
+                                    indicatorColor = colors.primary.copy(alpha = 0.16f)
                                 )
                             )
                         }
@@ -283,16 +319,31 @@ class MainActivity : ComponentActivity() {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .background(colors.background)
                     .padding(paddingValues)
             ) {
-                stateHolder.SaveableStateProvider(currentTab.name) {
-                when (currentTab) {
-                    MainTab.DASHBOARD -> DashboardScreen(
-                        connectionStatus = connectionStatus,
-                        watchInfo = watchInfo,
-                        discoveredDevices = discoveredDevices,
-                        isFindPhoneRinging = isFindPhoneRinging,
-                        onStopFindPhone = { boundService?.stopFindPhoneAlarm() },
+                AnimatedContent(
+                    targetState = currentTab,
+                    transitionSpec = {
+                        val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
+                        (fadeIn(tween(220)) + slideInHorizontally(tween(220)) { it / 16 * dir })
+                            .togetherWith(
+                                fadeOut(tween(180)) + slideOutHorizontally(tween(180)) { -it / 16 * dir }
+                            )
+                    },
+                    label = "tabTransition"
+                ) { tab ->
+                    stateHolder.SaveableStateProvider(tab.name) {
+                        when (tab) {
+                            MainTab.DASHBOARD -> DashboardScreen(
+                                connectionStatus = connectionStatus,
+                                watchInfo = watchInfo,
+                                discoveredDevices = discoveredDevices,
+                                isFindPhoneRinging = isFindPhoneRinging,
+                                currentTheme = currentThemePreset,
+                                onSelectTheme = onSelectTheme,
+                                stepGoal = settings.stepGoal,
+                                onStopFindPhone = { boundService?.stopFindPhoneAlarm() },
                         onStartScan = { boundService?.bleManager?.startScan() },
                         onStopScan = { boundService?.bleManager?.stopScan() },
                         onConnectDevice = { device -> boundService?.bleManager?.connect(device) },
@@ -413,6 +464,8 @@ class MainActivity : ComponentActivity() {
                     MainTab.CONTROLS -> ControlsScreen(
                         isConnected = (connectionStatus == ConnectionStatus.CONNECTED),
                         settings = settings,
+                        currentTheme = currentThemePreset,
+                        onSelectTheme = onSelectTheme,
                         weatherSummary = if (watchInfo.lastWeatherSummary.isNotBlank()) watchInfo.lastWeatherSummary else weatherSummary,
                         onToggleRaiseToWake = { enabled ->
                             settings = settings.copy(raiseToWake = enabled)
@@ -670,6 +723,7 @@ class MainActivity : ComponentActivity() {
                             boundService?.bleManager?.bulkTransferManager?.reset()
                         }
                     )
+                }
                 }
                 }
             }

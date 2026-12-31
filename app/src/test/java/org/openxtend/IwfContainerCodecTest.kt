@@ -182,4 +182,75 @@ class IwfContainerCodecTest {
         assertEquals(140L, (watchItem["houranchory"] as Number).toLong())
         assertEquals(100L, (watchItem["hourcentery"] as Number).toLong()) // handScale = min(1.0, 1.167) = 1.0
     }
+
+    @Test
+    fun encodeRawImageSupportsCloudDialPixelFormatsAndProjectValidator() {
+        val pixels = intArrayOf(
+            0xFFFF0000.toInt(), 0xFF00FF00.toInt(),
+            0xFF0000FF.toInt(), 0x80FFFFFF.toInt()
+        )
+        // 1. Opaque RGB565 (0x05) — no alpha plane
+        val rgb565 = NativeIwfBuilder.encodeRawImage(2, 2, pixels, formatByte = NativeIwfBuilder.FORMAT_RGB565)
+        assertEquals(16 + 8, rgb565.size)
+        assertEquals(0x05, rgb565[8].toInt() and 0xFF)
+        assertEquals(0x00, rgb565[9].toInt() and 0xFF)
+
+        // 2. BGR565 (0x45) — pure red swaps to 0x001F
+        val bgr565 = NativeIwfBuilder.encodeRawImage(2, 2, pixels, formatByte = NativeIwfBuilder.FORMAT_BGR565)
+        assertEquals(0x45, bgr565[8].toInt() and 0xFF)
+        assertEquals(0x00, bgr565[16].toInt() and 0xFF)
+        assertEquals(0x1F, bgr565[17].toInt() and 0xFF)
+
+        // 3. RGB222 (0x02) — 1 byte per pixel + alpha plane because last pixel alpha=0x80
+        val rgb222 = NativeIwfBuilder.encodeRawImage(2, 2, pixels, formatByte = NativeIwfBuilder.FORMAT_RGB222)
+        assertEquals(0x02, rgb222[8].toInt() and 0xFF)
+        assertEquals(16 + 4 + 2, rgb222.size)
+
+        // 4. ARGB888 (0x88) — 4 bytes per pixel
+        val argb888 = NativeIwfBuilder.encodeRawImage(2, 2, pixels, formatByte = NativeIwfBuilder.FORMAT_ARGB888)
+        assertEquals(0x88, argb888[8].toInt() and 0xFF)
+        assertEquals(16 + 16, argb888.size)
+
+        // 5. Full Cloud-Dial-Studio 29-widget catalog
+        assertEquals(29, IwfContainerCodec.CLOUD_DIAL_WIDGETS.size)
+        assertTrue(IwfContainerCodec.CLOUD_DIAL_WIDGETS.any { it.type == "meter" })
+        assertTrue(IwfContainerCodec.CLOUD_DIAL_WIDGETS.any { it.type == "shortcut" })
+
+        // 6. iwfVersion=2 rewrite (matching witch2.iwf.lz)
+        val rawJson = """{"version":1,"clouddialversion":3,"preview":"preview.png","name":"t","bkground":"bg.png","item":[{"widget":"custom","type":"hour","x":250,"y":10,"w":40,"h":20,"font":"missing_font","fontnum":10}]}"""
+        val rewrittenV2 = IwfContainerCodec.rewriteIwfJsonForTarget(
+            iwfJsonRaw = rawJson,
+            sourceW = 240,
+            sourceH = 280,
+            targetW = 240,
+            targetH = 280,
+            previewFileName = "preview_2.bmp",
+            adaptCoords = true,
+            iwfVersion = 2
+        )
+        @Suppress("UNCHECKED_CAST")
+        val v2Obj = IwfContainerCodec.parseJson(rewrittenV2) as Map<String, Any?>
+        assertEquals(2L, (v2Obj["version"] as Number).toLong())
+        assertEquals("preview_2.bmp", v2Obj["preview"])
+
+        // 7. validateProject catches missing bg (ERROR), out-of-bounds widget (WARN), and missing font folder (WARN)
+        val proj = ImportedWatchProject(
+            projectName = "val_test",
+            sourceDeviceId = "ID206",
+            sourceWidth = 240,
+            sourceHeight = 280,
+            iwfJsonRaw = rawJson,
+            iwf1JsonRaw = null,
+            fontJsonRaw = """{"item":[]}""",
+            rootImages = emptyMap(),
+            subFolderImages = emptyMap(),
+            fontBppByName = emptyMap(),
+            widgetSummaries = listOf("custom/hour"),
+            warnings = emptyList()
+        )
+        val issues = IwfContainerCodec.validateProject(proj, adaptToId206 = false)
+        assertTrue(issues.any { it.level == ProjectIssueLevel.ERROR && it.message.contains("bg.png") })
+        assertTrue(issues.any { it.level == ProjectIssueLevel.WARN && it.message.contains("canvas", ignoreCase = true) })
+        assertTrue(issues.any { it.level == ProjectIssueLevel.WARN && it.message.contains("missing font", ignoreCase = true) })
+    }
 }

@@ -68,14 +68,14 @@ fun NotificationsScreen(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(DarkBackground),
+            .background(AppTheme.colors.background),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         item {
             Text(
                 text = "NOTIFICATION BRIDGE",
-                color = AccentCyan,
+                color = AppTheme.colors.primary,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace
@@ -86,8 +86,8 @@ fun NotificationsScreen(
         if (isDndActive) {
             item {
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = AccentRed.copy(alpha = 0.12f)),
-                    border = BorderStroke(1.dp, AccentRed.copy(alpha = 0.5f)),
+                    colors = CardDefaults.cardColors(containerColor = AppTheme.colors.red.copy(alpha = 0.12f)),
+                    border = BorderStroke(1.dp, AppTheme.colors.red.copy(alpha = 0.5f)),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -101,13 +101,13 @@ fun NotificationsScreen(
                         Icon(
                             imageVector = Icons.Default.DoNotDisturbOn,
                             contentDescription = null,
-                            tint = AccentRed,
+                            tint = AppTheme.colors.red,
                             modifier = Modifier.size(24.dp)
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "DO NOT DISTURB ACTIVE",
-                                color = AccentRed,
+                                color = AppTheme.colors.red,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 fontFamily = FontFamily.Monospace
@@ -115,7 +115,7 @@ fun NotificationsScreen(
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
                                 text = "Incoming notifications are currently suppressed and will not be forwarded to the watch.",
-                                color = TextPrimary,
+                                color = AppTheme.colors.textPrimary,
                                 fontSize = 12.sp
                             )
                         }
@@ -127,8 +127,8 @@ fun NotificationsScreen(
         // Permission Card with Live Status Badge
         item {
             Card(
-                colors = CardDefaults.cardColors(containerColor = CardBackground),
-                border = BorderStroke(1.dp, SurfaceBorder),
+                colors = CardDefaults.cardColors(containerColor = AppTheme.colors.card),
+                border = BorderStroke(1.dp, AppTheme.colors.border),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -140,13 +140,13 @@ fun NotificationsScreen(
                     ) {
                         Text(
                             text = "ANDROID ACCESS PERMISSION",
-                            color = TextSecondary,
+                            color = AppTheme.colors.textSecondary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace
                         )
 
-                        val badgeColor = if (hasListenerAccess) AccentGreen else AccentRed
+                        val badgeColor = if (hasListenerAccess) AppTheme.colors.secondary else AppTheme.colors.red
                         val badgeLabel = if (hasListenerAccess) "GRANTED" else "REQUIRED"
                         Surface(
                             color = badgeColor.copy(alpha = 0.16f),
@@ -179,7 +179,7 @@ fun NotificationsScreen(
 
                     Text(
                         text = "To forward WhatsApp, SMS, Telegram, and Calls to your watch without third-party cloud servers, grant Notification Listener permission.",
-                        color = TextPrimary,
+                        color = AppTheme.colors.textPrimary,
                         fontSize = 13.sp
                     )
 
@@ -191,10 +191,10 @@ fun NotificationsScreen(
                             context.startActivity(intent)
                         },
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (hasListenerAccess) SurfaceDark else AccentCyan,
-                            contentColor = if (hasListenerAccess) AccentCyan else DarkBackground
+                            containerColor = if (hasListenerAccess) AppTheme.colors.surface else AppTheme.colors.primary,
+                            contentColor = if (hasListenerAccess) AppTheme.colors.primary else AppTheme.colors.background
                         ),
-                        border = if (hasListenerAccess) BorderStroke(1.dp, SurfaceBorder) else null,
+                        border = if (hasListenerAccess) BorderStroke(1.dp, AppTheme.colors.border) else null,
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -212,15 +212,15 @@ fun NotificationsScreen(
         // Test Pipeline Card
         item {
             Card(
-                colors = CardDefaults.cardColors(containerColor = CardBackground),
-                border = BorderStroke(1.dp, SurfaceBorder),
+                colors = CardDefaults.cardColors(containerColor = AppTheme.colors.card),
+                border = BorderStroke(1.dp, AppTheme.colors.border),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
                         text = "TEST NOTIFICATION PIPELINE",
-                        color = TextSecondary,
+                        color = AppTheme.colors.textSecondary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace
@@ -230,7 +230,7 @@ fun NotificationsScreen(
 
                     Text(
                         text = "Send synthetic BLE packets (CMD 0x05) or incoming call alerts to verify watch rendering & vibration:",
-                        color = TextSecondary,
+                        color = AppTheme.colors.textSecondary,
                         fontSize = 13.sp
                     )
 
@@ -238,7 +238,7 @@ fun NotificationsScreen(
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
                             text = "Connect your boAt Xtend to enable test alerts.",
-                            color = AccentRed,
+                            color = AppTheme.colors.red,
                             fontSize = 12.sp,
                             fontFamily = FontFamily.Monospace
                         )
@@ -253,7 +253,7 @@ fun NotificationsScreen(
                         TestAlertButton(
                             label = "WhatsApp",
                             icon = Icons.Default.Chat,
-                            tint = AccentGreen,
+                            tint = AppTheme.colors.secondary,
                             enabled = isConnected,
                             onClick = { onSendTestNotification(NotificationApp.WHATSAPP) },
                             modifier = Modifier.weight(1f)
@@ -261,7 +261,7 @@ fun NotificationsScreen(
                         TestAlertButton(
                             label = "SMS",
                             icon = Icons.Default.Sms,
-                            tint = AccentCyan,
+                            tint = AppTheme.colors.primary,
                             enabled = isConnected,
                             onClick = { onSendTestNotification(NotificationApp.SMS) },
                             modifier = Modifier.weight(1f)
@@ -277,7 +277,7 @@ fun NotificationsScreen(
                         TestAlertButton(
                             label = "Telegram",
                             icon = Icons.Default.Send,
-                            tint = AccentCyan,
+                            tint = AppTheme.colors.primary,
                             enabled = isConnected,
                             onClick = { onSendTestNotification(NotificationApp.TELEGRAM) },
                             modifier = Modifier.weight(1f)
@@ -285,7 +285,7 @@ fun NotificationsScreen(
                         TestAlertButton(
                             label = "Instagram",
                             icon = Icons.Default.PhotoCamera,
-                            tint = AccentGreen,
+                            tint = AppTheme.colors.secondary,
                             enabled = isConnected,
                             onClick = { onSendTestNotification(NotificationApp.INSTAGRAM) },
                             modifier = Modifier.weight(1f)
@@ -301,7 +301,7 @@ fun NotificationsScreen(
                         TestAlertButton(
                             label = "Test Call Alert",
                             icon = Icons.Default.Call,
-                            tint = AccentGreen,
+                            tint = AppTheme.colors.secondary,
                             enabled = isConnected,
                             onClick = onTestCallAlert,
                             modifier = Modifier.weight(1f)
@@ -309,7 +309,7 @@ fun NotificationsScreen(
                         TestAlertButton(
                             label = "Dismiss Call",
                             icon = Icons.Default.CallEnd,
-                            tint = AccentRed,
+                            tint = AppTheme.colors.red,
                             enabled = isConnected,
                             onClick = onDismissCallAlert,
                             modifier = Modifier.weight(1f)
@@ -322,8 +322,8 @@ fun NotificationsScreen(
         // Per-App Filter Toggles Card
         item {
             Card(
-                colors = CardDefaults.cardColors(containerColor = CardBackground),
-                border = BorderStroke(1.dp, SurfaceBorder),
+                colors = CardDefaults.cardColors(containerColor = AppTheme.colors.card),
+                border = BorderStroke(1.dp, AppTheme.colors.border),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -335,14 +335,14 @@ fun NotificationsScreen(
                     ) {
                         Text(
                             text = "PER-APP FILTERS",
-                            color = TextSecondary,
+                            color = AppTheme.colors.textSecondary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace
                         )
                         Text(
                             text = "${enabledApps.size}/${allApps.size} ON",
-                            color = AccentCyan,
+                            color = AppTheme.colors.primary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace
@@ -367,20 +367,20 @@ fun NotificationsScreen(
                                 Icon(
                                     imageVector = appIcon(app),
                                     contentDescription = null,
-                                    tint = if (isEnabled) AccentCyan else TextSecondary,
+                                    tint = if (isEnabled) AppTheme.colors.primary else AppTheme.colors.textSecondary,
                                     modifier = Modifier.size(20.dp)
                                 )
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column {
                                     Text(
                                         text = app.title,
-                                        color = if (isEnabled) TextPrimary else TextSecondary,
+                                        color = if (isEnabled) AppTheme.colors.textPrimary else AppTheme.colors.textSecondary,
                                         fontSize = 14.sp,
                                         fontWeight = FontWeight.Medium
                                     )
                                     Text(
                                         text = "Watch icon ID ${app.typeId}",
-                                        color = TextSecondary,
+                                        color = AppTheme.colors.textSecondary,
                                         fontSize = 11.sp,
                                         fontFamily = FontFamily.Monospace
                                     )
@@ -390,16 +390,16 @@ fun NotificationsScreen(
                                 checked = isEnabled,
                                 onCheckedChange = { checked -> onToggleApp(app, checked) },
                                 colors = SwitchDefaults.colors(
-                                    checkedThumbColor = DarkBackground,
-                                    checkedTrackColor = AccentCyan,
-                                    uncheckedThumbColor = TextSecondary,
-                                    uncheckedTrackColor = SurfaceBorder
+                                    checkedThumbColor = AppTheme.colors.background,
+                                    checkedTrackColor = AppTheme.colors.primary,
+                                    uncheckedThumbColor = AppTheme.colors.textSecondary,
+                                    uncheckedTrackColor = AppTheme.colors.border
                                 )
                             )
                         }
                         if (index < allApps.lastIndex) {
                             HorizontalDivider(
-                                color = SurfaceBorder,
+                                color = AppTheme.colors.border,
                                 modifier = Modifier.padding(vertical = 4.dp)
                             )
                         }
@@ -411,8 +411,8 @@ fun NotificationsScreen(
         // Recent Forwarded Notifications Log Card
         item {
             Card(
-                colors = CardDefaults.cardColors(containerColor = CardBackground),
-                border = BorderStroke(1.dp, SurfaceBorder),
+                colors = CardDefaults.cardColors(containerColor = AppTheme.colors.card),
+                border = BorderStroke(1.dp, AppTheme.colors.border),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -424,7 +424,7 @@ fun NotificationsScreen(
                     ) {
                         Text(
                             text = "RECENT FORWARDED LOG",
-                            color = TextSecondary,
+                            color = AppTheme.colors.textSecondary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace
@@ -435,7 +435,7 @@ fun NotificationsScreen(
                         ) {
                             Text(
                                 text = "${recentNotifications.size}/25",
-                                color = TextSecondary,
+                                color = AppTheme.colors.textSecondary,
                                 fontSize = 11.sp,
                                 fontFamily = FontFamily.Monospace
                             )
@@ -444,7 +444,7 @@ fun NotificationsScreen(
                                     onClick = onClearHistory,
                                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
                                 ) {
-                                    Text("Clear", color = AccentRed, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    Text("Clear", color = AppTheme.colors.red, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -454,9 +454,9 @@ fun NotificationsScreen(
 
                     if (recentNotifications.isEmpty()) {
                         Surface(
-                            color = SurfaceDark,
+                            color = AppTheme.colors.surface,
                             shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, SurfaceBorder),
+                            border = BorderStroke(1.dp, AppTheme.colors.border),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -467,12 +467,12 @@ fun NotificationsScreen(
                                 Icon(
                                     imageVector = Icons.Default.NotificationsNone,
                                     contentDescription = null,
-                                    tint = TextSecondary,
+                                    tint = AppTheme.colors.textSecondary,
                                     modifier = Modifier.size(20.dp)
                                 )
                                 Text(
                                     text = "No notifications forwarded yet in this session.",
-                                    color = TextSecondary,
+                                    color = AppTheme.colors.textSecondary,
                                     fontSize = 12.sp
                                 )
                             }
@@ -490,12 +490,12 @@ fun NotificationsScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Surface(
-                                        color = AccentCyan.copy(alpha = 0.14f),
+                                        color = AppTheme.colors.primary.copy(alpha = 0.14f),
                                         shape = RoundedCornerShape(4.dp)
                                     ) {
                                         Text(
                                             text = entry.appName,
-                                            color = AccentCyan,
+                                            color = AppTheme.colors.primary,
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.Bold,
                                             fontFamily = FontFamily.Monospace,
@@ -504,7 +504,7 @@ fun NotificationsScreen(
                                     }
                                     Text(
                                         text = timeFormatter.format(Date(entry.timestampMs)),
-                                        color = TextSecondary,
+                                        color = AppTheme.colors.textSecondary,
                                         fontSize = 10.sp,
                                         fontFamily = FontFamily.Monospace
                                     )
@@ -513,7 +513,7 @@ fun NotificationsScreen(
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Text(
                                         text = entry.title,
-                                        color = TextPrimary,
+                                        color = AppTheme.colors.textPrimary,
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
@@ -524,7 +524,7 @@ fun NotificationsScreen(
                                     Spacer(modifier = Modifier.height(2.dp))
                                     Text(
                                         text = entry.text,
-                                        color = TextSecondary,
+                                        color = AppTheme.colors.textSecondary,
                                         fontSize = 12.sp,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
@@ -533,7 +533,7 @@ fun NotificationsScreen(
                             }
                             if (index < recentNotifications.lastIndex) {
                                 HorizontalDivider(
-                                    color = SurfaceBorder,
+                                    color = AppTheme.colors.border,
                                     modifier = Modifier.padding(vertical = 2.dp)
                                 )
                             }
@@ -566,12 +566,12 @@ private fun TestAlertButton(
         colors = ButtonDefaults.buttonColors(
             containerColor = tint.copy(alpha = 0.16f),
             contentColor = tint,
-            disabledContainerColor = SurfaceDark,
-            disabledContentColor = TextSecondary
+            disabledContainerColor = AppTheme.colors.surface,
+            disabledContentColor = AppTheme.colors.textSecondary
         ),
         border = BorderStroke(
             width = 1.dp,
-            color = if (enabled) tint.copy(alpha = 0.35f) else SurfaceBorder
+            color = if (enabled) tint.copy(alpha = 0.35f) else AppTheme.colors.border
         ),
         shape = RoundedCornerShape(8.dp)
     ) {

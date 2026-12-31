@@ -86,7 +86,7 @@ fun GeminiScreen(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(DarkBackground),
+            .background(AppTheme.colors.background),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
@@ -100,26 +100,26 @@ fun GeminiScreen(
                 Column {
                     Text(
                         text = "GEMINI ON WRIST",
-                        color = AccentCyan,
+                        color = AppTheme.colors.primary,
                         fontSize = 22.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace
                     )
                     Text(
                         text = "Smart AI Assistant for boAt Xtend",
-                        color = TextSecondary,
+                        color = AppTheme.colors.textSecondary,
                         fontSize = 12.sp
                     )
                 }
 
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = AccentCyan.copy(alpha = 0.15f),
-                    border = CardDefaults.outlinedCardBorder().copy(brush = SolidColor(AccentCyan))
+                    color = AppTheme.colors.primary.copy(alpha = 0.15f),
+                    border = CardDefaults.outlinedCardBorder().copy(brush = SolidColor(AppTheme.colors.primary))
                 ) {
                     Text(
                         text = if (isConnected) "MIC READY" else "OFFLINE",
-                        color = if (isConnected) AccentCyan else TextSecondary,
+                        color = if (isConnected) AppTheme.colors.primary else AppTheme.colors.textSecondary,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace,
@@ -132,17 +132,17 @@ fun GeminiScreen(
         // Watch Microphone Guide Banner
         item {
             Card(
-                colors = CardDefaults.cardColors(containerColor = SurfaceDark),
+                colors = CardDefaults.cardColors(containerColor = AppTheme.colors.surface),
                 shape = RoundedCornerShape(12.dp),
-                border = CardDefaults.outlinedCardBorder().copy(brush = SolidColor(AccentCyan.copy(alpha = 0.5f)))
+                border = CardDefaults.outlinedCardBorder().copy(brush = SolidColor(AppTheme.colors.primary.copy(alpha = 0.5f)))
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Mic, contentDescription = null, tint = AccentCyan, modifier = Modifier.size(24.dp))
+                        Icon(Icons.Default.Mic, contentDescription = null, tint = AppTheme.colors.primary, modifier = Modifier.size(24.dp))
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
                             text = "WATCH HARDWARE MIC ACTIVE",
-                            color = AccentCyan,
+                            color = AppTheme.colors.primary,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace
@@ -151,7 +151,7 @@ fun GeminiScreen(
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
                         text = "1. Swipe to Alexa on your boAt Xtend (uses 0x11 0x10 login reply + 0x11 0x02 mSBC 16kHz mic stream).\n2. Speak your question — Gemini Flash-Lite transcribes and answers automatically.\n3. Replies send directly to the watch's Alexa screen via V3 0x0016 (not as a notification banner unless enabled below).",
-                        color = TextPrimary,
+                        color = AppTheme.colors.textPrimary,
                         fontSize = 12.sp,
                         lineHeight = 18.sp
                     )
@@ -162,9 +162,9 @@ fun GeminiScreen(
         // Live GATT & Alexa Service Inspector Card
         item {
             Card(
-                colors = CardDefaults.cardColors(containerColor = CardBackground),
+                colors = CardDefaults.cardColors(containerColor = AppTheme.colors.card),
                 shape = RoundedCornerShape(12.dp),
-                border = CardDefaults.outlinedCardBorder().copy(brush = SolidColor(SurfaceBorder))
+                border = CardDefaults.outlinedCardBorder().copy(brush = SolidColor(AppTheme.colors.border))
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
@@ -173,11 +173,11 @@ fun GeminiScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Bluetooth, contentDescription = null, tint = AccentCyan, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Default.Bluetooth, contentDescription = null, tint = AppTheme.colors.primary, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = "GATT & ALEXA INSPECTOR",
-                                color = AccentCyan,
+                                color = AppTheme.colors.primary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 fontFamily = FontFamily.Monospace
@@ -209,14 +209,14 @@ fun GeminiScreen(
 
                     Text(
                         text = gattSummary,
-                        color = if (gattSummary.contains("AMA 0xFE03 FOUND")) AccentGreen else TextPrimary,
+                        color = if (gattSummary.contains("AMA 0xFE03 FOUND")) AppTheme.colors.secondary else AppTheme.colors.textPrimary,
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace
                     )
 
                     Text(
                         text = "Confirmed on boAt Xtend (ID206): NO 0xFE03 AMA service — voice runs over 0x0AF0 using 0x11 (11 10 -> 11 02 mSBC -> 11 03 -> 11 08). Replies use native V3 0x0016 (protocol_v3_voice_reply_txt_send from protocol_c); 0x05 0x03 banner is optional fallback.",
-                        color = TextSecondary,
+                        color = AppTheme.colors.textSecondary,
                         fontSize = 10.sp,
                         lineHeight = 14.sp
                     )
@@ -224,13 +224,13 @@ fun GeminiScreen(
                     if (gattDump.isNotBlank()) {
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = DarkBackground,
-                            border = CardDefaults.outlinedCardBorder().copy(brush = SolidColor(SurfaceBorder)),
+                            color = AppTheme.colors.background,
+                            border = CardDefaults.outlinedCardBorder().copy(brush = SolidColor(AppTheme.colors.border)),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
                                 text = gattDump.lines().take(40).joinToString("\n"),
-                                color = AccentCyan,
+                                color = AppTheme.colors.primary,
                                 fontSize = 10.sp,
                                 fontFamily = FontFamily.Monospace,
                                 lineHeight = 13.sp,
@@ -273,9 +273,9 @@ fun GeminiScreen(
         if (audioDebugState.voiceHistory.isNotEmpty()) {
             item {
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = CardBackground),
+                    colors = CardDefaults.cardColors(containerColor = AppTheme.colors.card),
                     shape = RoundedCornerShape(12.dp),
-                    border = CardDefaults.outlinedCardBorder().copy(brush = SolidColor(SurfaceBorder))
+                    border = CardDefaults.outlinedCardBorder().copy(brush = SolidColor(AppTheme.colors.border))
                 ) {
                     Column(
                         modifier = Modifier.padding(14.dp),
@@ -288,7 +288,7 @@ fun GeminiScreen(
                         ) {
                             Text(
                                 text = "VOICE HISTORY (${audioDebugState.voiceHistory.size})",
-                                color = AccentCyan,
+                                color = AppTheme.colors.primary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 fontFamily = FontFamily.Monospace
@@ -297,14 +297,14 @@ fun GeminiScreen(
                                 onClick = onClearVoiceHistory,
                                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
                             ) {
-                                Text("Clear", color = AccentRed, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                Text("Clear", color = AppTheme.colors.red, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                         audioDebugState.voiceHistory.forEachIndexed { idx, entry ->
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = SurfaceDark,
-                                border = CardDefaults.outlinedCardBorder().copy(brush = SolidColor(SurfaceBorder)),
+                                color = AppTheme.colors.surface,
+                                border = CardDefaults.outlinedCardBorder().copy(brush = SolidColor(AppTheme.colors.border)),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -316,7 +316,7 @@ fun GeminiScreen(
                                         Text(
                                             text = historyTimeFmt.format(Date(entry.timestampMs)) +
                                                 if (entry.source.isNotBlank()) " • ${entry.source}" else "",
-                                            color = TextSecondary,
+                                            color = AppTheme.colors.textSecondary,
                                             fontSize = 10.sp,
                                             fontFamily = FontFamily.Monospace
                                         )
@@ -327,12 +327,12 @@ fun GeminiScreen(
                                             },
                                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
                                         ) {
-                                            Text("Copy", color = AccentCyan, fontSize = 10.sp)
+                                            Text("Copy", color = AppTheme.colors.primary, fontSize = 10.sp)
                                         }
                                     }
                                     Text(
                                         text = entry.replyText,
-                                        color = TextPrimary,
+                                        color = AppTheme.colors.textPrimary,
                                         fontSize = 12.sp,
                                         lineHeight = 16.sp
                                     )
@@ -350,13 +350,13 @@ fun GeminiScreen(
         // API Key Configuration Card
         item {
             Card(
-                colors = CardDefaults.cardColors(containerColor = CardBackground),
+                colors = CardDefaults.cardColors(containerColor = AppTheme.colors.card),
                 shape = RoundedCornerShape(12.dp)
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
                         text = "GEMINI API CONFIGURATION",
-                        color = TextSecondary,
+                        color = AppTheme.colors.textSecondary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace
@@ -379,7 +379,7 @@ fun GeminiScreen(
                                 Icon(
                                     imageVector = if (showApiKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
                                     contentDescription = if (showApiKey) "Hide API key" else "Show API key",
-                                    tint = TextSecondary
+                                    tint = AppTheme.colors.textSecondary
                                 )
                             }
                         },
@@ -388,18 +388,18 @@ fun GeminiScreen(
                             if (apiKey.startsWith("gen-lang-client", ignoreCase = true)) {
                                 Text(
                                     "⚠️ This is a Project ID. Enter your API Key from aistudio.google.com/apikey",
-                                    color = AccentRed,
+                                    color = AppTheme.colors.red,
                                     fontSize = 11.sp
                                 )
                             }
                         },
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = AccentCyan,
-                            unfocusedBorderColor = SurfaceBorder,
-                            focusedTextColor = TextPrimary,
-                            unfocusedTextColor = TextPrimary,
-                            errorBorderColor = AccentRed,
-                            errorTextColor = TextPrimary
+                            focusedBorderColor = AppTheme.colors.primary,
+                            unfocusedBorderColor = AppTheme.colors.border,
+                            focusedTextColor = AppTheme.colors.textPrimary,
+                            unfocusedTextColor = AppTheme.colors.textPrimary,
+                            errorBorderColor = AppTheme.colors.red,
+                            errorTextColor = AppTheme.colors.textPrimary
                         ),
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -412,19 +412,19 @@ fun GeminiScreen(
                             isApiKeySaved = apiKey.isNotBlank() && !apiKey.startsWith("gen-lang-client", ignoreCase = true)
                         },
                         enabled = !apiKey.startsWith("gen-lang-client", ignoreCase = true),
-                        colors = ButtonDefaults.buttonColors(containerColor = AccentCyan),
+                        colors = ButtonDefaults.buttonColors(containerColor = AppTheme.colors.primary),
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(Icons.Default.Key, contentDescription = null, tint = DarkBackground)
+                        Icon(Icons.Default.Key, contentDescription = null, tint = AppTheme.colors.background)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(if (isApiKeySaved) "API Key Saved" else "Save Key", color = DarkBackground, fontWeight = FontWeight.Bold)
+                        Text(if (isApiKeySaved) "API Key Saved" else "Save Key", color = AppTheme.colors.background, fontWeight = FontWeight.Bold)
                     }
 
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
                         text = quotaSummary,
-                        color = TextSecondary,
+                        color = AppTheme.colors.textSecondary,
                         fontSize = 10.sp,
                         fontFamily = FontFamily.Monospace
                     )
@@ -436,7 +436,7 @@ fun GeminiScreen(
         item {
             Text(
                 text = "QUICK AI TELEMETRY & BRIEFINGS",
-                color = TextSecondary,
+                color = AppTheme.colors.textSecondary,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace
@@ -455,8 +455,8 @@ fun GeminiScreen(
                 quickPrompts.forEach { q ->
                     Surface(
                         shape = RoundedCornerShape(8.dp),
-                        color = SurfaceDark,
-                        border = CardDefaults.outlinedCardBorder().copy(brush = androidx.compose.ui.graphics.SolidColor(SurfaceBorder)),
+                        color = AppTheme.colors.surface,
+                        border = CardDefaults.outlinedCardBorder().copy(brush = androidx.compose.ui.graphics.SolidColor(AppTheme.colors.border)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         TextButton(
@@ -467,7 +467,7 @@ fun GeminiScreen(
                         ) {
                             Text(
                                 text = q,
-                                color = TextPrimary,
+                                color = AppTheme.colors.textPrimary,
                                 fontSize = 12.sp,
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -480,13 +480,13 @@ fun GeminiScreen(
         // Ask Prompt Card (Manual fallback)
         item {
             Card(
-                colors = CardDefaults.cardColors(containerColor = CardBackground),
+                colors = CardDefaults.cardColors(containerColor = AppTheme.colors.card),
                 shape = RoundedCornerShape(12.dp)
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
                         text = "MANUAL BEAM TO WRIST",
-                        color = TextSecondary,
+                        color = AppTheme.colors.textSecondary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace
@@ -501,10 +501,10 @@ fun GeminiScreen(
                         placeholder = { Text("e.g. Summarize today's goals...") },
                         maxLines = 3,
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = AccentCyan,
-                            unfocusedBorderColor = SurfaceBorder,
-                            focusedTextColor = TextPrimary,
-                            unfocusedTextColor = TextPrimary
+                            focusedBorderColor = AppTheme.colors.primary,
+                            unfocusedBorderColor = AppTheme.colors.border,
+                            focusedTextColor = AppTheme.colors.textPrimary,
+                            unfocusedTextColor = AppTheme.colors.textPrimary
                         ),
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -531,18 +531,18 @@ fun GeminiScreen(
                             }
                         },
                         enabled = !isLoading && prompt.isNotBlank(),
-                        colors = ButtonDefaults.buttonColors(containerColor = AccentGreen),
+                        colors = ButtonDefaults.buttonColors(containerColor = AppTheme.colors.secondary),
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         if (isLoading) {
-                            CircularProgressIndicator(color = DarkBackground, modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            CircularProgressIndicator(color = AppTheme.colors.background, modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Thinking...", color = DarkBackground, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Text("Thinking...", color = AppTheme.colors.background, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                         } else {
-                            Icon(Icons.Default.Send, contentDescription = null, tint = DarkBackground)
+                            Icon(Icons.Default.Send, contentDescription = null, tint = AppTheme.colors.background)
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Ask & Beam to Watch", color = DarkBackground, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Text("Ask & Beam to Watch", color = AppTheme.colors.background, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                         }
                     }
                 }
@@ -554,12 +554,12 @@ fun GeminiScreen(
             item {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = AccentRed.copy(alpha = 0.15f),
-                    border = CardDefaults.outlinedCardBorder().copy(brush = androidx.compose.ui.graphics.SolidColor(AccentRed))
+                    color = AppTheme.colors.red.copy(alpha = 0.15f),
+                    border = CardDefaults.outlinedCardBorder().copy(brush = androidx.compose.ui.graphics.SolidColor(AppTheme.colors.red))
                 ) {
                     Text(
                         text = "Error: $errorMessage",
-                        color = AccentRed,
+                        color = AppTheme.colors.red,
                         fontSize = 12.sp,
                         modifier = Modifier.padding(12.dp)
                     )
@@ -571,7 +571,7 @@ fun GeminiScreen(
         if (lastResponse.isNotBlank()) {
             item {
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = CardBackground),
+                    colors = CardDefaults.cardColors(containerColor = AppTheme.colors.card),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
@@ -582,7 +582,7 @@ fun GeminiScreen(
                         ) {
                             Text(
                                 text = if (isConnected) "MIRRORED TO WRIST" else "GEMINI REPLY (OFFLINE)",
-                                color = AccentCyan,
+                                color = AppTheme.colors.primary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 fontFamily = FontFamily.Monospace
@@ -591,7 +591,7 @@ fun GeminiScreen(
                             if (isConnected) {
                                 Button(
                                     onClick = { onSendToWatch(lastResponse) },
-                                    colors = ButtonDefaults.buttonColors(containerColor = AccentCyan.copy(alpha = 0.2f), contentColor = AccentCyan),
+                                    colors = ButtonDefaults.buttonColors(containerColor = AppTheme.colors.primary.copy(alpha = 0.2f), contentColor = AppTheme.colors.primary),
                                     shape = RoundedCornerShape(6.dp)
                                 ) {
                                     Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
@@ -605,13 +605,13 @@ fun GeminiScreen(
 
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = SurfaceDark,
-                            border = CardDefaults.outlinedCardBorder().copy(brush = androidx.compose.ui.graphics.SolidColor(SurfaceBorder)),
+                            color = AppTheme.colors.surface,
+                            border = CardDefaults.outlinedCardBorder().copy(brush = androidx.compose.ui.graphics.SolidColor(AppTheme.colors.border)),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
                                 text = lastResponse,
-                                color = TextPrimary,
+                                color = AppTheme.colors.textPrimary,
                                 fontSize = 14.sp,
                                 modifier = Modifier.padding(12.dp)
                             )
@@ -647,9 +647,9 @@ private fun WatchAudioDebugCard(
 ) {
     var showAllPackets by remember { mutableStateOf(false) }
     val badgeColor = when (state.streamState) {
-        AudioStreamState.RECORDING -> AccentRed
-        AudioStreamState.COMPLETE -> AccentGreen
-        AudioStreamState.IDLE -> TextSecondary
+        AudioStreamState.RECORDING -> AppTheme.colors.red
+        AudioStreamState.COMPLETE -> AppTheme.colors.secondary
+        AudioStreamState.IDLE -> AppTheme.colors.textSecondary
     }
     val badgeText = when (state.streamState) {
         AudioStreamState.RECORDING -> if (state.isManualCapture) "MANUAL REC" else "STREAMING"
@@ -658,7 +658,7 @@ private fun WatchAudioDebugCard(
     }
 
     Card(
-        colors = CardDefaults.cardColors(containerColor = CardBackground),
+        colors = CardDefaults.cardColors(containerColor = AppTheme.colors.card),
         shape = RoundedCornerShape(12.dp),
         border = CardDefaults.outlinedCardBorder().copy(brush = SolidColor(badgeColor.copy(alpha = 0.45f)))
     ) {
@@ -673,13 +673,13 @@ private fun WatchAudioDebugCard(
                     Icon(
                         imageVector = Icons.Default.GraphicEq,
                         contentDescription = null,
-                        tint = AccentCyan,
+                        tint = AppTheme.colors.primary,
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = "AUDIO STREAM DEBUG",
-                        color = TextPrimary,
+                        color = AppTheme.colors.textPrimary,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace
@@ -710,12 +710,12 @@ private fun WatchAudioDebugCard(
                         .fillMaxWidth()
                         .height(8.dp)
                         .clip(RoundedCornerShape(4.dp)),
-                    color = if (state.streamState == AudioStreamState.RECORDING) AccentGreen else AccentCyan,
-                    trackColor = SurfaceDark
+                    color = if (state.streamState == AudioStreamState.RECORDING) AppTheme.colors.secondary else AppTheme.colors.primary,
+                    trackColor = AppTheme.colors.surface
                 )
                 Text(
                     text = state.formatHint,
-                    color = TextSecondary,
+                    color = AppTheme.colors.textSecondary,
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace
                 )
@@ -728,13 +728,13 @@ private fun WatchAudioDebugCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Live Monitor (Speaker)", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    Text("Play watch mic stream as packets arrive", color = TextSecondary, fontSize = 10.sp)
+                    Text("Live Monitor (Speaker)", color = AppTheme.colors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Text("Play watch mic stream as packets arrive", color = AppTheme.colors.textSecondary, fontSize = 10.sp)
                 }
                 Switch(
                     checked = state.liveMonitorEnabled,
                     onCheckedChange = onToggleLiveMonitor,
-                    colors = SwitchDefaults.colors(checkedTrackColor = AccentCyan, checkedThumbColor = DarkBackground)
+                    colors = SwitchDefaults.colors(checkedTrackColor = AppTheme.colors.primary, checkedThumbColor = AppTheme.colors.background)
                 )
             }
 
@@ -744,13 +744,13 @@ private fun WatchAudioDebugCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Native Alexa Screen (V3 0x0016)", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    Text("Send reply directly to the watch Alexa screen (not notification)", color = TextSecondary, fontSize = 10.sp)
+                    Text("Native Alexa Screen (V3 0x0016)", color = AppTheme.colors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Text("Send reply directly to the watch Alexa screen (not notification)", color = AppTheme.colors.textSecondary, fontSize = 10.sp)
                 }
                 Switch(
                     checked = state.nativeAlexaReplyEnabled,
                     onCheckedChange = onToggleNativeAlexaReply,
-                    colors = SwitchDefaults.colors(checkedTrackColor = AccentGreen, checkedThumbColor = DarkBackground)
+                    colors = SwitchDefaults.colors(checkedTrackColor = AppTheme.colors.secondary, checkedThumbColor = AppTheme.colors.background)
                 )
             }
 
@@ -760,13 +760,13 @@ private fun WatchAudioDebugCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Notification Banner Fallback (0x05 0x03)", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    Text("Optional: also push answer as a generic notification banner", color = TextSecondary, fontSize = 10.sp)
+                    Text("Notification Banner Fallback (0x05 0x03)", color = AppTheme.colors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Text("Optional: also push answer as a generic notification banner", color = AppTheme.colors.textSecondary, fontSize = 10.sp)
                 }
                 Switch(
                     checked = state.mirrorReplyToWatch,
                     onCheckedChange = onToggleMirrorReply,
-                    colors = SwitchDefaults.colors(checkedTrackColor = AccentCyan, checkedThumbColor = DarkBackground)
+                    colors = SwitchDefaults.colors(checkedTrackColor = AppTheme.colors.primary, checkedThumbColor = AppTheme.colors.background)
                 )
             }
 
@@ -776,13 +776,13 @@ private fun WatchAudioDebugCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Speak Reply Aloud (Phone TTS)", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    Text("Read Gemini answer via phone speaker or earbuds", color = TextSecondary, fontSize = 10.sp)
+                    Text("Speak Reply Aloud (Phone TTS)", color = AppTheme.colors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Text("Read Gemini answer via phone speaker or earbuds", color = AppTheme.colors.textSecondary, fontSize = 10.sp)
                 }
                 Switch(
                     checked = state.speakReplyEnabled,
                     onCheckedChange = onToggleSpeakReply,
-                    colors = SwitchDefaults.colors(checkedTrackColor = AccentGreen, checkedThumbColor = DarkBackground)
+                    colors = SwitchDefaults.colors(checkedTrackColor = AppTheme.colors.secondary, checkedThumbColor = AppTheme.colors.background)
                 )
             }
 
@@ -792,13 +792,13 @@ private fun WatchAudioDebugCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Debug Only (Skip Auto Gemini)", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    Text("Listen & inspect without calling Gemini API", color = TextSecondary, fontSize = 10.sp)
+                    Text("Debug Only (Skip Auto Gemini)", color = AppTheme.colors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Text("Listen & inspect without calling Gemini API", color = AppTheme.colors.textSecondary, fontSize = 10.sp)
                 }
                 Switch(
                     checked = state.debugOnlyMode,
                     onCheckedChange = onToggleDebugOnly,
-                    colors = SwitchDefaults.colors(checkedTrackColor = AccentGreen, checkedThumbColor = DarkBackground)
+                    colors = SwitchDefaults.colors(checkedTrackColor = AppTheme.colors.secondary, checkedThumbColor = AppTheme.colors.background)
                 )
             }
 
@@ -824,21 +824,21 @@ private fun WatchAudioDebugCard(
             // Stats Surface
             Surface(
                 shape = RoundedCornerShape(8.dp),
-                color = SurfaceDark,
-                border = CardDefaults.outlinedCardBorder().copy(brush = SolidColor(SurfaceBorder)),
+                color = AppTheme.colors.surface,
+                border = CardDefaults.outlinedCardBorder().copy(brush = SolidColor(AppTheme.colors.border)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(
                             text = "BULK (0x0AF2): ${state.bulkPacketCount}p / ${state.bulkByteCount}B",
-                            color = AccentCyan,
+                            color = AppTheme.colors.primary,
                             fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace
                         )
                         Text(
                             text = "NORM (11 02): ${state.normalPacketCount}p / ${state.normalByteCount}B",
-                            color = AccentGreen,
+                            color = AppTheme.colors.secondary,
                             fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace
                         )
@@ -846,13 +846,13 @@ private fun WatchAudioDebugCard(
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(
                             text = "TOTAL: ${state.totalCapturedBytes} B • ${"%.1f".format(state.captureDurationMs / 1000f)}s",
-                            color = TextPrimary,
+                            color = AppTheme.colors.textPrimary,
                             fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace
                         )
                         Text(
                             text = "IDLE BULK: ${state.idleBulkPacketCount}",
-                            color = if (state.idleBulkPacketCount > 0) AccentRed else TextSecondary,
+                            color = if (state.idleBulkPacketCount > 0) AppTheme.colors.red else AppTheme.colors.textSecondary,
                             fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace
                         )
@@ -862,7 +862,7 @@ private fun WatchAudioDebugCard(
 
             // Format tuning selectors
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("DECODE FORMAT & HEADER SKIP", color = TextSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                Text("DECODE FORMAT & HEADER SKIP", color = AppTheme.colors.textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
 
                 Row(
                     modifier = Modifier
@@ -893,7 +893,7 @@ private fun WatchAudioDebugCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Skip/pkt:", color = TextSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                    Text("Skip/pkt:", color = AppTheme.colors.textSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
                     listOf(0, 1, 2, 4).forEach { skip ->
                         FilterChip(
                             selected = state.headerSkipPerPacket == skip,
@@ -913,7 +913,7 @@ private fun WatchAudioDebugCard(
                     onClick = { if (state.isPlayingBack) onStopPlayback() else onPlayCapture() },
                     enabled = state.totalCapturedBytes > 0 || state.isPlayingBack,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (state.isPlayingBack) AccentRed else AccentGreen
+                        containerColor = if (state.isPlayingBack) AppTheme.colors.red else AppTheme.colors.secondary
                     ),
                     shape = RoundedCornerShape(8.dp),
                     modifier = Modifier.weight(1f),
@@ -922,13 +922,13 @@ private fun WatchAudioDebugCard(
                     Icon(
                         imageVector = if (state.isPlayingBack) Icons.Default.Stop else Icons.Default.PlayArrow,
                         contentDescription = null,
-                        tint = DarkBackground,
+                        tint = AppTheme.colors.background,
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
                         text = if (state.isPlayingBack) "Stop" else "Play",
-                        color = DarkBackground,
+                        color = AppTheme.colors.background,
                         fontWeight = FontWeight.Bold,
                         fontSize = 12.sp
                     )
@@ -937,7 +937,7 @@ private fun WatchAudioDebugCard(
                 Button(
                     onClick = onToggleManualCapture,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (state.isManualCapture) AccentRed else AccentCyan
+                        containerColor = if (state.isManualCapture) AppTheme.colors.red else AppTheme.colors.primary
                     ),
                     shape = RoundedCornerShape(8.dp),
                     modifier = Modifier.weight(1f),
@@ -946,13 +946,13 @@ private fun WatchAudioDebugCard(
                     Icon(
                         imageVector = if (state.isManualCapture) Icons.Default.StopCircle else Icons.Default.FiberManualRecord,
                         contentDescription = null,
-                        tint = DarkBackground,
+                        tint = AppTheme.colors.background,
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
                         text = if (state.isManualCapture) "Stop Rec" else "Manual Rec",
-                        color = DarkBackground,
+                        color = AppTheme.colors.background,
                         fontWeight = FontWeight.Bold,
                         fontSize = 12.sp
                     )
@@ -963,7 +963,7 @@ private fun WatchAudioDebugCard(
                     shape = RoundedCornerShape(8.dp),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
                 ) {
-                    Icon(Icons.Default.DeleteOutline, contentDescription = "Clear", tint = TextSecondary, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Default.DeleteOutline, contentDescription = "Clear", tint = AppTheme.colors.textSecondary, modifier = Modifier.size(18.dp))
                 }
             }
 
@@ -1023,8 +1023,8 @@ private fun WatchAudioDebugCard(
             if (state.lastGeminiReply.isNotBlank()) {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = SurfaceDark,
-                    border = CardDefaults.outlinedCardBorder().copy(brush = SolidColor(AccentCyan.copy(alpha = 0.6f))),
+                    color = AppTheme.colors.surface,
+                    border = CardDefaults.outlinedCardBorder().copy(brush = SolidColor(AppTheme.colors.primary.copy(alpha = 0.6f))),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -1033,14 +1033,14 @@ private fun WatchAudioDebugCard(
                     ) {
                         Text(
                             text = "GEMINI REPLY",
-                            color = AccentCyan,
+                            color = AppTheme.colors.primary,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace
                         )
                         Text(
                             text = state.lastGeminiReply,
-                            color = TextPrimary,
+                            color = AppTheme.colors.textPrimary,
                             fontSize = 13.sp,
                             lineHeight = 18.sp
                         )
@@ -1051,7 +1051,7 @@ private fun WatchAudioDebugCard(
             if (state.lastStatusNote.isNotBlank()) {
                 Text(
                     text = state.lastStatusNote,
-                    color = AccentCyan,
+                    color = AppTheme.colors.primary,
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace
                 )
@@ -1061,8 +1061,8 @@ private fun WatchAudioDebugCard(
             if (expanded && state.recentPackets.isNotEmpty()) {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = DarkBackground,
-                    border = CardDefaults.outlinedCardBorder().copy(brush = SolidColor(SurfaceBorder)),
+                    color = AppTheme.colors.background,
+                    border = CardDefaults.outlinedCardBorder().copy(brush = SolidColor(AppTheme.colors.border)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -1076,7 +1076,7 @@ private fun WatchAudioDebugCard(
                         ) {
                             Text(
                                 text = "RECENT PACKETS (${state.recentPackets.size}, newest first)",
-                                color = TextSecondary,
+                                color = AppTheme.colors.textSecondary,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
                                 fontFamily = FontFamily.Monospace
@@ -1088,7 +1088,7 @@ private fun WatchAudioDebugCard(
                                 ) {
                                     Text(
                                         text = if (showAllPackets) "Less" else "All ${state.recentPackets.size}",
-                                        color = AccentCyan,
+                                        color = AppTheme.colors.primary,
                                         fontSize = 10.sp
                                     )
                                 }
@@ -1097,9 +1097,9 @@ private fun WatchAudioDebugCard(
                         val shown = if (showAllPackets) state.recentPackets else state.recentPackets.take(12)
                         shown.forEach { entry ->
                             val srcColor = when (entry.source) {
-                                AudioPacketSource.BULK -> AccentCyan
-                                AudioPacketSource.NORMAL -> AccentGreen
-                                AudioPacketSource.CONTROL -> AccentRed
+                                AudioPacketSource.BULK -> AppTheme.colors.primary
+                                AudioPacketSource.NORMAL -> AppTheme.colors.secondary
+                                AudioPacketSource.CONTROL -> AppTheme.colors.red
                             }
                             Text(
                                 text = "+${entry.elapsedMs}ms [${entry.source.tag}] ${entry.length}B  ${entry.hexPreview}",

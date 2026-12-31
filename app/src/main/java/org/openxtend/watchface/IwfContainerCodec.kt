@@ -91,6 +91,18 @@ data class ImportedWatchProject(
     val warnings: List<String>
 )
 
+enum class ProjectIssueLevel { OK, WARN, ERROR }
+
+data class ProjectIssue(val level: ProjectIssueLevel, val message: String)
+
+data class CloudDialWidgetTemplate(
+    val category: String,
+    val key: String,
+    val label: String,
+    val needsFont: Boolean,
+    val defaultItem: (font: String, fontNum: Int) -> LinkedHashMap<String, Any?>
+)
+
 /**
  * Pure-Kotlin + Android codec implementing the `CloudDialMake` `.iwf` / `.iwf.lz` unpacker,
  * `RAW\0` image decoder, and `VeryWatchTool` / `CloudDialMake` `.zip` project importer,
@@ -539,11 +551,13 @@ object IwfContainerCodec {
         targetW: Int,
         targetH: Int,
         previewFileName: String,
-        adaptCoords: Boolean
+        adaptCoords: Boolean,
+        iwfVersion: Int? = null
     ): String {
         val parsed = parseJson(iwfJsonRaw)
         @Suppress("UNCHECKED_CAST")
         val root = (parsed as? MutableMap<String, Any?>) ?: return iwfJsonRaw
+        if (iwfVersion != null) root["version"] = iwfVersion
         root["deviceId"] = "ID206"
         root["description"] = "ID206"
         root["preview"] = previewFileName
@@ -591,6 +605,257 @@ object IwfContainerCodec {
     }
 
     // -------------------------------------------------------------------------
+    // 2B. Complete Cloud-Dial-Studio Widget Catalog & Project Validator
+    // -------------------------------------------------------------------------
+
+    private fun baseItem(widget: String, type: String, x: Int = 20, y: Int = 20, w: Int = 60, h: Int = 20) =
+        linkedMapOf<String, Any?>("widget" to widget, "type" to type, "x" to x, "y" to y, "w" to w, "h" to h)
+
+    val CLOUD_DIAL_WIDGETS: List<CloudDialWidgetTemplate> = listOf(
+        CloudDialWidgetTemplate("Watch", "watch", "Analog Hands", false) { _, _ ->
+            baseItem("watch", "time", 0, 0, 240, 280).apply { put("fgcolor", "0xFFFFFFFF") }
+        },
+        CloudDialWidgetTemplate("Custom", "time", "Time (HH:MM)", true) { f, n ->
+            baseItem("custom", "time", 40, 80, 160, 48).apply {
+                put("fgcolor", "0xFFFFFFFF"); put("fgrender", "0x0"); put("align", "center")
+                if (f.isNotBlank()) { put("font", f); put("fontnum", n) }
+            }
+        },
+        CloudDialWidgetTemplate("Custom", "hour", "Hour", true) { f, n ->
+            baseItem("custom", "hour", 40, 50, 76, 58).apply {
+                put("fgcolor", "0xFFFFFFFF"); put("fgrender", "0x0"); put("align", "left")
+                if (f.isNotBlank()) { put("font", f); put("fontnum", n) }
+            }
+        },
+        CloudDialWidgetTemplate("Custom", "min", "Minute", true) { f, n ->
+            baseItem("custom", "min", 124, 50, 76, 58).apply {
+                put("fgcolor", "0xFFFFFFFF"); put("fgrender", "0x0"); put("align", "left")
+                if (f.isNotBlank()) { put("font", f); put("fontnum", n) }
+            }
+        },
+        CloudDialWidgetTemplate("Custom", "second", "Second", true) { f, n ->
+            baseItem("custom", "second", 184, 120, 32, 22).apply {
+                put("fgcolor", "0xFFFFFFFF"); put("fgrender", "0x0"); put("align", "center")
+                if (f.isNotBlank()) { put("font", f); put("fontnum", n) }
+            }
+        },
+        CloudDialWidgetTemplate("Custom", "apm", "AM/PM", true) { f, n ->
+            baseItem("custom", "apm", 184, 80, 28, 16).apply {
+                put("fgcolor", "0xFFFFFFFF"); put("fgrender", "0x0"); put("align", "center")
+                if (f.isNotBlank()) { put("font", f); put("fontnum", n) }
+            }
+        },
+        CloudDialWidgetTemplate("Custom", "date", "Date", true) { f, n ->
+            baseItem("custom", "date", 20, 16, 52, 16).apply {
+                put("fgcolor", "0xFFFFFFFF"); put("fgrender", "0x0"); put("align", "left"); put("style", 1)
+                if (f.isNotBlank()) { put("font", f); put("fontnum", n) }
+            }
+        },
+        CloudDialWidgetTemplate("Custom", "day", "Day", true) { f, n ->
+            baseItem("custom", "day", 20, 16, 26, 16).apply {
+                put("fgcolor", "0xFFFFFFFF"); put("fgrender", "0x0"); put("align", "left")
+                if (f.isNotBlank()) { put("font", f); put("fontnum", n) }
+            }
+        },
+        CloudDialWidgetTemplate("Custom", "week", "Weekday", true) { f, n ->
+            baseItem("custom", "week", 84, 16, 40, 16).apply {
+                put("fgcolor", "0xFFFFFFFF"); put("fgrender", "0x0"); put("align", "left"); put("style", 0)
+                if (f.isNotBlank()) { put("font", f); put("fontnum", n) }
+            }
+        },
+        CloudDialWidgetTemplate("Custom", "month", "Month", true) { f, n ->
+            baseItem("custom", "month", 20, 36, 44, 16).apply {
+                put("fgcolor", "0xFFFFFFFF"); put("fgrender", "0x0"); put("align", "left"); put("style", 0)
+                if (f.isNotBlank()) { put("font", f); put("fontnum", n) }
+            }
+        },
+        CloudDialWidgetTemplate("Custom", "year", "Year", true) { f, n ->
+            baseItem("custom", "year", 20, 56, 48, 16).apply {
+                put("fgcolor", "0xFFFFFFFF"); put("fgrender", "0x0"); put("align", "left")
+                if (f.isNotBlank()) { put("font", f); put("fontnum", n) }
+            }
+        },
+        CloudDialWidgetTemplate("Custom", "step", "Steps", true) { f, n ->
+            baseItem("custom", "step", 36, 232, 54, 16).apply {
+                put("fgcolor", "0xFFFFFFFF"); put("fgrender", "0x0"); put("align", "left")
+                if (f.isNotBlank()) { put("font", f); put("fontnum", n) }
+            }
+        },
+        CloudDialWidgetTemplate("Custom", "heartrate", "Heart Rate", true) { f, n ->
+            baseItem("custom", "heartrate", 112, 232, 40, 16).apply {
+                put("fgcolor", "0xFFFFFFFF"); put("fgrender", "0x0"); put("align", "left")
+                if (f.isNotBlank()) { put("font", f); put("fontnum", n) }
+            }
+        },
+        CloudDialWidgetTemplate("Custom", "calorie", "Calories", true) { f, n ->
+            baseItem("custom", "calorie", 180, 232, 44, 16).apply {
+                put("fgcolor", "0xFFFFFFFF"); put("fgrender", "0x0"); put("align", "left")
+                if (f.isNotBlank()) { put("font", f); put("fontnum", n) }
+            }
+        },
+        CloudDialWidgetTemplate("Custom", "distance", "Distance", true) { f, n ->
+            baseItem("custom", "distance", 180, 232, 44, 16).apply {
+                put("fgcolor", "0xFFFFFFFF"); put("fgrender", "0x0"); put("align", "left"); put("metricinch", 1)
+                if (f.isNotBlank()) { put("font", f); put("fontnum", n) }
+            }
+        },
+        CloudDialWidgetTemplate("Custom", "battery", "Battery %", true) { f, n ->
+            baseItem("custom", "battery", 174, 16, 48, 16).apply {
+                put("fgcolor", "0xFFFFFFFF"); put("fgrender", "0x0"); put("align", "right")
+                if (f.isNotBlank()) { put("font", f); put("fontnum", n) }
+            }
+        },
+        CloudDialWidgetTemplate("Custom", "weather", "Weather Temp", true) { f, n ->
+            baseItem("custom", "weather", 174, 210, 48, 16).apply {
+                put("fgcolor", "0xFFFFFFFF"); put("fgrender", "0x0"); put("align", "left"); put("style", 2)
+                if (f.isNotBlank()) { put("font", f); put("fontnum", n) }
+            }
+        },
+        CloudDialWidgetTemplate("Custom", "content", "Static Text", false) { _, _ ->
+            baseItem("custom", "content", 70, 250, 100, 18).apply {
+                put("fgcolor", "0xFF22D3EE"); put("align", "center"); put("content", "OPENXTEND")
+            }
+        },
+        CloudDialWidgetTemplate("Custom", "units", "Unit Label", true) { f, n ->
+            baseItem("custom", "units", 92, 232, 40, 16).apply {
+                put("fgcolor", "0xFFFFFFFF"); put("align", "left"); put("follow", 0); put("style", 2); put("target", 1)
+                if (f.isNotBlank()) { put("font", f); put("fontnum", n) }
+            }
+        },
+        CloudDialWidgetTemplate("Custom", "gradient", "Gradient Progress", true) { f, n ->
+            baseItem("custom", "gradient", 100, 180, 44, 18).apply {
+                put("content", "battery"); put("fgcolor", "0xFF22D3EE"); put("align", "center")
+                if (f.isNotBlank()) { put("font", f); put("fontnum", n) }
+            }
+        },
+        CloudDialWidgetTemplate("Custom", "shortcut", "App Shortcut", false) { _, _ ->
+            baseItem("custom", "shortcut", 180, 190, 38, 38).apply {
+                put("bgcolor", "0xFFFFFFFF"); put("bgrender", "0xFFFFFFFF"); put("app", "music")
+            }
+        },
+        CloudDialWidgetTemplate("Custom", "multimeter", "Data Pointer", false) { _, _ ->
+            baseItem("custom", "multimeter", 90, 110, 60, 60).apply {
+                put("panchorx", 30); put("panchory", 30); put("pcenterx", 30); put("pcentery", 30)
+                put("startangle", 0); put("endangle", 270); put("direction", 0); put("content", "")
+            }
+        },
+        CloudDialWidgetTemplate("Custom", "redpoint", "Unread Dot", true) { f, n ->
+            baseItem("custom", "redpoint", 210, 12, 12, 12).apply {
+                put("bgcolor", "0xFFFF4D6D"); put("bgrender", "0x0")
+                if (f.isNotBlank()) { put("font", f); put("fontnum", n.coerceAtLeast(1)) }
+            }
+        },
+        CloudDialWidgetTemplate("Custom", "bluetooth", "BT Status", true) { f, n ->
+            baseItem("custom", "bluetooth", 12, 12, 18, 18).apply {
+                put("bgcolor", "0xFF22D3EE"); put("bgrender", "0x0")
+                put("animaicon", f.ifBlank { "ble" }); put("turn", 0); put("frame", n.coerceAtLeast(2))
+            }
+        },
+        CloudDialWidgetTemplate("Custom", "sleep", "DND Icon", false) { _, _ ->
+            baseItem("custom", "sleep", 34, 12, 18, 18).apply {
+                put("bgcolor", "0xFFFBBF24"); put("bgrender", "0x0")
+            }
+        },
+        CloudDialWidgetTemplate("Custom", "anima", "Animation (static on fw15)", true) { f, n ->
+            baseItem("custom", "anima", 88, 110, 64, 64).apply {
+                put("time", 1200); put("turn", 0); put("animatype", "normal")
+                put("animaicon", f.ifBlank { "anim" }); put("frame", n.coerceAtLeast(1))
+                put("animabpp", 16); put("animaformat", "bmp")
+            }
+        },
+        CloudDialWidgetTemplate("Bar", "progressbar", "Progress Bar", false) { _, _ ->
+            baseItem("progressbar", "step", 24, 260, 192, 6).apply {
+                put("fgcolor", "0xFF22D3EE"); put("bgcolor", "0xFF1F2937")
+                put("ring_width", 6); put("ring_round", 1); put("style", 0)
+            }
+        },
+        CloudDialWidgetTemplate("Bar", "ring", "Progress Ring", false) { _, _ ->
+            baseItem("ring", "heartrate", 88, 108, 64, 64).apply {
+                put("fgcolor", "0xFF10B981"); put("bgcolor", "0xFF1F2937")
+                put("ring_width", 6); put("ring_round", 1)
+                put("startangle", 0); put("endangle", 360); put("direction", 0)
+            }
+        },
+        CloudDialWidgetTemplate("Bar", "meter", "Arc Meter Gauge", false) { _, _ ->
+            baseItem("meter", "step", 76, 96, 88, 88).apply {
+                put("arc_width", 6); put("arc_length", 270); put("cnt", 10); put("arc_round", true)
+                put("fgcolor", "0xFFF59E0B"); put("bgcolor", "0xFF1F2937")
+                put("startangle", 135); put("endangle", 405)
+            }
+        }
+    )
+
+    fun validateProject(
+        project: ImportedWatchProject,
+        adaptToId206: Boolean = true
+    ): List<ProjectIssue> {
+        val issues = mutableListOf<ProjectIssue>()
+        val root = runCatching { parseJson(project.iwfJsonRaw) as? Map<*, *> }.getOrNull()
+        if (root == null) {
+            return listOf(ProjectIssue(ProjectIssueLevel.ERROR, "iwf.json failed to parse as JSON object"))
+        }
+        val bg = root["bkground"] as? String
+        if (!bg.isNullOrBlank() && findRootImage(project.rootImages, bg) == null) {
+            issues.add(ProjectIssue(ProjectIssueLevel.ERROR, "Missing background image: $bg"))
+        }
+        val targetW = if (adaptToId206) NativeIwfBuilder.ID206_WIDTH else project.sourceWidth
+        val targetH = if (adaptToId206) NativeIwfBuilder.ID206_HEIGHT else project.sourceHeight
+        if (!adaptToId206 && (project.sourceWidth != 240 || project.sourceHeight != 280)) {
+            issues.add(ProjectIssue(ProjectIssueLevel.WARN, "Canvas ${project.sourceWidth}×${project.sourceHeight} differs from ID206 240×280"))
+        }
+        val items = (root["item"] as? List<*>)?.mapNotNull { it as? Map<*, *> }.orEmpty()
+        var missingFonts = 0
+        var outOfBounds = 0
+        items.forEachIndexed { idx, it ->
+            val kind = it["widget"]?.toString().orEmpty()
+            val type = it["type"]?.toString().orEmpty()
+            val x = (it["x"] as? Number)?.toInt() ?: 0
+            val y = (it["y"] as? Number)?.toInt() ?: 0
+            val w = (it["w"] as? Number)?.toInt() ?: 0
+            val h = (it["h"] as? Number)?.toInt() ?: 0
+            if (!adaptToId206 && (x < 0 || y < 0 || x + w > targetW + 4 || y + h > targetH + 4)) {
+                outOfBounds++
+            }
+            val font = it["font"] as? String
+            if (!font.isNullOrBlank() && findSubFolder(project.subFolderImages, font) == null) {
+                missingFonts++
+            }
+            if (kind == "watch") {
+                listOf("hour", "minute", "second").forEach { hk ->
+                    val hf = it[hk] as? String
+                    if (!hf.isNullOrBlank() && findRootImage(project.rootImages, hf) == null) {
+                        issues.add(ProjectIssue(ProjectIssueLevel.WARN, "Missing hand image '$hf' ($hk)"))
+                    }
+                }
+            }
+            if (type == "anima") {
+                issues.add(ProjectIssue(ProjectIssueLevel.WARN, "Item #$idx (anima) stays static on frame 0 on boAt Xtend fw 15"))
+            }
+        }
+        if (missingFonts > 0) {
+            issues.add(ProjectIssue(ProjectIssueLevel.WARN, "$missingFonts widget(s) reference missing font folders (rendered as placeholders)"))
+        }
+        if (outOfBounds > 0) {
+            issues.add(ProjectIssue(ProjectIssueLevel.WARN, "$outOfBounds widget(s) extend past ${targetW}×${targetH} canvas"))
+        }
+        if ((root["compress"] as? String)?.equals("LZ4", ignoreCase = true) == true) {
+            issues.add(ProjectIssue(ProjectIssueLevel.WARN, "compress=\"LZ4\" will be rewritten to ID206-safe FastLZ"))
+        }
+        if (issues.none { it.level == ProjectIssueLevel.ERROR }) {
+            issues.add(0, ProjectIssue(ProjectIssueLevel.OK, "${items.size} widget(s) valid • ${project.subFolderImages.size} font folder(s) • ${project.rootImages.size} root image(s)"))
+        }
+        return issues
+    }
+
+    fun projectFromStudioConfig(
+        config: WatchFaceConfig,
+        customPhoto: Bitmap? = null
+    ): ImportedWatchProject {
+        val zipBytes = exportStudioConfigAsProjectZip(config, customPhoto = customPhoto)
+        return parseProjectZip(zipBytes)
+    }
+
+    // -------------------------------------------------------------------------
     // 3. Android WYSIWYG Preview Renderer & CloudDialMake Compiler
     // -------------------------------------------------------------------------
 
@@ -600,7 +865,11 @@ object IwfContainerCodec {
         steps: Int = 6842,
         heartRate: Int = 74,
         batteryPercent: Int = 86,
-        tempC: Int = 27
+        tempC: Int = 27,
+        selectedWidgetIndex: Int = -1,
+        previewHour: Int? = null,
+        previewMin: Int? = null,
+        previewSec: Int? = null
     ): Bitmap {
         val outW = if (adaptToId206) NativeIwfBuilder.ID206_WIDTH else project.sourceWidth
         val outH = if (adaptToId206) NativeIwfBuilder.ID206_HEIGHT else project.sourceHeight
@@ -626,12 +895,12 @@ object IwfContainerCodec {
         }
 
         val cal = Calendar.getInstance()
-        val hour24 = cal.get(Calendar.HOUR_OF_DAY)
-        val min = cal.get(Calendar.MINUTE)
-        val sec = cal.get(Calendar.SECOND)
+        val hour24 = previewHour ?: cal.get(Calendar.HOUR_OF_DAY)
+        val min = previewMin ?: cal.get(Calendar.MINUTE)
+        val sec = previewSec ?: cal.get(Calendar.SECOND)
         val items = (root["item"] as? List<*>)?.mapNotNull { it as? Map<*, *> }.orEmpty()
 
-        for (item in items) {
+        for ((idx, item) in items.withIndex()) {
             val widget = item["widget"]?.toString().orEmpty()
             val type = item["type"]?.toString().orEmpty()
             val x = (((item["x"] as? Number)?.toFloat() ?: 0f) * sx).roundToInt()
@@ -666,7 +935,12 @@ object IwfContainerCodec {
                     val rect = RectF(x.toFloat(), y.toFloat(), (x + w).toFloat(), (y + h).toFloat())
                     val r = h / 2f
                     canvas.drawRoundRect(rect, r, r, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bg })
-                    val fillW = (w * (steps.coerceIn(0, 10000) / 10000f)).coerceAtLeast(h.toFloat())
+                    val frac = when (type) {
+                        "battery" -> batteryPercent.coerceIn(0, 100) / 100f
+                        "heartrate" -> ((heartRate - 40).coerceIn(0, 140)) / 140f
+                        else -> steps.coerceIn(0, 10000) / 10000f
+                    }
+                    val fillW = (w * frac).coerceAtLeast(h.toFloat()).coerceAtMost(w.toFloat())
                     canvas.drawRoundRect(
                         RectF(x.toFloat(), y.toFloat(), x + fillW, (y + h).toFloat()),
                         r, r, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = fg }
@@ -676,15 +950,44 @@ object IwfContainerCodec {
                 "ring" -> {
                     val fg = parseColorHex(item["fgcolor"]?.toString(), Color.CYAN)
                     val bg = parseColorHex(item["bgcolor"]?.toString(), Color.DKGRAY)
-                    val sw = (w * 0.1f).coerceIn(4f, 16f)
+                    val sw = (((item["ring_width"] as? Number)?.toFloat() ?: 6f) * handScale).coerceIn(2f, 16f)
+                    val startAngle = ((item["startangle"] as? Number)?.toFloat() ?: 0f) - 90f
+                    val endAngle = ((item["endangle"] as? Number)?.toFloat() ?: 360f) - 90f
+                    val sweepTotal = (endAngle - startAngle).let { if (it <= 0f) 360f else it }
+                    val frac = when (type) {
+                        "battery" -> batteryPercent.coerceIn(0, 100) / 100f
+                        "heartrate" -> ((heartRate - 40).coerceIn(0, 140)) / 140f
+                        else -> steps.coerceIn(0, 10000) / 10000f
+                    }
+                    val rect = RectF(x + sw, y + sw, x + w - sw, y + h - sw)
+                    val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        style = Paint.Style.STROKE
+                        strokeWidth = sw
+                        strokeCap = if (((item["ring_round"] as? Number)?.toInt() ?: 0) != 0) Paint.Cap.ROUND else Paint.Cap.BUTT
+                    }
+                    canvas.drawArc(rect, startAngle, sweepTotal, false, p.apply { color = bg })
+                    canvas.drawArc(rect, startAngle, sweepTotal * frac, false, p.apply { color = fg })
+                }
+
+                "meter" -> {
+                    val fg = parseColorHex(item["fgcolor"]?.toString(), Color.YELLOW)
+                    val bg = parseColorHex(item["bgcolor"]?.toString(), Color.DKGRAY)
+                    val sw = (((item["arc_width"] as? Number)?.toFloat() ?: 6f) * handScale).coerceIn(2f, 14f)
+                    val cnt = ((item["cnt"] as? Number)?.toInt() ?: 10).coerceIn(3, 24)
+                    val startAngle = ((item["startangle"] as? Number)?.toFloat() ?: 135f) - 90f
+                    val arcLen = ((item["arc_length"] as? Number)?.toFloat() ?: 270f).coerceIn(30f, 360f)
+                    val segSweep = arcLen / cnt
+                    val active = (cnt * (steps.coerceIn(0, 10000) / 10000f)).roundToInt()
                     val rect = RectF(x + sw, y + sw, x + w - sw, y + h - sw)
                     val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         style = Paint.Style.STROKE
                         strokeWidth = sw
                         strokeCap = Paint.Cap.ROUND
                     }
-                    canvas.drawArc(rect, 0f, 360f, false, p.apply { color = bg })
-                    canvas.drawArc(rect, -90f, 250f, false, p.apply { color = fg })
+                    for (seg in 0 until cnt) {
+                        p.color = if (seg < active) fg else bg
+                        canvas.drawArc(rect, startAngle + seg * segSweep + 1.5f, (segSweep - 3f).coerceAtLeast(1f), false, p)
+                    }
                 }
 
                 "watch" -> {
@@ -717,6 +1020,18 @@ object IwfContainerCodec {
                     )
                 }
             }
+
+            if (idx == selectedWidgetIndex) {
+                val selBox = RectF(x.toFloat(), y.toFloat(), (x + w).toFloat(), (y + h).toFloat())
+                canvas.drawRect(
+                    selBox,
+                    Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        style = Paint.Style.STROKE
+                        strokeWidth = 2f
+                        color = Color.YELLOW
+                    }
+                )
+            }
         }
         return out
     }
@@ -731,7 +1046,9 @@ object IwfContainerCodec {
         previewWidth: Int = NativeIwfBuilder.PREVIEW_WIDTH,
         previewHeight: Int = NativeIwfBuilder.PREVIEW_HEIGHT,
         previewFileName: String = "preview.png",
-        blockSize: Int = FastLz.DEFAULT_BLOCK_SIZE
+        blockSize: Int = FastLz.DEFAULT_BLOCK_SIZE,
+        previewFormat: Int = NativeIwfBuilder.FORMAT_ARGB565,
+        iwfVersion: Int? = null
     ): NativeIwfBundle {
         val targetW = if (adaptToId206) NativeIwfBuilder.ID206_WIDTH else project.sourceWidth
         val targetH = if (adaptToId206) NativeIwfBuilder.ID206_HEIGHT else project.sourceHeight
@@ -746,7 +1063,8 @@ object IwfContainerCodec {
             targetW = targetW,
             targetH = targetH,
             previewFileName = previewFileName,
-            adaptCoords = adaptToId206
+            adaptCoords = adaptToId206,
+            iwfVersion = iwfVersion
         )
         val rootObj = parseJson(rewrittenIwf) as? Map<*, *>
         val bgName = (rootObj?.get("bkground") as? String).orEmpty()
@@ -779,7 +1097,8 @@ object IwfContainerCodec {
             NativeIwfBuilder.encodeRawImage(
                 previewWidth, previewHeight,
                 NativeIwfBuilder.bitmapToArgb(previewScaled),
-                forceOpaque = true
+                forceOpaque = true,
+                formatByte = previewFormat
             )
         )
         previewScaled.recycle()
@@ -925,6 +1244,36 @@ object IwfContainerCodec {
         return out.toByteArray()
     }
 
+    fun exportProjectToZip(project: ImportedWatchProject): ByteArray {
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zos ->
+            zos.putNextEntry(ZipEntry("iwf.json"))
+            zos.write(project.iwfJsonRaw.toByteArray(StandardCharsets.UTF_8))
+            zos.closeEntry()
+
+            if (!project.fontJsonRaw.isNullOrBlank()) {
+                zos.putNextEntry(ZipEntry("font.json"))
+                zos.write(project.fontJsonRaw.toByteArray(StandardCharsets.UTF_8))
+                zos.closeEntry()
+            }
+
+            project.rootImages.forEach { (name, bytes) ->
+                zos.putNextEntry(ZipEntry(name))
+                zos.write(bytes)
+                zos.closeEntry()
+            }
+
+            project.subFolderImages.forEach { (folder, files) ->
+                files.forEach { (name, bytes) ->
+                    zos.putNextEntry(ZipEntry("$folder/$name"))
+                    zos.write(bytes)
+                    zos.closeEntry()
+                }
+            }
+        }
+        return out.toByteArray()
+    }
+
     fun exportStudioConfigAsProjectZip(
         config: WatchFaceConfig,
         customPhoto: Bitmap? = null
@@ -987,8 +1336,87 @@ object IwfContainerCodec {
             return
         }
 
-        val folder = item["font"]?.toString() ?: return
-        val strip = findSubFolder(project.subFolderImages, folder) ?: return
+        if (type == "content") {
+            val txt = item["content"]?.toString().orEmpty().ifBlank { "TEXT" }
+            val fg = parseColorHex(item["fgcolor"]?.toString(), Color.WHITE)
+            val align = item["align"]?.toString()?.lowercase(Locale.US) ?: "left"
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = fg
+                textSize = (h * 0.72f).coerceIn(8f, 36f)
+                isFakeBoldText = true
+                textAlign = when (align) {
+                    "center" -> Paint.Align.CENTER
+                    "right" -> Paint.Align.RIGHT
+                    else -> Paint.Align.LEFT
+                }
+            }
+            val tx = when (align) {
+                "center" -> x + w / 2f
+                "right" -> (x + w).toFloat()
+                else -> x.toFloat()
+            }
+            canvas.drawText(txt, tx, y + h * 0.78f, paint)
+            return
+        }
+
+        if (type == "shortcut" || type == "bluetooth" || type == "sleep" || type == "multimeter") {
+            val fg = parseColorHex((item["fgcolor"] ?: item["bgcolor"])?.toString(), Color.CYAN)
+            val rect = RectF(x.toFloat(), y.toFloat(), (x + w).toFloat(), (y + h).toFloat())
+            val badgeText = when (type) {
+                "shortcut" -> (item["app"]?.toString() ?: "APP").take(3).uppercase(Locale.US)
+                "bluetooth" -> "BT"
+                "sleep" -> "DND"
+                else -> "PTR"
+            }
+            if (type == "bluetooth") {
+                val grp = item["animaicon"]?.toString()
+                val strip = grp?.let { findSubFolder(project.subFolderImages, it) }
+                val bmp = strip?.let { findStripGlyph(it, "1") ?: findStripGlyph(it, "0") }?.let { decodePngOrBmp(it) }
+                if (bmp != null) {
+                    canvas.drawBitmap(bmp, null, rect, Paint(Paint.FILTER_BITMAP_FLAG))
+                    bmp.recycle()
+                    return
+                }
+            }
+            if (type == "multimeter") {
+                val startA = ((item["startangle"] as? Number)?.toFloat() ?: 0f) - 90f
+                val endA = ((item["endangle"] as? Number)?.toFloat() ?: 270f) - 90f
+                val arcP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE; strokeWidth = 3f; color = fg
+                }
+                canvas.drawArc(rect, startA, (endA - startA).coerceAtLeast(30f), false, arcP)
+                val rad = Math.toRadians((startA + (endA - startA) * 0.65f).toDouble())
+                val cx = rect.centerX(); val cy = rect.centerY()
+                val r = min(w, h) * 0.42f
+                canvas.drawLine(cx, cy, (cx + kotlin.math.cos(rad) * r).toFloat(), (cy + kotlin.math.sin(rad) * r).toFloat(), arcP)
+                return
+            }
+            canvas.drawRoundRect(rect, 6f, 6f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(90, Color.red(fg), Color.green(fg), Color.blue(fg)) })
+            canvas.drawRoundRect(rect, 6f, 6f, Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.2f; color = fg })
+            canvas.drawText(badgeText, rect.centerX(), rect.centerY() + 4f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = fg; textSize = (min(w, h) * 0.36f).coerceIn(7f, 14f); textAlign = Paint.Align.CENTER; isFakeBoldText = true
+            })
+            return
+        }
+
+        val folder = item["font"]?.toString()
+        val strip = folder?.let { findSubFolder(project.subFolderImages, it) }
+        if (strip == null) {
+            if (type == "redpoint") {
+                val fg = parseColorHex(item["bgcolor"]?.toString(), Color.RED)
+                canvas.drawCircle(x + w / 2f, y + h / 2f, min(w, h) / 2f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = fg })
+                return
+            }
+            val rect = RectF(x.toFloat(), y.toFloat(), (x + w).toFloat(), (y + h).toFloat())
+            val fg = parseColorHex(item["fgcolor"]?.toString(), Color.WHITE)
+            canvas.drawRoundRect(rect, 4f, 4f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE; strokeWidth = 1f; color = Color.argb(140, Color.red(fg), Color.green(fg), Color.blue(fg))
+            })
+            canvas.drawText(type.take(5).uppercase(Locale.US), rect.centerX(), rect.centerY() + 4f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = fg; textSize = (h * 0.55f).coerceIn(7f, 14f); textAlign = Paint.Align.CENTER
+            })
+            return
+        }
 
         if (type == "week" || type == "month" || type == "apm" || type == "redpoint") {
             val key = when (type) {

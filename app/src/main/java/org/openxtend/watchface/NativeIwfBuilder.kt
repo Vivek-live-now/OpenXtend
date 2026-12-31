@@ -53,10 +53,16 @@ object NativeIwfBuilder {
     const val TOC_ENTRY_SIZE = 40
     const val TOC_NAME_MAX = 30
     const val RAW_HEADER_SIZE = 16
+    const val FORMAT_RGB565 = 0x05
+    const val FORMAT_BGR565 = 0x45
     const val FORMAT_ARGB565 = 0x85
+    const val FORMAT_ABGR565 = 0xC5
+    const val FORMAT_RGB222 = 0x02
+    const val FORMAT_ARGB888 = 0x88
     const val FORMAT_MONO4 = 102
     const val ALPHA_NONE = 0x00
     const val ALPHA_MONO4 = 0x66
+    const val ALPHA_MONO8 = 103
 
     /**
      * Pure-Kotlin `RAW\0` encoder matching `CloudDialMake/bitmap_tool.c`:
@@ -69,12 +75,52 @@ object NativeIwfBuilder {
         width: Int,
         height: Int,
         argbPixels: IntArray,
-        forceOpaque: Boolean = false
+        forceOpaque: Boolean = false,
+        formatByte: Int = FORMAT_ARGB565
     ): ByteArray {
         require(width > 0 && height > 0) { "Invalid RAW image dimensions ${width}x$height" }
         require(argbPixels.size == width * height) { "Pixel buffer size mismatch" }
 
-        val hasAlpha = !forceOpaque && argbPixels.any { ((it ushr 24) and 0xFF) < 255 }
+        if (formatByte == FORMAT_MONO4) {
+            return encodeMono4Image(width, height, argbPixels)
+        }
+        if (formatByte == FORMAT_ARGB888) {
+            val hasAlpha = !forceOpaque && argbPixels.any { ((it ushr 24) and 0xFF) < 255 }
+            val out = ByteArray(RAW_HEADER_SIZE + width * height * 4)
+            out[0] = 'R'.code.toByte(); out[1] = 'A'.code.toByte(); out[2] = 'W'.code.toByte(); out[3] = 0x00
+            writeU16LE(out, 4, width); writeU16LE(out, 6, height)
+            out[8] = FORMAT_ARGB888.toByte()
+            out[9] = if (hasAlpha) ALPHA_MONO8.toByte() else ALPHA_NONE.toByte()
+            writeU32LE(out, 12, 0)
+            var off = RAW_HEADER_SIZE
+            for (px in argbPixels) {
+                out[off++] = (if (hasAlpha) (px ushr 24) and 0xFF else 0).toByte()
+                out[off++] = ((px ushr 16) and 0xFF).toByte()
+                out[off++] = ((px ushr 8) and 0xFF).toByte()
+                out[off++] = (px and 0xFF).toByte()
+            }
+            return out
+        }
+        if (formatByte == FORMAT_RGB222) {
+            val out = ByteArray(RAW_HEADER_SIZE + width * height)
+            out[0] = 'R'.code.toByte(); out[1] = 'A'.code.toByte(); out[2] = 'W'.code.toByte(); out[3] = 0x00
+            writeU16LE(out, 4, width); writeU16LE(out, 6, height)
+            out[8] = FORMAT_RGB222.toByte()
+            out[9] = ALPHA_NONE.toByte()
+            writeU32LE(out, 12, 0)
+            var off = RAW_HEADER_SIZE
+            for (px in argbPixels) {
+                val r = (px ushr 16) and 0xC0
+                val g = (px ushr 8) and 0xC0
+                val b = px and 0xC0
+                out[off++] = ((r ushr 2) or (g ushr 4) or (b ushr 6)).toByte()
+            }
+            return out
+        }
+
+        val swapRb = formatByte == FORMAT_BGR565 || formatByte == FORMAT_ABGR565
+        val hasAlpha = !forceOpaque && formatByte != FORMAT_RGB565 && formatByte != FORMAT_BGR565 &&
+            argbPixels.any { ((it ushr 24) and 0xFF) < 255 }
         val rgbPlaneSize = width * height * 2
         val rowAlphaBytes = (width + 1) / 2
         val alphaPlaneSize = if (hasAlpha) rowAlphaBytes * height else 0
@@ -87,21 +133,25 @@ object NativeIwfBuilder {
         out[3] = 0x00
         writeU16LE(out, 4, width)
         writeU16LE(out, 6, height)
-        out[8] = FORMAT_ARGB565.toByte()
+        out[8] = (formatByte and 0xFF).toByte()
         out[9] = if (hasAlpha) ALPHA_MONO4.toByte() else ALPHA_NONE.toByte()
         out[10] = 0x00
         out[11] = 0x00
         writeU32LE(out, 12, if (hasAlpha) rgbPlaneSize else 0)
 
-        // RGB565 BE plane
+        // RGB565 / BGR565 BE plane
         var rgbOff = RAW_HEADER_SIZE
         for (px in argbPixels) {
             val r = (px ushr 16) and 0xFF
             val g = (px ushr 8) and 0xFF
             val b = px and 0xFF
-            val rgb565 = ((r and 0xF8) shl 8) or ((g and 0xFC) shl 3) or ((b and 0xF8) ushr 3)
-            out[rgbOff++] = ((rgb565 ushr 8) and 0xFF).toByte()
-            out[rgbOff++] = (rgb565 and 0xFF).toByte()
+            val packed = if (swapRb) {
+                ((b and 0xF8) shl 8) or ((g and 0xFC) shl 3) or ((r and 0xF8) ushr 3)
+            } else {
+                ((r and 0xF8) shl 8) or ((g and 0xFC) shl 3) or ((b and 0xF8) ushr 3)
+            }
+            out[rgbOff++] = ((packed ushr 8) and 0xFF).toByte()
+            out[rgbOff++] = (packed and 0xFF).toByte()
         }
 
         // Optional 4bpp alpha plane: high nibble = even x, low nibble = odd x (bitmap_tool.c:420)
@@ -344,7 +394,9 @@ object NativeIwfBuilder {
         customPhoto: Bitmap? = null,
         previewWidth: Int = PREVIEW_WIDTH,
         previewHeight: Int = PREVIEW_HEIGHT,
-        previewFileName: String = "preview.png"
+        previewFileName: String = "preview.png",
+        previewFormat: Int = FORMAT_ARGB565,
+        iwfVersion: Int = 1
     ): NativeIwfBundle {
         return when (config.style) {
             WatchFaceStyle.ANALOG_CLASSIC -> buildNativeAnalogFromConfig(
@@ -352,7 +404,9 @@ object NativeIwfBuilder {
                 blockSize = blockSize,
                 previewWidth = previewWidth,
                 previewHeight = previewHeight,
-                previewFileName = previewFileName
+                previewFileName = previewFileName,
+                previewFormat = previewFormat,
+                iwfVersion = iwfVersion
             )
             WatchFaceStyle.DESIGNER_SHOWCASE,
             WatchFaceStyle.SAIYAN_AURA,
@@ -366,7 +420,9 @@ object NativeIwfBuilder {
                 customPhoto = customPhoto,
                 previewWidth = previewWidth,
                 previewHeight = previewHeight,
-                previewFileName = previewFileName
+                previewFileName = previewFileName,
+                previewFormat = previewFormat,
+                iwfVersion = iwfVersion
             )
         }
     }
@@ -387,14 +443,15 @@ object NativeIwfBuilder {
         previewFileName: String = "preview.png",
         previewArgb: IntArray,
         extraRawEntries: List<Pair<String, ByteArray>>,
-        blockSize: Int = FastLz.DEFAULT_BLOCK_SIZE
+        blockSize: Int = FastLz.DEFAULT_BLOCK_SIZE,
+        previewFormat: Int = FORMAT_ARGB565
     ): NativeIwfBundle {
         val safeName = WatchFaceGenerator.sanitizeFileName(baseName).take(16).ifBlank { "custom1" }
         val entries = mutableListOf<Pair<String, ByteArray>>(
             "iwf.json" to iwfJson.toByteArray(StandardCharsets.UTF_8),
             "font.json" to fontJson.toByteArray(StandardCharsets.UTF_8),
             "bg.png" to encodeRawImage(width, height, bgArgb, forceOpaque = true),
-            previewFileName to encodeRawImage(previewWidth, previewHeight, previewArgb, forceOpaque = true)
+            previewFileName to encodeRawImage(previewWidth, previewHeight, previewArgb, forceOpaque = true, formatByte = previewFormat)
         )
         entries.addAll(extraRawEntries)
         val rawIwf = packIwfContainer(entries)
@@ -415,7 +472,9 @@ object NativeIwfBuilder {
         customPhoto: Bitmap? = null,
         previewWidth: Int = PREVIEW_WIDTH,
         previewHeight: Int = PREVIEW_HEIGHT,
-        previewFileName: String = "preview.png"
+        previewFileName: String = "preview.png",
+        previewFormat: Int = FORMAT_ARGB565,
+        iwfVersion: Int = 1
     ): NativeIwfBundle {
         val w = ID206_WIDTH
         val h = ID206_HEIGHT
@@ -994,7 +1053,7 @@ object NativeIwfBuilder {
         }
 
         val iwfJson =
-            """{"version":1,"clouddialversion":3,"preview":"$previewFileName","name":"$safeName","author":"OpenXtend","description":"ID206","deviceId":"ID206","bluetooth":false,"disturb":false,"battery":$showBattery,"environment":"Production","bkground":"bg.png","item":[${items.joinToString(",")}]}"""
+            """{"version":$iwfVersion,"clouddialversion":3,"preview":"$previewFileName","name":"$safeName","author":"OpenXtend","description":"ID206","deviceId":"ID206","bluetooth":false,"disturb":false,"battery":$showBattery,"environment":"Production","bkground":"bg.png","item":[${items.joinToString(",")}]}"""
         val fontJson = """{"item":[${fontItems.joinToString(",")}]}"""
 
         // Render preview thumbnail (120x140 sample 10:08)
@@ -1029,7 +1088,8 @@ object NativeIwfBuilder {
             previewFileName = previewFileName,
             previewArgb = bitmapToArgb(previewBmp),
             extraRawEntries = extraEntries,
-            blockSize = blockSize
+            blockSize = blockSize,
+            previewFormat = previewFormat
         )
         bgBmp.recycle()
         previewBmp.recycle()
@@ -1041,7 +1101,9 @@ object NativeIwfBuilder {
         blockSize: Int,
         previewWidth: Int = PREVIEW_WIDTH,
         previewHeight: Int = PREVIEW_HEIGHT,
-        previewFileName: String = "preview.png"
+        previewFileName: String = "preview.png",
+        previewFormat: Int = FORMAT_ARGB565,
+        iwfVersion: Int = 1
     ): NativeIwfBundle {
         val w = ID206_WIDTH
         val h = ID206_HEIGHT
@@ -1230,7 +1292,7 @@ object NativeIwfBuilder {
 
         val watchWidget = """{"widget":"watch","type":"time","x":0,"y":0,"w":$w,"h":$h,"stepless_rotation":0,"second":"ss.png","fgcolor":"0xFFFFFFFF","seccenterx":5,"seccentery":96,"secanchorx":${w / 2},"secanchory":${h / 2},"minute":"m.png","mincenterx":7,"mincentery":88,"minanchorx":${w / 2},"minanchory":${h / 2},"hour":"h.png","hourcenterx":8,"hourcentery":62,"houranchorx":${w / 2},"houranchory":${h / 2}}"""
         items.add(watchWidget)
-        val iwfJson = """{"version":1,"clouddialversion":3,"preview":"$previewFileName","name":"$safeName","author":"OpenXtend","description":"ID206","deviceId":"ID206","bluetooth":false,"disturb":false,"battery":$showBattery,"environment":"Production","bkground":"bg.png","item":[${items.joinToString(",")}]}"""
+        val iwfJson = """{"version":$iwfVersion,"clouddialversion":3,"preview":"$previewFileName","name":"$safeName","author":"OpenXtend","description":"ID206","deviceId":"ID206","bluetooth":false,"disturb":false,"battery":$showBattery,"environment":"Production","bkground":"bg.png","item":[${items.joinToString(",")}]}"""
         val fontJson = """{"item":[${fontItems.joinToString(",")}]}"""
 
         extraEntries.add("h.png" to encodeRawImage(hourBmp.width, hourBmp.height, bitmapToArgb(hourBmp), forceOpaque = false))
@@ -1249,7 +1311,8 @@ object NativeIwfBuilder {
             previewFileName = previewFileName,
             previewArgb = bitmapToArgb(previewBmp),
             extraRawEntries = extraEntries,
-            blockSize = blockSize
+            blockSize = blockSize,
+            previewFormat = previewFormat
         )
 
         bgBmp.recycle()
