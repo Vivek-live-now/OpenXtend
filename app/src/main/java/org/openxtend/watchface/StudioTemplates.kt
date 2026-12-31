@@ -63,18 +63,29 @@ object StudioTemplates {
 
         val baseItems = mutableListOf<LinkedHashMap<String, Any?>>()
         fun addTextWidget(type: String, x: Int, y: Int, w: Int, h: Int, align: String = "center") {
-            baseItems.add(
-                linkedMapOf(
-                    "widget" to "custom",
-                    "type" to type,
-                    "x" to x, "y" to y, "w" to w, "h" to h,
-                    "align" to align,
-                    "fgcolor" to String.format(Locale.US, "0xFF%06X", pri and 0xFFFFFF),
-                    "fgrender" to "0x0",
-                    "font" to "",
-                    "fontnum" to 10
-                )
+            val map = linkedMapOf<String, Any?>(
+                "widget" to "custom",
+                "type" to type,
+                "x" to x, "y" to y, "w" to w, "h" to h,
+                "align" to align,
+                "fgcolor" to String.format(Locale.US, "0xFF%06X", pri and 0xFFFFFF),
+                "fgrender" to "0x0",
+                "font" to "",
+                "fontnum" to when (type) {
+                    "week" -> 7
+                    "month" -> 12
+                    "apm" -> 2
+                    "weather" -> 13
+                    "date", "distance", "battery", "time" -> 11
+                    else -> 10
+                }
             )
+            when (type) {
+                "week" -> map["style"] = 0
+                "date" -> map["style"] = 1
+                "weather" -> map["style"] = 2
+            }
+            baseItems.add(map)
         }
 
         when (templateId) {

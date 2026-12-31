@@ -1109,9 +1109,11 @@ object IwfContainerCodec {
             adaptCoords = adaptToId206,
             iwfVersion = iwfVersion
         )
-        val rootObj = parseJson(rewrittenIwf) as? Map<*, *>
+        @Suppress("UNCHECKED_CAST")
+        val rootObj = parseJson(rewrittenIwf) as? LinkedHashMap<String, Any?>
         val bgName = (rootObj?.get("bkground") as? String).orEmpty()
-        val items = (rootObj?.get("item") as? List<*>)?.mapNotNull { it as? Map<*, *> }.orEmpty()
+        @Suppress("UNCHECKED_CAST")
+        val items = (rootObj?.get("item") as? List<*>)?.mapNotNull { it as? MutableMap<String, Any?> }.orEmpty()
         val handFileNames = items
             .filter { it["widget"]?.toString() == "watch" }
             .flatMap { listOfNotNull(it["hour"] as? String, it["minute"] as? String, it["second"] as? String) }
@@ -1126,7 +1128,90 @@ object IwfContainerCodec {
             }
         }
 
-        addUnique("iwf.json", rewrittenIwf.toByteArray(StandardCharsets.UTF_8))
+        // ID206 fw 15 compatibility pass (fixes missing JARVIS text, PM, WED, & weather on existing saved projects!):
+        // 1) Bake `custom/content` raw text labels to crisp transparent PNG `icon` widgets
+        // 2) Enforce required `style` & `fontnum` fields matching verified NativeIwfBuilder.kt
+        val apmFolders = mutableSetOf<String>()
+        val weekFolders = mutableSetOf<String>()
+        val bakedContentIcons = mutableListOf<Pair<String, ByteArray>>()
+        if (rootObj != null) {
+            items.forEachIndexed { idx, it ->
+                val type = it["type"]?.toString().orEmpty()
+                val fontName = it["font"]?.toString().orEmpty()
+                when (type) {
+                    "content" -> {
+                        val txt = it["content"]?.toString().orEmpty()
+                        if (txt.isNotBlank()) {
+                            val cw = ((it["w"] as? Number)?.toInt() ?: 80).coerceIn(12, targetW)
+                            val ch = ((it["h"] as? Number)?.toInt() ?: 18).coerceIn(10, targetH)
+                            val fg = parseColorHex(it["fgcolor"]?.toString(), Color.WHITE)
+                            val align = it["align"]?.toString()?.lowercase(Locale.US) ?: "center"
+                            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                color = fg
+                                textSize = (ch * 0.72f).coerceIn(8f, 36f)
+                                isFakeBoldText = true
+                                textAlign = when (align) {
+                                    "center" -> Paint.Align.CENTER
+                                    "right" -> Paint.Align.RIGHT
+                                    else -> Paint.Align.LEFT
+                                }
+                            }
+                            val textW = paint.measureText(txt).roundToInt() + 6
+                            val outW = maxOf(cw, textW).coerceAtMost(targetW)
+                            val oldX = (it["x"] as? Number)?.toInt() ?: 0
+                            val adjX = if (outW > cw && align == "center") (oldX - (outW - cw) / 2).coerceIn(0, targetW - outW) else oldX.coerceIn(0, targetW - outW)
+                            val lblBmp = Bitmap.createBitmap(outW, ch, Bitmap.Config.ARGB_8888)
+                            val lc = Canvas(lblBmp)
+                            val tx = when (align) {
+                                "center" -> outW / 2f
+                                "right" -> (outW - 2).toFloat()
+                                else -> 2f
+                            }
+                            lc.drawText(txt, tx, ch * 0.78f, paint)
+                            val rawLbl = NativeIwfBuilder.encodeRawImage(
+                                outW, ch, NativeIwfBuilder.bitmapToArgb(lblBmp), forceOpaque = false
+                            )
+                            lblBmp.recycle()
+                            val iconKey = "txt_lbl_$idx.png"
+                            bakedContentIcons.add(iconKey to rawLbl)
+                            it.clear()
+                            it["widget"] = "custom"
+                            it["type"] = "icon"
+                            it["bg"] = iconKey
+                            it["x"] = adjX
+                            it["y"] = ((it["y"] as? Number)?.toInt() ?: 0).coerceIn(0, targetH - ch)
+                            it["w"] = outW
+                            it["h"] = ch
+                        }
+                    }
+                    "apm" -> {
+                        if (fontName.isNotBlank()) apmFolders.add(fontName.lowercase(Locale.US))
+                        it["fontnum"] = 2
+                        it["fgrender"] = "0x0"
+                    }
+                    "week" -> {
+                        if (fontName.isNotBlank()) weekFolders.add(fontName.lowercase(Locale.US))
+                        it["style"] = 0
+                        it["fontnum"] = 7
+                        it["fgrender"] = "0x0"
+                    }
+                    "date" -> {
+                        if (!it.containsKey("style")) it["style"] = 1
+                        it["fontnum"] = 11
+                        it["fgrender"] = "0x0"
+                    }
+                    "weather" -> {
+                        val curStyle = (it["style"] as? Number)?.toInt() ?: 0
+                        if (curStyle != 2 && curStyle != 3) it["style"] = 2
+                        it["fontnum"] = 13
+                        it["fgrender"] = "0x0"
+                    }
+                }
+            }
+        }
+        val finalIwfJson = if (rootObj != null) stringifyJson(rootObj) else rewrittenIwf
+        addUnique("iwf.json", finalIwfJson.toByteArray(StandardCharsets.UTF_8))
+        bakedContentIcons.forEach { (k, blob) -> addUnique(k, blob) }
         projectToCompile.iwf1JsonRaw?.let { addUnique("iwf1.json", it.toByteArray(StandardCharsets.UTF_8)) }
         val fontJson = projectToCompile.fontJsonRaw ?: """{"item":[]}"""
         addUnique("font.json", fontJson.toByteArray(StandardCharsets.UTF_8))
@@ -1188,8 +1273,23 @@ object IwfContainerCodec {
         // Encode subfolder font/animation assets (<fontName>_<symbol>)
         for ((folder, files) in projectToCompile.subFolderImages) {
             val bpp = projectToCompile.fontBppByName[folder] ?: 16
+            val folderLow = folder.lowercase(Locale.US)
+            val isApm = folderLow in apmFolders
+            val isWeek = folderLow in weekFolders
+            val hasPlainAmPm = isApm && files.keys.any { stripCloudDialSuffix(it).equals("am", ignoreCase = true) }
             for ((stem, imgBytes) in files) {
-                val cleanStem = stripCloudDialSuffix(stem)
+                var cleanStem = stripCloudDialSuffix(stem)
+                // Normalize legacy saved fonts for ID206 fw 15:
+                // - apm: emit ONLY `am` & `pm` (matches NativeIwfBuilder.kt fontnum=2)
+                // - week: rewrite `en_tues` -> `en_tue` (matches NativeIwfBuilder.kt!)
+                if (isApm) {
+                    if (hasPlainAmPm && (cleanStem.equals("en_am", true) || cleanStem.equals("en_pm", true))) continue
+                    if (cleanStem.equals("en_am", true)) cleanStem = "am"
+                    if (cleanStem.equals("en_pm", true)) cleanStem = "pm"
+                }
+                if (isWeek && cleanStem.equals("en_tues", true)) {
+                    cleanStem = "en_tue"
+                }
                 val bmp = decodePngOrBmp(imgBytes) ?: continue
                 val rawBmp = if (adaptToId206 && (sx != 1f || sy != 1f)) {
                     val nw = (bmp.width * sx).roundToInt().coerceAtLeast(2)

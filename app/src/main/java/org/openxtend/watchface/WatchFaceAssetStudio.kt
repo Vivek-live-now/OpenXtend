@@ -873,6 +873,15 @@ object WatchFaceAssetStudio {
                 "date", "distance", "battery", "time" -> 11
                 else -> 10
             }
+            // Required ID206 fw 15 style flags (matches verified NativeIwfBuilder.kt!)
+            when (type) {
+                "week" -> item["style"] = 0
+                "date" -> if (!item.containsKey("style")) item["style"] = 1
+                "weather" -> {
+                    val cur = (item["style"] as? Number)?.toInt() ?: 0
+                    if (cur != 2 && cur != 3) item["style"] = 2
+                }
+            }
             item["h"] = realH
             item["w"] = newW
             item["fgcolor"] = String.format(Locale.US, "0xFF%06X", primaryColor and 0xFFFFFF)
@@ -919,9 +928,10 @@ object WatchFaceAssetStudio {
         val out = linkedMapOf<String, Bitmap>()
         when (type) {
             "week" -> {
+                // Exact ID206 fw 15 day stems (matches verified NativeIwfBuilder.kt: en_tue, NOT en_tues!)
                 val days = listOf(
-                    "en_mon" to "MON", "en_tues" to "TUE", "en_wed" to "WED",
-                    "en_thur" to "THU", "en_fri" to "FRI", "en_sat" to "SAT", "en_sun" to "SUN"
+                    "en_sun" to "SUN", "en_mon" to "MON", "en_tue" to "TUE",
+                    "en_wed" to "WED", "en_thur" to "THU", "en_fri" to "FRI", "en_sat" to "SAT"
                 )
                 days.forEach { (k, label) ->
                     out[k] = renderWordGlyph(
@@ -944,18 +954,15 @@ object WatchFaceAssetStudio {
                 }
             }
             "apm" -> {
-                val am = renderWordGlyph(
+                // Exact ID206 fw 15 stems (matches verified NativeIwfBuilder.kt: 2 files only — am & pm!)
+                out["am"] = renderWordGlyph(
                     formatWordCase("AM", wordCase), style, glyphHeight, primaryColor, secondaryColor, glow, customTypeface,
                     gradientDir, italicSkew, dropShadow, shadowOffsetPx, badgeStyle
                 )
-                val pm = renderWordGlyph(
+                out["pm"] = renderWordGlyph(
                     formatWordCase("PM", wordCase), style, glyphHeight, primaryColor, secondaryColor, glow, customTypeface,
                     gradientDir, italicSkew, dropShadow, shadowOffsetPx, badgeStyle
                 )
-                out["en_am"] = am
-                out["en_pm"] = pm
-                out["am"] = am.copy(Bitmap.Config.ARGB_8888, false)
-                out["pm"] = pm.copy(Bitmap.Config.ARGB_8888, false)
             }
             else -> {
                 for (d in 0..9) {
