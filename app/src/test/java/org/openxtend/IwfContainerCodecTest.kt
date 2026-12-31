@@ -298,14 +298,12 @@ class IwfContainerCodecTest {
         assertEquals(1, IwfContainerCodec.hitTestWidgetIndex(reimported, true, 50f, 60f))
         assertEquals(-1, IwfContainerCodec.hitTestWidgetIndex(reimported, true, 230f, 270f))
 
-        // Verify Studio catalogs (v3.3.0 Motion & Typography)
+        // Verify Studio catalogs (v3.4.0 Clean Studio)
         assertEquals(18, StudioFontStyle.entries.size)
         assertEquals(12, AnalogDialStyle.entries.size)
         assertEquals(12, AnalogHandStyle.entries.size)
         assertEquals(6, BgPatternStyle.entries.size)
         assertEquals(14, StickerShape.entries.size)
-        assertEquals(12, org.openxtend.watchface.SecondFlipbookPreset.entries.size)
-        assertEquals(8, org.openxtend.watchface.RotarySpritePreset.entries.size)
 
         // Verify orphaned font folder & unused root image pruning (fixes 238KB bloat!)
         val bloated = reimported.copy(

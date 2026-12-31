@@ -823,28 +823,13 @@ object IwfContainerCodec {
             if (kind == "watch") {
                 listOf("hour", "minute", "second").forEach { hk ->
                     val hf = it[hk] as? String
-                    if (!hf.isNullOrBlank()) {
-                        val hBytes = findRootImage(project.rootImages, hf)
-                        if (hBytes == null) {
-                            issues.add(ProjectIssue(ProjectIssueLevel.WARN, "Missing hand image '$hf' ($hk)"))
-                        } else {
-                            val hb = decodePngOrBmp(hBytes)
-                            if (hb != null) {
-                                val rawTotal = 16 + (hb.width * hb.height * 2.5).roundToInt()
-                                if (rawTotal > 65500) {
-                                    issues.add(ProjectIssue(ProjectIssueLevel.WARN, "Hand '$hf' (${hb.width}×${hb.height}) exceeds 64 KB — auto-clamped on compile to prevent fw 15 black lines"))
-                                }
-                                hb.recycle()
-                            }
-                        }
+                    if (!hf.isNullOrBlank() && findRootImage(project.rootImages, hf) == null) {
+                        issues.add(ProjectIssue(ProjectIssueLevel.WARN, "Missing hand image '$hf' ($hk)"))
                     }
                 }
             }
             if (type == "anima") {
                 issues.add(ProjectIssue(ProjectIssueLevel.WARN, "Item #$idx (anima) stays static on frame 0 on boAt Xtend fw 15"))
-            }
-            if (type == "secondlo") {
-                issues.add(ProjectIssue(ProjectIssueLevel.WARN, "Item #$idx (secondlo) is not rendered on boAt Xtend fw 15 — use custom/second instead"))
             }
         }
         if (missingFonts > 0) {
@@ -1124,16 +1109,15 @@ object IwfContainerCodec {
             adaptCoords = adaptToId206,
             iwfVersion = iwfVersion
         )
-        val rootObj = parseJson(rewrittenIwf) as? LinkedHashMap<String, Any?>
+        val rootObj = parseJson(rewrittenIwf) as? Map<*, *>
         val bgName = (rootObj?.get("bkground") as? String).orEmpty()
-        val items = (rootObj?.get("item") as? List<*>)?.mapNotNull { it as? MutableMap<String, Any?> }.orEmpty()
+        val items = (rootObj?.get("item") as? List<*>)?.mapNotNull { it as? Map<*, *> }.orEmpty()
         val handFileNames = items
             .filter { it["widget"]?.toString() == "watch" }
             .flatMap { listOfNotNull(it["hour"] as? String, it["minute"] as? String, it["second"] as? String) }
             .map { it.lowercase(Locale.US) }
             .toSet()
 
-        val handClampRatios = mutableMapOf<String, Float>()
         val entries = mutableListOf<Pair<String, ByteArray>>()
         val seenNames = mutableSetOf<String>()
         fun addUnique(name: String, blob: ByteArray) {
@@ -1142,48 +1126,7 @@ object IwfContainerCodec {
             }
         }
 
-        // Pre-compute any oversized hand clamp ratios so pivots stay centered in iwf.json
-        for ((rawName, imgBytes) in projectToCompile.rootImages) {
-            val cleanName = stripCloudDialSuffix(rawName).lowercase(Locale.US)
-            if (cleanName !in handFileNames) continue
-            val hb = decodePngOrBmp(imgBytes) ?: continue
-            val sw = (hb.width * handScale).roundToInt().coerceAtLeast(2)
-            val sh = (hb.height * handScale).roundToInt().coerceAtLeast(2)
-            if (16 + (sw * sh * 2.5).roundToInt() > 65000) {
-                handClampRatios[cleanName] = kotlin.math.sqrt(25600.0 / (sw * sh)).toFloat()
-            }
-            hb.recycle()
-        }
-        val flipSecItem = items.firstOrNull {
-            it["type"]?.toString() == "second" && it["font"]?.toString()?.startsWith("anim_") == true
-        }
-        val maskItem = items.firstOrNull {
-            it["type"]?.toString() == "icon" && it["bg"]?.toString()?.startsWith("anim_mask_") == true
-        }
-        val needsMaskSync = flipSecItem != null && maskItem != null
-        val finalIwfJson = if ((handClampRatios.isNotEmpty() || needsMaskSync) && rootObj != null) {
-            if (handClampRatios.isNotEmpty()) {
-                items.filter { it["widget"]?.toString() == "watch" }.forEach { wm ->
-                    listOf(
-                        Triple("hour", "hourcenterx", "hourcentery"),
-                        Triple("minute", "mincenterx", "mincentery"),
-                        Triple("second", "seccenterx", "seccentery")
-                    ).forEach { (hk, cxk, cyk) ->
-                        val fname = (wm[hk] as? String)?.lowercase(Locale.US) ?: return@forEach
-                        val ratio = handClampRatios[fname] ?: return@forEach
-                        (wm[cxk] as? Number)?.let { wm[cxk] = (it.toFloat() * ratio).roundToInt() }
-                        (wm[cyk] as? Number)?.let { wm[cyk] = (it.toFloat() * ratio).roundToInt() }
-                    }
-                }
-            }
-            if (needsMaskSync) {
-                maskItem!!["x"] = flipSecItem!!["x"]
-                maskItem["y"] = flipSecItem["y"]
-            }
-            stringifyJson(rootObj)
-        } else rewrittenIwf
-
-        addUnique("iwf.json", finalIwfJson.toByteArray(StandardCharsets.UTF_8))
+        addUnique("iwf.json", rewrittenIwf.toByteArray(StandardCharsets.UTF_8))
         projectToCompile.iwf1JsonRaw?.let { addUnique("iwf1.json", it.toByteArray(StandardCharsets.UTF_8)) }
         val fontJson = projectToCompile.fontJsonRaw ?: """{"item":[]}"""
         addUnique("font.json", fontJson.toByteArray(StandardCharsets.UTF_8))
@@ -1228,28 +1171,17 @@ object IwfContainerCodec {
                     )
                 else -> bmp
             }
-            // Prevent fw 15 / RTL8762D uint16_t alpha_data_start_offset / 64 KB hand buffer wrap (black scanlines!).
-            val safeBmp = if (isHand && (16 + (finalBmp.width * finalBmp.height * 2.5).roundToInt()) > 65000) {
-                val clampScale = kotlin.math.sqrt(25600.0 / (finalBmp.width * finalBmp.height)).toFloat()
-                val nw = (finalBmp.width * clampScale).roundToInt().coerceAtLeast(2)
-                val nh = (finalBmp.height * clampScale).roundToInt().coerceAtLeast(2)
-                Bitmap.createScaledBitmap(finalBmp, nw, nh, true).also {
-                    if (finalBmp !== bmp) finalBmp.recycle()
-                }
-            } else finalBmp
             val rawBlob = if (rawName.contains("_4bit", ignoreCase = true)) {
-                NativeIwfBuilder.encodeMono4Image(safeBmp.width, safeBmp.height, NativeIwfBuilder.bitmapToArgb(safeBmp))
+                NativeIwfBuilder.encodeMono4Image(finalBmp.width, finalBmp.height, NativeIwfBuilder.bitmapToArgb(finalBmp))
             } else {
-                // Force opaque on flipbook BG-crop masks so they completely cover the tens digit on fw 15
-                val isFlipMask = cleanName.startsWith("anim_mask_", ignoreCase = true)
                 NativeIwfBuilder.encodeRawImage(
-                    safeBmp.width, safeBmp.height,
-                    NativeIwfBuilder.bitmapToArgb(safeBmp),
-                    forceOpaque = isBg || isFlipMask
+                    finalBmp.width, finalBmp.height,
+                    NativeIwfBuilder.bitmapToArgb(finalBmp),
+                    forceOpaque = isBg
                 )
             }
             addUnique(cleanName, rawBlob)
-            if (safeBmp !== bmp) safeBmp.recycle()
+            if (finalBmp !== bmp) finalBmp.recycle()
             bmp.recycle()
         }
 
@@ -1584,8 +1516,6 @@ object IwfContainerCodec {
             "minhi" -> (min / 10).toString()
             "minlo" -> (min % 10).toString()
             "second" -> String.format(Locale.US, "%02d", sec)
-            "secondhi" -> (sec / 10).toString()
-            "secondlo" -> (sec % 10).toString()
             "date" -> "12/30"
             "day" -> "30"
             "year" -> "2026"

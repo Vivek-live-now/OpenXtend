@@ -113,7 +113,6 @@ import org.openxtend.watchface.IwfContainerCodec
 import org.openxtend.watchface.ProjectIssueLevel
 import org.openxtend.watchface.StudioFontStyle
 import org.openxtend.watchface.WatchFaceAssetStudio
-import org.openxtend.watchface.WatchFaceMotionStudio
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -123,7 +122,6 @@ private enum class EditorTab(val label: String) {
     ASSETS("Assets"),
     FONTS("Fonts"),
     ANALOG("Analog"),
-    MOTION("Motion"),
     LAYERS("Layers"),
     JSON("JSON"),
     CHECK("Check")
@@ -187,7 +185,6 @@ fun CloudDialEditorDialog(
     var perWidgetFontDrafts by remember { mutableStateOf<Map<Int, FontEditorDraft>>(emptyMap()) }
     var copiedFontDraft by remember { mutableStateOf<FontEditorDraft?>(null) }
     var analogDraft by remember { mutableStateOf(AnalogEditorDraft()) }
-    var motionDraft by remember { mutableStateOf(MotionEditorDraft()) }
 
     // Custom font import state
     var customTypeface by remember { mutableStateOf<Typeface?>(null) }
@@ -362,51 +359,6 @@ fun CloudDialEditorDialog(
                     showToastStatus("Loaded custom font: $label")
                 },
                 onFailure = { err -> showToastStatus("Font load failed: ${err.message}") }
-            )
-        }
-    }
-
-    val customFramesLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetMultipleContents()
-    ) { uris: List<Uri> ->
-        if (uris.isEmpty()) return@rememberLauncherForActivityResult
-        val picked = uris.take(10)
-        scope.launch {
-            val res = withContext(Dispatchers.IO) {
-                runCatching {
-                    val bmps = picked.mapNotNull { u ->
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                            val src = ImageDecoder.createSource(context.contentResolver, u)
-                            ImageDecoder.decodeBitmap(src) { decoder, _, _ ->
-                                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                                decoder.isMutableRequired = true
-                            }
-                        } else {
-                            context.contentResolver.openInputStream(u)?.use { BitmapFactory.decodeStream(it) }
-                        }
-                    }
-                    if (bmps.isEmpty()) throw IllegalStateException("No decodable images selected")
-                    val updated = WatchFaceMotionStudio.applyFlipbookBitmapsToProject(
-                        project = project,
-                        uniqueFrames = bmps,
-                        folderTag = "anim_my",
-                        sizePx = motionDraft.flipSizePx,
-                        posX = motionDraft.flipX,
-                        posY = motionDraft.flipY,
-                        maskLeftDigit = motionDraft.maskLeftDigit,
-                        maskColor = motionDraft.maskColor,
-                        useExperimentalSecondLo = motionDraft.useExperimentalSecondLo
-                    )
-                    bmps.forEach { it.recycle() }
-                    updated to bmps.size
-                }
-            }
-            res.fold(
-                onSuccess = { (updated, count) ->
-                    pushProject(updated)
-                    showToastStatus("Created custom $count-frame second flipbook!")
-                },
-                onFailure = { err -> showToastStatus("Frame import failed: ${err.message}") }
             )
         }
     }
@@ -1265,15 +1217,6 @@ fun CloudDialEditorDialog(
                                     pendingAddNewRootImage = false
                                     imagePickerLauncher.launch("image/*")
                                 },
-                                onStatus = ::showToastStatus
-                            )
-
-                            EditorTab.MOTION -> EditorMotionTab(
-                                project = project,
-                                draft = motionDraft,
-                                onDraftChange = { motionDraft = it },
-                                onPickCustomFrames = { customFramesLauncher.launch("image/*") },
-                                onUpdateProject = { pushProject(it) },
                                 onStatus = ::showToastStatus
                             )
 
