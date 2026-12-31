@@ -254,4 +254,54 @@ class IwfContainerCodecTest {
         assertTrue(issues.any { it.level == ProjectIssueLevel.WARN && it.message.contains("canvas", ignoreCase = true) })
         assertTrue(issues.any { it.level == ProjectIssueLevel.WARN && it.message.contains("missing font", ignoreCase = true) })
     }
+
+    @Test
+    fun exportProjectToZipRoundTripsFontsAndHitTestAndStudioCatalogsWork() {
+        val fakePng = byteArrayOf(
+            0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+            0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+            0x00, 0x00, 0x00, 0xF0.toByte(), 0x00, 0x00, 0x01, 0x18
+        )
+        val iwfJson = """{"version":1,"clouddialversion":3,"preview":"preview.png","name":"neko_edit","deviceId":"ID206","bkground":"bg.png","item":[""" +
+            """{"widget":"watch","type":"time","x":0,"y":0,"w":240,"h":280,"hour":"h.png"},""" +
+            """{"widget":"custom","type":"hour","x":40,"y":50,"w":80,"h":40,"font":"num_h","fontnum":10},""" +
+            """{"widget":"custom","type":"min","x":90,"y":60,"w":80,"h":40,"font":"num_m","fontnum":10}]}"""
+        val fontJson = WatchFaceAssetStudio.upsertFontJsonEntry(null, "num_h", 16)
+        val proj = ImportedWatchProject(
+            projectName = "neko_edit",
+            sourceDeviceId = "ID206",
+            sourceWidth = 240,
+            sourceHeight = 280,
+            iwfJsonRaw = iwfJson,
+            iwf1JsonRaw = null,
+            fontJsonRaw = fontJson,
+            rootImages = mapOf("bg.png" to fakePng),
+            subFolderImages = mapOf(
+                "num_h" to mapOf("0" to fakePng, "1" to fakePng),
+                "num_m" to mapOf("0" to fakePng)
+            ),
+            fontBppByName = mapOf("num_h" to 16),
+            widgetSummaries = emptyList(),
+            warnings = emptyList()
+        )
+
+        // Round-trip ZIP export -> parseProjectZip preserves subfolder PNG glyphs
+        val zipBytes = IwfContainerCodec.exportProjectToZip(proj)
+        val reimported = IwfContainerCodec.parseProjectZip(zipBytes)
+        assertEquals("neko_edit", reimported.projectName)
+        assertEquals(2, reimported.subFolderImages["num_h"]?.size)
+        assertEquals(1, reimported.subFolderImages["num_m"]?.size)
+        assertEquals(1, reimported.rootImages.size)
+
+        // hitTestWidgetIndex skips full-screen watch layer and selects topmost overlapping digit
+        assertEquals(2, IwfContainerCodec.hitTestWidgetIndex(reimported, true, 100f, 70f))
+        assertEquals(1, IwfContainerCodec.hitTestWidgetIndex(reimported, true, 50f, 60f))
+        assertEquals(-1, IwfContainerCodec.hitTestWidgetIndex(reimported, true, 230f, 270f))
+
+        // Verify Studio catalogs
+        assertEquals(8, StudioFontStyle.entries.size)
+        assertEquals(8, AnalogDialStyle.entries.size)
+        assertEquals(7, AnalogHandStyle.entries.size)
+        assertEquals(6, BgPatternStyle.entries.size)
+    }
 }

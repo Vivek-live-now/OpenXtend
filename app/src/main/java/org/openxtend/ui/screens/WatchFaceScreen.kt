@@ -1584,7 +1584,7 @@ fun WatchFaceScreen(
                 ) {
                     Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Open Widget Editor (Cloud-Dial)", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                    Text("Edit Face: Images • Fonts • Colors • Analog", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }

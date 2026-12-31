@@ -1,0 +1,1401 @@
+package org.openxtend.watchface
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.BlurMaskFilter
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RadialGradient
+import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.Typeface
+import java.io.ByteArrayOutputStream
+import java.util.Locale
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.random.Random
+
+/**
+ * Built-in creative font families rendered cleanly to CloudDialMake PNG glyph strips.
+ * Works directly on-device so `boAt Xtend (ID206 fw 15)` displays crisp custom typography
+ * even though firmware ignores `fgcolor` tinting (`fgrender = "0x0"`).
+ */
+enum class StudioFontStyle(val id: String, val label: String, val subtitle: String) {
+    BOLD_SANS("bold_sans", "Bold Sans", "Crisp modern"),
+    CONDENSED_TALL("condensed", "Condensed", "Sport tall"),
+    ROUNDED_MODERN("rounded", "Rounded", "Soft thick"),
+    MINIMAL_THIN("thin", "Minimal", "Sleek light"),
+    SERIF_CLASSIC("serif", "Serif", "Luxury dial"),
+    LCD_DIGITAL("lcd", "LCD 7-Seg", "Retro Casio"),
+    RETRO_PIXEL("pixel", "Pixel 5×7", "8-bit arcade"),
+    NEON_OUTLINE("neon", "Neon Line", "Hollow glow")
+}
+
+enum class AnalogDialStyle(val id: String, val label: String) {
+    NONE("none", "No Dial"),
+    MINIMAL_TICKS("minimal", "Minimal Ticks"),
+    CLASSIC_ROMAN("roman", "Classic Roman"),
+    CHRONOGRAPH("chrono", "Chronograph"),
+    DIVER_BEZEL("diver", "Diver Bezel"),
+    BAUHAUS_DOTS("bauhaus", "Bauhaus Dots"),
+    NEON_CYBER("neon", "Neon Cyber"),
+    SKELETON_TECH("skeleton", "Skeleton Tech")
+}
+
+enum class AnalogHandStyle(val id: String, val label: String) {
+    BATON("baton", "Baton"),
+    DAUPHINE("dauphine", "Sword"),
+    SKELETON("skeleton", "Skeleton"),
+    DIVER_ARROW("diver", "Diver Arrow"),
+    NEEDLE_THIN("needle", "Thin Needle"),
+    NEON_GLOW("neon", "Neon Glow"),
+    LOLLIPOP("lollipop", "Lollipop")
+}
+
+enum class BgPatternStyle(val id: String, val label: String) {
+    SOLID("solid", "Solid"),
+    LINEAR_GRADIENT("linear", "Gradient"),
+    RADIAL_GLOW("radial", "Radial Glow"),
+    CYBER_GRID("grid", "Cyber Grid"),
+    STARFIELD("stars", "Starfield"),
+    CARBON("carbon", "Carbon Weave")
+}
+
+data class HandAsset(
+    val pngBytes: ByteArray,
+    val width: Int,
+    val height: Int,
+    val pivotX: Int,
+    val pivotY: Int
+)
+
+object WatchFaceAssetStudio {
+
+    private const val ID206_W = NativeIwfBuilder.ID206_WIDTH
+    private const val ID206_H = NativeIwfBuilder.ID206_HEIGHT
+
+    // -------------------------------------------------------------------------
+    // PNG encoding / decoding & basic transforms
+    // -------------------------------------------------------------------------
+
+    fun bitmapToPng(bmp: Bitmap): ByteArray = ByteArrayOutputStream().use { baos ->
+        bmp.compress(Bitmap.CompressFormat.PNG, 100, baos)
+        baos.toByteArray()
+    }
+
+    fun decodePng(bytes: ByteArray): Bitmap? =
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+
+    fun cropResizeToPng(src: Bitmap, targetW: Int, targetH: Int): ByteArray {
+        val tw = targetW.coerceAtLeast(1)
+        val th = targetH.coerceAtLeast(1)
+        val scale = maxOf(tw.toFloat() / src.width, th.toFloat() / src.height)
+        val scaledW = (src.width * scale).roundToInt().coerceAtLeast(tw)
+        val scaledH = (src.height * scale).roundToInt().coerceAtLeast(th)
+        val scaled = Bitmap.createScaledBitmap(src, scaledW, scaledH, true)
+        val x = ((scaledW - tw) / 2).coerceAtLeast(0)
+        val y = ((scaledH - th) / 2).coerceAtLeast(0)
+        val cropped = Bitmap.createBitmap(scaled, x, y, tw, th)
+        val bytes = bitmapToPng(cropped)
+        if (cropped !== scaled) cropped.recycle()
+        if (scaled !== src) scaled.recycle()
+        return bytes
+    }
+
+    /**
+     * Re-bakes every non-transparent pixel of a glyph/hand PNG with a solid color or
+     * vertical gradient (`primaryColor` -> `secondaryColor`), preserving alpha edges
+     * and optional luminance shading so baked RGB565 assets ACTUALLY change color on `fw 15`.
+     */
+    fun recolorPngBytes(
+        pngBytes: ByteArray,
+        primaryColor: Int,
+        secondaryColor: Int = primaryColor,
+        preserveLuminance: Boolean = true,
+        glow: Boolean = false
+    ): ByteArray {
+        val src = decodePng(pngBytes) ?: return pngBytes
+        val w = src.width
+        val h = src.height
+        val pixels = IntArray(w * h)
+        src.getPixels(pixels, 0, w, 0, 0, w, h)
+        src.recycle()
+
+        val pr = Color.red(primaryColor)
+        val pg = Color.green(primaryColor)
+        val pb = Color.blue(primaryColor)
+        val sr = Color.red(secondaryColor)
+        val sg = Color.green(secondaryColor)
+        val sb = Color.blue(secondaryColor)
+
+        val outPixels = IntArray(w * h)
+        val denom = (h - 1).coerceAtLeast(1).toFloat()
+        for (y in 0 until h) {
+            val t = y / denom
+            val tr = pr + (sr - pr) * t
+            val tg = pg + (sg - pg) * t
+            val tb = pb + (sb - pb) * t
+            val row = y * w
+            for (x in 0 until w) {
+                val px = pixels[row + x]
+                val a = Color.alpha(px)
+                if (a == 0) {
+                    outPixels[row + x] = 0
+                    continue
+                }
+                val shade = if (preserveLuminance) {
+                    val lum = (0.299f * Color.red(px) + 0.587f * Color.green(px) + 0.114f * Color.blue(px)) / 255f
+                    // Boost dark glyphs so recoloring a dim or colored glyph stays vivid
+                    (0.58f + lum * 0.42f).coerceIn(0.45f, 1f)
+                } else {
+                    1f
+                }
+                outPixels[row + x] = Color.argb(
+                    a,
+                    (tr * shade).roundToInt().coerceIn(0, 255),
+                    (tg * shade).roundToInt().coerceIn(0, 255),
+                    (tb * shade).roundToInt().coerceIn(0, 255)
+                )
+            }
+        }
+
+        val tinted = Bitmap.createBitmap(outPixels, w, h, Bitmap.Config.ARGB_8888)
+        if (!glow) {
+            val out = bitmapToPng(tinted)
+            tinted.recycle()
+            return out
+        }
+
+        val pad = 4
+        val glowBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val gCanvas = Canvas(glowBmp)
+        val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            colorFilter = android.graphics.PorterDuffColorFilter(primaryColor, android.graphics.PorterDuff.Mode.SRC_IN)
+            maskFilter = BlurMaskFilter(pad.toFloat(), BlurMaskFilter.Blur.NORMAL)
+            alpha = 190
+        }
+        gCanvas.drawBitmap(tinted, 0f, 0f, glowPaint)
+        gCanvas.drawBitmap(tinted, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG))
+        tinted.recycle()
+        val out = bitmapToPng(glowBmp)
+        glowBmp.recycle()
+        return out
+    }
+
+    /**
+     * Quick image transform utility for any root image (`bg.png`, icons, hands, stickers).
+     */
+    fun transformPngBytes(
+        pngBytes: ByteArray,
+        tintColor: Int? = null,
+        brightnessDelta: Float = 0f, // -0.5 .. +0.5
+        flipH: Boolean = false,
+        flipV: Boolean = false,
+        invert: Boolean = false
+    ): ByteArray {
+        val src = decodePng(pngBytes) ?: return pngBytes
+        val w = src.width
+        val h = src.height
+        val m = Matrix().apply {
+            if (flipH || flipV) {
+                postScale(if (flipH) -1f else 1f, if (flipV) -1f else 1f, w / 2f, h / 2f)
+            }
+        }
+        val transformed = Bitmap.createBitmap(src, 0, 0, w, h, m, true)
+        if (transformed !== src) src.recycle()
+
+        val pixels = IntArray(w * h)
+        transformed.getPixels(pixels, 0, w, 0, 0, w, h)
+        val brShift = (brightnessDelta * 255f).roundToInt()
+        val tr = tintColor?.let { Color.red(it) } ?: 0
+        val tg = tintColor?.let { Color.green(it) } ?: 0
+        val tb = tintColor?.let { Color.blue(it) } ?: 0
+
+        for (i in pixels.indices) {
+            val px = pixels[i]
+            val a = Color.alpha(px)
+            if (a == 0) continue
+            var r = Color.red(px)
+            var g = Color.green(px)
+            var b = Color.blue(px)
+            if (invert) {
+                r = 255 - r
+                g = 255 - g
+                b = 255 - b
+            }
+            if (tintColor != null) {
+                r = (r * 0.45f + tr * 0.55f).roundToInt()
+                g = (g * 0.45f + tg * 0.55f).roundToInt()
+                b = (b * 0.45f + tb * 0.55f).roundToInt()
+            }
+            if (brShift != 0) {
+                r += brShift
+                g += brShift
+                b += brShift
+            }
+            pixels[i] = Color.argb(
+                a,
+                r.coerceIn(0, 255),
+                g.coerceIn(0, 255),
+                b.coerceIn(0, 255)
+            )
+        }
+        transformed.setPixels(pixels, 0, w, 0, 0, w, h)
+        val out = bitmapToPng(transformed)
+        transformed.recycle()
+        return out
+    }
+
+    // -------------------------------------------------------------------------
+    // Real-baking color mutation for Cloud-Dial Editor (fixes "color didn't change")
+    // -------------------------------------------------------------------------
+
+    fun recolorWidgetAssets(
+        project: ImportedWatchProject,
+        widgetIndex: Int,
+        primaryColor: Int,
+        secondaryColor: Int = primaryColor,
+        glow: Boolean = false
+    ): ImportedWatchProject {
+        @Suppress("UNCHECKED_CAST")
+        val root = runCatching { IwfContainerCodec.parseJson(project.iwfJsonRaw) as? LinkedHashMap<String, Any?> }.getOrNull()
+            ?: return project
+        @Suppress("UNCHECKED_CAST")
+        val items = root["item"] as? MutableList<Any?> ?: return project
+        if (widgetIndex !in items.indices) return project
+        @Suppress("UNCHECKED_CAST")
+        val item = items[widgetIndex] as? MutableMap<String, Any?> ?: return project
+
+        val hexStr = String.format(Locale.US, "0xFF%06X", primaryColor and 0xFFFFFF)
+        item["fgcolor"] = hexStr
+
+        val widgetKind = item["widget"]?.toString().orEmpty()
+        val fontName = item["font"]?.toString().orEmpty()
+        val nextRoots = project.rootImages.toMutableMap()
+        val nextSubs = project.subFolderImages.mapValues { it.value.toMutableMap() }.toMutableMap()
+        var nextFontJson = project.fontJsonRaw
+        val nextBpp = project.fontBppByName.toMutableMap()
+
+        if (widgetKind == "watch") {
+            listOf("hour", "minute", "second").forEach { hk ->
+                val fn = item[hk]?.toString() ?: return@forEach
+                val matchKey = nextRoots.keys.firstOrNull {
+                    it.equals(fn, ignoreCase = true) ||
+                        IwfContainerCodec.stripCloudDialSuffix(it).equals(IwfContainerCodec.stripCloudDialSuffix(fn), ignoreCase = true)
+                } ?: return@forEach
+                nextRoots[matchKey] = recolorPngBytes(nextRoots[matchKey]!!, primaryColor, secondaryColor, preserveLuminance = true, glow = glow)
+            }
+        } else if (fontName.isNotBlank()) {
+            val matchFolder = nextSubs.keys.firstOrNull { it.equals(fontName, ignoreCase = true) }
+            if (matchFolder != null) {
+                val srcGlyphs = nextSubs[matchFolder]!!
+                // Count how many widgets share this font folder so we copy-on-write safely
+                val refCount = items.count { ((it as? Map<*, *>)?.get("font")?.toString().orEmpty()).equals(matchFolder, ignoreCase = true) }
+                val targetFolder = if (refCount > 1) {
+                    val base = "${matchFolder.take(10)}_${String.format(Locale.US, "%06x", primaryColor and 0xFFFFFF).take(4)}"
+                    var candidate = base
+                    var suffix = 1
+                    while (nextSubs.keys.any { it.equals(candidate, ignoreCase = true) }) {
+                        candidate = "${base}_$suffix"
+                        suffix++
+                    }
+                    candidate
+                } else {
+                    matchFolder
+                }
+                val recolored = linkedMapOf<String, ByteArray>()
+                srcGlyphs.forEach { (stem, png) ->
+                    recolored[stem] = recolorPngBytes(png, primaryColor, secondaryColor, preserveLuminance = true, glow = glow)
+                }
+                nextSubs[targetFolder] = recolored
+                nextBpp[targetFolder] = 16
+                item["font"] = targetFolder
+                item["fgrender"] = "0x0"
+                nextFontJson = upsertFontJsonEntry(nextFontJson, targetFolder, bpp = 16)
+            }
+        }
+
+        val nextJson = IwfContainerCodec.stringifyJson(root)
+        return project.copy(
+            iwfJsonRaw = nextJson,
+            fontJsonRaw = nextFontJson,
+            rootImages = nextRoots,
+            subFolderImages = nextSubs,
+            fontBppByName = nextBpp,
+            widgetSummaries = summarizeItems(items)
+        )
+    }
+
+    fun recolorAllFontsAndHands(
+        project: ImportedWatchProject,
+        primaryColor: Int,
+        secondaryColor: Int = primaryColor,
+        glow: Boolean = false
+    ): ImportedWatchProject {
+        @Suppress("UNCHECKED_CAST")
+        val root = runCatching { IwfContainerCodec.parseJson(project.iwfJsonRaw) as? LinkedHashMap<String, Any?> }.getOrNull()
+            ?: return project
+        @Suppress("UNCHECKED_CAST")
+        val items = root["item"] as? MutableList<Any?> ?: return project
+        val hexStr = String.format(Locale.US, "0xFF%06X", primaryColor and 0xFFFFFF)
+
+        val nextSubs = linkedMapOf<String, MutableMap<String, ByteArray>>()
+        project.subFolderImages.forEach { (folder, glyphs) ->
+            // Skip animation frames so sprites don't get flattened to 1 color
+            val isAnima = items.any {
+                val m = it as? Map<*, *>
+                m?.get("type")?.toString() == "anima" &&
+                    m["animaicon"]?.toString().equals(folder, ignoreCase = true)
+            }
+            if (isAnima) {
+                nextSubs[folder] = glyphs.toMutableMap()
+            } else {
+                val map = linkedMapOf<String, ByteArray>()
+                glyphs.forEach { (stem, png) ->
+                    map[stem] = recolorPngBytes(png, primaryColor, secondaryColor, preserveLuminance = true, glow = glow)
+                }
+                nextSubs[folder] = map
+            }
+        }
+
+        val nextRoots = project.rootImages.toMutableMap()
+        val handFiles = items
+            .filter { (it as? Map<*, *>)?.get("widget")?.toString() == "watch" }
+            .flatMap {
+                val m = it as Map<*, *>
+                listOfNotNull(m["hour"] as? String, m["minute"] as? String, m["second"] as? String)
+            }
+            .map { IwfContainerCodec.stripCloudDialSuffix(it).lowercase(Locale.US) }
+            .toSet()
+        for (k in nextRoots.keys.toList()) {
+            if (IwfContainerCodec.stripCloudDialSuffix(k).lowercase(Locale.US) in handFiles) {
+                nextRoots[k] = recolorPngBytes(nextRoots[k]!!, primaryColor, secondaryColor, preserveLuminance = true, glow = glow)
+            }
+        }
+
+        items.forEach {
+            val m = it as? MutableMap<String, Any?> ?: return@forEach
+            val t = m["type"]?.toString().orEmpty()
+            if (t != "icon" && t != "anima") {
+                m["fgcolor"] = hexStr
+                if (m.containsKey("font")) m["fgrender"] = "0x0"
+            }
+        }
+
+        return project.copy(
+            iwfJsonRaw = IwfContainerCodec.stringifyJson(root),
+            rootImages = nextRoots,
+            subFolderImages = nextSubs,
+            widgetSummaries = summarizeItems(items)
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // Background pattern generator (Solid, Gradient, Radial, Grid, Stars, Carbon)
+    // -------------------------------------------------------------------------
+
+    fun generateBackgroundPng(
+        width: Int = ID206_W,
+        height: Int = ID206_H,
+        style: BgPatternStyle,
+        colorTop: Int,
+        colorBottom: Int,
+        accent: Int = colorTop
+    ): ByteArray {
+        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        when (style) {
+            BgPatternStyle.SOLID -> c.drawColor(colorTop)
+            BgPatternStyle.LINEAR_GRADIENT, BgPatternStyle.CYBER_GRID, BgPatternStyle.STARFIELD, BgPatternStyle.CARBON -> {
+                c.drawRect(
+                    0f, 0f, width.toFloat(), height.toFloat(),
+                    Paint().apply {
+                        shader = LinearGradient(0f, 0f, 0f, height.toFloat(), colorTop, colorBottom, Shader.TileMode.CLAMP)
+                    }
+                )
+            }
+            BgPatternStyle.RADIAL_GLOW -> {
+                c.drawColor(colorBottom)
+                c.drawCircle(
+                    width / 2f, height * 0.48f, maxOf(width, height) * 0.65f,
+                    Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        shader = RadialGradient(
+                            width / 2f, height * 0.48f, maxOf(width, height) * 0.65f,
+                            colorTop, colorBottom, Shader.TileMode.CLAMP
+                        )
+                    }
+                )
+            }
+        }
+
+        when (style) {
+            BgPatternStyle.CYBER_GRID -> {
+                val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(46, Color.red(accent), Color.green(accent), Color.blue(accent))
+                    strokeWidth = 1f
+                }
+                var x = 0f
+                while (x <= width) {
+                    c.drawLine(x, 0f, x, height.toFloat(), p)
+                    x += 20f
+                }
+                var y = 0f
+                while (y <= height) {
+                    c.drawLine(0f, y, width.toFloat(), y, p)
+                    y += 20f
+                }
+                p.strokeWidth = 2f
+                p.alpha = 110
+                c.drawRoundRect(RectF(6f, 6f, width - 6f, height - 6f), 26f, 26f, p.apply { this.style = Paint.Style.STROKE })
+            }
+            BgPatternStyle.STARFIELD -> {
+                val rng = Random(42)
+                val p = Paint(Paint.ANTI_ALIAS_FLAG)
+                repeat(75) {
+                    val sx = rng.nextFloat() * width
+                    val sy = rng.nextFloat() * height
+                    val r = 0.7f + rng.nextFloat() * 1.9f
+                    p.color = if (rng.nextInt(5) == 0) {
+                        Color.argb(200, Color.red(accent), Color.green(accent), Color.blue(accent))
+                    } else {
+                        Color.argb(120 + rng.nextInt(135), 255, 255, 255)
+                    }
+                    c.drawCircle(sx, sy, r, p)
+                }
+            }
+            BgPatternStyle.CARBON -> {
+                val p = Paint().apply {
+                    color = Color.argb(38, 255, 255, 255)
+                }
+                val step = 12
+                for (yy in 0 until height step step) {
+                    for (xx in 0 until width step step) {
+                        if (((xx / step) + (yy / step)) % 2 == 0) {
+                            c.drawRect(xx.toFloat(), yy.toFloat(), (xx + step / 2).toFloat(), (yy + step).toFloat(), p)
+                        }
+                    }
+                }
+            }
+            else -> Unit
+        }
+        val bytes = bitmapToPng(bmp)
+        bmp.recycle()
+        return bytes
+    }
+
+    // -------------------------------------------------------------------------
+    // Font Studio (8 crisp styles + custom TTF/OTF)
+    // -------------------------------------------------------------------------
+
+    fun renderFontPreviewBitmap(
+        style: StudioFontStyle,
+        primaryColor: Int,
+        secondaryColor: Int = primaryColor,
+        glow: Boolean = false,
+        customTypeface: Typeface? = null,
+        sampleText: String = "09:43"
+    ): Bitmap {
+        val w = 132
+        val h = 44
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        c.drawColor(Color.rgb(12, 16, 24))
+        val glyphs = mutableListOf<Bitmap>()
+        for (ch in sampleText) {
+            val g = renderSingleGlyph(ch.toString(), style, 30, primaryColor, secondaryColor, strokeWidth = 0f, glow = glow, customTypeface = customTypeface)
+            glyphs.add(g)
+        }
+        val totalW = glyphs.sumOf { it.width }
+        var curX = ((w - totalW) / 2f).coerceAtLeast(2f)
+        val p = Paint(Paint.FILTER_BITMAP_FLAG)
+        for (g in glyphs) {
+            c.drawBitmap(g, curX, (h - g.height) / 2f, p)
+            curX += g.width
+            g.recycle()
+        }
+        return bmp
+    }
+
+    fun applyFontToWidgets(
+        project: ImportedWatchProject,
+        widgetIndices: List<Int>,
+        style: StudioFontStyle,
+        primaryColor: Int,
+        secondaryColor: Int = primaryColor,
+        glyphHeight: Int = 46,
+        strokeWidth: Float = 0f,
+        glow: Boolean = false,
+        customTypeface: Typeface? = null,
+        folderPrefix: String = "f_${style.id.take(4)}"
+    ): ImportedWatchProject {
+        @Suppress("UNCHECKED_CAST")
+        val root = runCatching { IwfContainerCodec.parseJson(project.iwfJsonRaw) as? LinkedHashMap<String, Any?> }.getOrNull()
+            ?: return project
+        @Suppress("UNCHECKED_CAST")
+        val items = root["item"] as? MutableList<Any?> ?: return project
+        val nextSubs = project.subFolderImages.mapValues { it.value.toMutableMap() }.toMutableMap()
+        val nextBpp = project.fontBppByName.toMutableMap()
+        var nextFontJson = project.fontJsonRaw
+
+        for (idx in widgetIndices) {
+            if (idx !in items.indices) continue
+            @Suppress("UNCHECKED_CAST")
+            val item = items[idx] as? MutableMap<String, Any?> ?: continue
+            val type = item["type"]?.toString().orEmpty()
+            if (item["widget"]?.toString() != "custom") continue
+            if (type in setOf("icon", "anima", "content", "shortcut", "bluetooth", "sleep", "multimeter", "redpoint")) continue
+
+            val baseHeight = when (type) {
+                "time", "hour", "hourhi", "hourlo", "min", "minhi", "minlo" -> glyphHeight.coerceIn(18, 86)
+                "second" -> (glyphHeight * 0.56f).roundToInt().coerceIn(12, 42)
+                else -> (glyphHeight * 0.42f).roundToInt().coerceIn(12, 30)
+            }
+            val pack = generateGlyphPackForType(
+                type = type,
+                style = style,
+                glyphHeight = baseHeight,
+                primaryColor = primaryColor,
+                secondaryColor = secondaryColor,
+                strokeWidth = strokeWidth,
+                glow = glow,
+                customTypeface = customTypeface
+            )
+            if (pack.isEmpty()) continue
+
+            val fName = "${folderPrefix}_${type.take(5)}_${idx}"
+            nextSubs[fName] = pack.mapValues { bitmapToPng(it.value) }.toMutableMap()
+            val sampleWidth = if (type in setOf("week", "month", "apm")) {
+                pack.values.firstOrNull()?.width ?: 44
+            } else {
+                val digitW = pack["0"]?.width ?: (baseHeight / 2)
+                val chars = when (type) {
+                    "time", "date" -> 5
+                    "step" -> 5
+                    "hour", "min", "second", "day", "heartrate", "battery", "weather" -> 3
+                    "year" -> 4
+                    else -> 3
+                }
+                digitW * chars
+            }
+            pack.values.forEach { it.recycle() }
+
+            item["font"] = fName
+            item["fontnum"] = when (type) {
+                "week" -> 7
+                "month" -> 12
+                "apm" -> 2
+                "weather" -> 13
+                "date", "distance", "battery", "time" -> 11
+                else -> 10
+            }
+            item["h"] = baseHeight + if (glow) 2 else 0
+            item["w"] = sampleWidth.coerceIn(16, 236)
+            item["fgcolor"] = String.format(Locale.US, "0xFF%06X", primaryColor and 0xFFFFFF)
+            item["fgrender"] = "0x0"
+            nextBpp[fName] = 16
+            nextFontJson = upsertFontJsonEntry(nextFontJson, fName, bpp = 16)
+        }
+
+        return project.copy(
+            iwfJsonRaw = IwfContainerCodec.stringifyJson(root),
+            fontJsonRaw = nextFontJson,
+            subFolderImages = nextSubs,
+            fontBppByName = nextBpp,
+            widgetSummaries = summarizeItems(items)
+        )
+    }
+
+    private fun generateGlyphPackForType(
+        type: String,
+        style: StudioFontStyle,
+        glyphHeight: Int,
+        primaryColor: Int,
+        secondaryColor: Int,
+        strokeWidth: Float,
+        glow: Boolean,
+        customTypeface: Typeface?
+    ): LinkedHashMap<String, Bitmap> {
+        val out = linkedMapOf<String, Bitmap>()
+        when (type) {
+            "week" -> {
+                val days = listOf(
+                    "en_mon" to "MON", "en_tues" to "TUE", "en_wed" to "WED",
+                    "en_thur" to "THU", "en_fri" to "FRI", "en_sat" to "SAT", "en_sun" to "SUN"
+                )
+                days.forEach { (k, label) ->
+                    out[k] = renderWordGlyph(label, style, glyphHeight, primaryColor, secondaryColor, glow, customTypeface)
+                }
+            }
+            "month" -> {
+                val months = listOf(
+                    "en_jan" to "JAN", "en_feb" to "FEB", "en_mar" to "MAR", "en_apr" to "APR",
+                    "en_may" to "MAY", "en_jun" to "JUN", "en_jul" to "JUL", "en_aug" to "AUG",
+                    "en_sept" to "SEP", "en_oct" to "OCT", "en_nov" to "NOV", "en_dec" to "DEC"
+                )
+                months.forEach { (k, label) ->
+                    out[k] = renderWordGlyph(label, style, glyphHeight, primaryColor, secondaryColor, glow, customTypeface)
+                }
+            }
+            "apm" -> {
+                val am = renderWordGlyph("AM", style, glyphHeight, primaryColor, secondaryColor, glow, customTypeface)
+                val pm = renderWordGlyph("PM", style, glyphHeight, primaryColor, secondaryColor, glow, customTypeface)
+                out["en_am"] = am
+                out["en_pm"] = pm
+                out["am"] = am.copy(Bitmap.Config.ARGB_8888, false)
+                out["pm"] = pm.copy(Bitmap.Config.ARGB_8888, false)
+            }
+            else -> {
+                for (d in 0..9) {
+                    out[d.toString()] = renderSingleGlyph(d.toString(), style, glyphHeight, primaryColor, secondaryColor, strokeWidth, glow, customTypeface)
+                }
+                val sep = when (type) {
+                    "time" -> ":"
+                    "date" -> "/"
+                    "battery" -> "%"
+                    "distance" -> "."
+                    "weather" -> "-"
+                    else -> ":"
+                }
+                out["10"] = renderSingleGlyph(sep, style, glyphHeight, primaryColor, secondaryColor, strokeWidth, glow, customTypeface)
+                if (type == "weather") {
+                    out["11"] = renderWordGlyph("°C", style, glyphHeight, primaryColor, secondaryColor, glow, customTypeface)
+                    out["12"] = renderWordGlyph("°F", style, glyphHeight, primaryColor, secondaryColor, glow, customTypeface)
+                }
+            }
+        }
+        return out
+    }
+
+    private fun typefaceFor(style: StudioFontStyle, custom: Typeface?): Typeface {
+        if (custom != null) return Typeface.create(custom, Typeface.BOLD)
+        return when (style) {
+            StudioFontStyle.BOLD_SANS -> Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            StudioFontStyle.CONDENSED_TALL -> Typeface.create("sans-serif-condensed", Typeface.BOLD)
+            StudioFontStyle.ROUNDED_MODERN -> Typeface.create("sans-serif-medium", Typeface.BOLD)
+            StudioFontStyle.MINIMAL_THIN -> Typeface.create("sans-serif-light", Typeface.NORMAL)
+            StudioFontStyle.SERIF_CLASSIC -> Typeface.create(Typeface.SERIF, Typeface.BOLD)
+            StudioFontStyle.LCD_DIGITAL,
+            StudioFontStyle.RETRO_PIXEL -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            StudioFontStyle.NEON_OUTLINE -> Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        }
+    }
+
+    private fun renderWordGlyph(
+        text: String,
+        style: StudioFontStyle,
+        height: Int,
+        primaryColor: Int,
+        secondaryColor: Int,
+        glow: Boolean,
+        customTypeface: Typeface?
+    ): Bitmap {
+        val tf = typefaceFor(style, customTypeface)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = tf
+            textSize = height * 0.78f
+            textAlign = Paint.Align.CENTER
+            letterSpacing = 0.04f
+        }
+        val tw = p.measureText(text).roundToInt().coerceAtLeast(10)
+        val pad = if (glow) 6 else 2
+        val w = tw + pad * 2
+        val h = height + pad
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val fm = p.fontMetrics
+        val baseline = (h - fm.bottom - fm.top) / 2f
+        val grad = LinearGradient(0f, 0f, 0f, h.toFloat(), primaryColor, secondaryColor, Shader.TileMode.CLAMP)
+        if (glow) {
+            val gp = Paint(p).apply {
+                color = primaryColor
+                maskFilter = BlurMaskFilter(3.5f, BlurMaskFilter.Blur.NORMAL)
+                alpha = 180
+            }
+            c.drawText(text, w / 2f, baseline, gp)
+        }
+        p.shader = grad
+        c.drawText(text, w / 2f, baseline, p)
+        return bmp
+    }
+
+    private fun renderSingleGlyph(
+        ch: String,
+        style: StudioFontStyle,
+        height: Int,
+        primaryColor: Int,
+        secondaryColor: Int,
+        strokeWidth: Float,
+        glow: Boolean,
+        customTypeface: Typeface?
+    ): Bitmap {
+        if (style == StudioFontStyle.LCD_DIGITAL && (ch.length == 1 && (ch[0] in '0'..'9' || ch in setOf(":", "/", "-", ".", "%")))) {
+            return renderSevenSegmentGlyph(ch[0], height, primaryColor, secondaryColor, glow)
+        }
+        if (style == StudioFontStyle.RETRO_PIXEL && (ch.length == 1 && ch[0] in PIXEL_5X7)) {
+            return renderPixelGlyph(ch[0], height, primaryColor, secondaryColor, glow)
+        }
+
+        val isNarrow = ch in setOf(":", ".", "/", "-")
+        val pad = if (glow) 5 else 2
+        val tf = typefaceFor(style, customTypeface)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = tf
+            textSize = height * (if (style == StudioFontStyle.CONDENSED_TALL) 1.05f else 0.94f)
+            textAlign = Paint.Align.CENTER
+        }
+        val measured = p.measureText(ch).roundToInt()
+        val w = (if (isNarrow) maxOf(measured + 4, (height * 0.28f).roundToInt()) else maxOf(measured + 4, (height * 0.58f).roundToInt())) + pad * 2
+        val h = height + pad
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val fm = p.fontMetrics
+        val baseline = (h - fm.bottom - fm.top) / 2f
+        val grad = LinearGradient(0f, pad.toFloat(), 0f, (h - pad).toFloat(), primaryColor, secondaryColor, Shader.TileMode.CLAMP)
+
+        if (glow) {
+            val gp = Paint(p).apply {
+                color = primaryColor
+                maskFilter = BlurMaskFilter(3.5f, BlurMaskFilter.Blur.NORMAL)
+                alpha = 185
+            }
+            c.drawText(ch, w / 2f, baseline, gp)
+        }
+        if (style == StudioFontStyle.NEON_OUTLINE) {
+            p.style = Paint.Style.STROKE
+            p.strokeWidth = maxOf(1.8f, height * 0.06f)
+            p.strokeJoin = Paint.Join.ROUND
+            p.shader = grad
+            c.drawText(ch, w / 2f, baseline, p)
+        } else {
+            if (strokeWidth > 0f) {
+                val sp = Paint(p).apply {
+                    this.style = Paint.Style.STROKE
+                    this.strokeWidth = strokeWidth
+                    this.strokeJoin = Paint.Join.ROUND
+                    color = Color.argb(220, 8, 10, 16)
+                }
+                c.drawText(ch, w / 2f, baseline, sp)
+            }
+            p.shader = grad
+            c.drawText(ch, w / 2f, baseline, p)
+        }
+        return bmp
+    }
+
+    private fun renderSevenSegmentGlyph(
+        ch: Char,
+        height: Int,
+        primaryColor: Int,
+        secondaryColor: Int,
+        glow: Boolean
+    ): Bitmap {
+        val pad = if (glow) 5 else 2
+        val isSep = ch == ':' || ch == '.'
+        val w = (if (isSep) (height * 0.28f) else (height * 0.62f)).roundToInt().coerceAtLeast(8) + pad * 2
+        val h = height + pad
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val grad = LinearGradient(0f, pad.toFloat(), 0f, (h - pad).toFloat(), primaryColor, secondaryColor, Shader.TileMode.CLAMP)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = grad
+            style = Paint.Style.FILL
+        }
+        val gp = if (glow) Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = primaryColor
+            maskFilter = BlurMaskFilter(3.5f, BlurMaskFilter.Blur.NORMAL)
+            alpha = 180
+        } else null
+
+        if (ch == ':') {
+            val r = (height * 0.075f).coerceAtLeast(2f)
+            val cx = w / 2f
+            listOf(h * 0.34f, h * 0.66f).forEach { cy ->
+                gp?.let { c.drawCircle(cx, cy, r, it) }
+                c.drawCircle(cx, cy, r, p)
+            }
+            return bmp
+        }
+        if (ch == '.') {
+            val r = (height * 0.08f).coerceAtLeast(2f)
+            gp?.let { c.drawCircle(w / 2f, h - pad - r * 1.4f, r, it) }
+            c.drawCircle(w / 2f, h - pad - r * 1.4f, r, p)
+            return bmp
+        }
+        if (ch == '/' || ch == '%') {
+            val lineP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = grad
+                strokeWidth = (height * 0.09f).coerceAtLeast(2f)
+                strokeCap = Paint.Cap.ROUND
+            }
+            c.drawLine(w - pad - 2f, pad + 3f, pad + 2f, h - pad - 3f, lineP)
+            return bmp
+        }
+
+        // Segments: a(top), b(tr), c(br), d(bot), e(bl), f(tl), g(mid)
+        val mask = when (ch) {
+            '0' -> 0b1111110
+            '1' -> 0b0110000
+            '2' -> 0b1101101
+            '3' -> 0b1111001
+            '4' -> 0b0110011
+            '5' -> 0b1011011
+            '6' -> 0b1011111
+            '7' -> 0b1110000
+            '8' -> 0b1111111
+            '9' -> 0b1111011
+            '-' -> 0b0000001
+            else -> 0
+        }
+        val t = (height * 0.13f).coerceAtLeast(2.5f)
+        val x0 = pad.toFloat()
+        val x1 = (w - pad).toFloat()
+        val y0 = pad.toFloat()
+        val y1 = (h - pad).toFloat()
+        val ym = (y0 + y1) / 2f
+        val gap = 1.6f
+        val segs = listOf(
+            RectF(x0 + t * 0.6f, y0, x1 - t * 0.6f, y0 + t),                // a
+            RectF(x1 - t, y0 + t * 0.6f, x1, ym - gap),                     // b
+            RectF(x1 - t, ym + gap, x1, y1 - t * 0.6f),                     // c
+            RectF(x0 + t * 0.6f, y1 - t, x1 - t * 0.6f, y1),                // d
+            RectF(x0, ym + gap, x0 + t, y1 - t * 0.6f),                     // e
+            RectF(x0, y0 + t * 0.6f, x0 + t, ym - gap),                     // f
+            RectF(x0 + t * 0.7f, ym - t / 2f, x1 - t * 0.7f, ym + t / 2f)   // g
+        )
+        segs.forEachIndexed { idx, rect ->
+            val on = (mask and (1 shl (6 - idx))) != 0
+            if (on) {
+                gp?.let { c.drawRoundRect(rect, t / 2f, t / 2f, it) }
+                c.drawRoundRect(rect, t / 2f, t / 2f, p)
+            }
+        }
+        return bmp
+    }
+
+    private fun renderPixelGlyph(
+        ch: Char,
+        height: Int,
+        primaryColor: Int,
+        secondaryColor: Int,
+        glow: Boolean
+    ): Bitmap {
+        val rows = PIXEL_5X7[ch] ?: return Bitmap.createBitmap(8, height, Bitmap.Config.ARGB_8888)
+        val cols = rows[0].length
+        val cell = (height / 7f).coerceAtLeast(2f)
+        val pad = if (glow) 4 else 1
+        val w = (cols * cell).roundToInt() + pad * 2
+        val h = (7 * cell).roundToInt() + pad * 2
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val grad = LinearGradient(0f, pad.toFloat(), 0f, (h - pad).toFloat(), primaryColor, secondaryColor, Shader.TileMode.CLAMP)
+        val p = Paint().apply { shader = grad }
+        val gap = (cell * 0.14f).coerceAtLeast(0.5f)
+        for (ry in 0 until 7) {
+            for (rx in 0 until cols) {
+                if (rows[ry][rx] == '#') {
+                    val left = pad + rx * cell + gap / 2f
+                    val top = pad + ry * cell + gap / 2f
+                    val rect = RectF(left, top, left + cell - gap, top + cell - gap)
+                    if (glow) {
+                        c.drawRect(rect, Paint().apply {
+                            color = primaryColor
+                            maskFilter = BlurMaskFilter(2.5f, BlurMaskFilter.Blur.NORMAL)
+                            alpha = 170
+                        })
+                    }
+                    c.drawRect(rect, p)
+                }
+            }
+        }
+        return bmp
+    }
+
+    // -------------------------------------------------------------------------
+    // Analog Dial Background & 7 Needle/Hand Styles
+    // -------------------------------------------------------------------------
+
+    fun renderAnalogDialOverlay(
+        canvas: Canvas,
+        width: Int,
+        height: Int,
+        style: AnalogDialStyle,
+        primary: Int,
+        secondary: Int
+    ) {
+        if (style == AnalogDialStyle.NONE) return
+        val cx = width / 2f
+        val cy = height / 2f
+        val r = min(width, height) * 0.44f
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
+
+        when (style) {
+            AnalogDialStyle.MINIMAL_TICKS -> {
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = 1.6f
+                p.color = Color.argb(95, Color.red(primary), Color.green(primary), Color.blue(primary))
+                canvas.drawCircle(cx, cy, r, p)
+                for (i in 0 until 60) {
+                    val a = (i * 6.0 - 90.0) * PI / 180.0
+                    val isHour = i % 5 == 0
+                    val isQ = i % 15 == 0
+                    val rIn = when { isQ -> r - 18f; isHour -> r - 12f; else -> r - 5f }
+                    p.strokeWidth = when { isQ -> 3.5f; isHour -> 2.2f; else -> 1f }
+                    p.color = if (isQ) primary else if (isHour) secondary else Color.argb(110, Color.red(secondary), Color.green(secondary), Color.blue(secondary))
+                    canvas.drawLine((cx + cos(a) * rIn).toFloat(), (cy + sin(a) * rIn).toFloat(), (cx + cos(a) * (r - 2f)).toFloat(), (cy + sin(a) * (r - 2f)).toFloat(), p)
+                }
+            }
+            AnalogDialStyle.CLASSIC_ROMAN -> {
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = 2f
+                p.color = primary
+                canvas.drawCircle(cx, cy, r, p)
+                p.strokeWidth = 1f
+                p.color = Color.argb(120, Color.red(secondary), Color.green(secondary), Color.blue(secondary))
+                canvas.drawCircle(cx, cy, r - 6f, p)
+                val labels = listOf("XII", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI")
+                val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = secondary
+                    typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+                    textSize = 15f
+                    textAlign = Paint.Align.CENTER
+                }
+                for (i in 0 until 12) {
+                    val a = (i * 30.0 - 90.0) * PI / 180.0
+                    val rr = r - 22f
+                    val tx = (cx + cos(a) * rr).toFloat()
+                    val ty = (cy + sin(a) * rr).toFloat() + 5f
+                    tp.color = if (i % 3 == 0) primary else secondary
+                    tp.textSize = if (i % 3 == 0) 17f else 12.5f
+                    canvas.drawText(labels[i], tx, ty, tp)
+                }
+            }
+            AnalogDialStyle.CHRONOGRAPH -> {
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = 6f
+                p.color = Color.argb(70, Color.red(primary), Color.green(primary), Color.blue(primary))
+                canvas.drawCircle(cx, cy, r + 4f, p)
+                p.strokeWidth = 1.6f
+                p.color = primary
+                canvas.drawCircle(cx, cy, r - 2f, p)
+                // 3 subdials
+                val subCenters = listOf(cx - 42f to cy + 2f, cx + 42f to cy + 2f, cx to cy + 44f)
+                subCenters.forEach { (sx, sy) ->
+                    p.strokeWidth = 1.2f
+                    p.color = Color.argb(125, Color.red(secondary), Color.green(secondary), Color.blue(secondary))
+                    canvas.drawCircle(sx, sy, 22f, p)
+                    for (t in 0 until 12) {
+                        val ta = (t * 30.0 - 90.0) * PI / 180.0
+                        canvas.drawLine((sx + cos(ta) * 17f).toFloat(), (sy + sin(ta) * 17f).toFloat(), (sx + cos(ta) * 21f).toFloat(), (sy + sin(ta) * 21f).toFloat(), p)
+                    }
+                }
+                for (i in 0 until 60) {
+                    val a = (i * 6.0 - 90.0) * PI / 180.0
+                    val hr = i % 5 == 0
+                    p.strokeWidth = if (hr) 2.8f else 1f
+                    p.color = if (hr) primary else secondary
+                    canvas.drawLine((cx + cos(a) * (r - if (hr) 13f else 6f)).toFloat(), (cy + sin(a) * (r - if (hr) 13f else 6f)).toFloat(), (cx + cos(a) * (r - 2f)).toFloat(), (cy + sin(a) * (r - 2f)).toFloat(), p)
+                }
+            }
+            AnalogDialStyle.DIVER_BEZEL -> {
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = 12f
+                p.color = Color.argb(95, Color.red(primary), Color.green(primary), Color.blue(primary))
+                canvas.drawCircle(cx, cy, r - 2f, p)
+                p.style = Paint.Style.FILL
+                for (i in 0 until 12) {
+                    val a = (i * 30.0 - 90.0) * PI / 180.0
+                    val rx = (cx + cos(a) * (r - 22f)).toFloat()
+                    val ry = (cy + sin(a) * (r - 22f)).toFloat()
+                    p.color = if (i == 0) primary else secondary
+                    if (i == 0) {
+                        val tri = Path().apply {
+                            moveTo(cx, cy - r + 14f)
+                            lineTo(cx - 8f, cy - r + 30f)
+                            lineTo(cx + 8f, cy - r + 30f)
+                            close()
+                        }
+                        canvas.drawPath(tri, p)
+                    } else if (i % 3 == 0) {
+                        canvas.drawCircle(rx, ry, 5.5f, p)
+                    } else {
+                        canvas.drawCircle(rx, ry, 3.8f, p)
+                    }
+                }
+            }
+            AnalogDialStyle.BAUHAUS_DOTS -> {
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = 1.2f
+                p.color = Color.argb(110, Color.red(secondary), Color.green(secondary), Color.blue(secondary))
+                canvas.drawCircle(cx, cy, r - 4f, p)
+                p.style = Paint.Style.FILL
+                for (i in 0 until 12) {
+                    val a = (i * 30.0 - 90.0) * PI / 180.0
+                    p.color = if (i % 3 == 0) primary else secondary
+                    val dotR = if (i % 3 == 0) 5f else 2.5f
+                    canvas.drawCircle((cx + cos(a) * (r - 16f)).toFloat(), (cy + sin(a) * (r - 16f)).toFloat(), dotR, p)
+                }
+            }
+            AnalogDialStyle.NEON_CYBER -> {
+                val glowP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    strokeWidth = 3f
+                    color = primary
+                    maskFilter = BlurMaskFilter(4f, BlurMaskFilter.Blur.NORMAL)
+                }
+                val rect = RectF(cx - r, cy - r, cx + r, cy + r)
+                for (seg in 0 until 12) {
+                    val sa = seg * 30f + 4f
+                    canvas.drawArc(rect, sa, 22f, false, glowP)
+                    p.style = Paint.Style.STROKE
+                    p.strokeWidth = 2f
+                    p.color = if (seg % 3 == 0) primary else secondary
+                    canvas.drawArc(rect, sa, 22f, false, p)
+                }
+                val inner = RectF(cx - r * 0.62f, cy - r * 0.62f, cx + r * 0.62f, cy + r * 0.62f)
+                p.strokeWidth = 1.2f
+                p.color = Color.argb(95, Color.red(secondary), Color.green(secondary), Color.blue(secondary))
+                canvas.drawOval(inner, p)
+            }
+            AnalogDialStyle.SKELETON_TECH -> {
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = 2f
+                p.color = Color.argb(110, Color.red(primary), Color.green(primary), Color.blue(primary))
+                canvas.drawCircle(cx, cy, r, p)
+                // Decorative exposed gear rings
+                val gears = listOf(Triple(cx - 28f, cy - 28f, 28f), Triple(cx + 30f, cy + 26f, 34f))
+                gears.forEach { (gx, gy, gr) ->
+                    p.strokeWidth = 2.5f
+                    p.color = Color.argb(85, Color.red(secondary), Color.green(secondary), Color.blue(secondary))
+                    canvas.drawCircle(gx, gy, gr, p)
+                    canvas.drawCircle(gx, gy, gr * 0.45f, p)
+                    for (t in 0 until 12) {
+                        val ta = t * 30.0 * PI / 180.0
+                        canvas.drawLine((gx + cos(ta) * (gr - 3f)).toFloat(), (gy + sin(ta) * (gr - 3f)).toFloat(), (gx + cos(ta) * (gr + 5f)).toFloat(), (gy + sin(ta) * (gr + 5f)).toFloat(), p)
+                    }
+                }
+                for (i in 0 until 12) {
+                    val a = (i * 30.0 - 90.0) * PI / 180.0
+                    p.strokeWidth = if (i % 3 == 0) 3.2f else 1.8f
+                    p.color = if (i % 3 == 0) primary else secondary
+                    canvas.drawLine((cx + cos(a) * (r - 14f)).toFloat(), (cy + sin(a) * (r - 14f)).toFloat(), (cx + cos(a) * (r - 2f)).toFloat(), (cy + sin(a) * (r - 2f)).toFloat(), p)
+                }
+            }
+            AnalogDialStyle.NONE -> Unit
+        }
+    }
+
+    /**
+     * Generates a vertical pointing-UP hand bitmap with exact pivot coordinates for CloudDialMake `watch/time`.
+     */
+    fun renderAnalogHand(
+        isSecond: Boolean,
+        style: AnalogHandStyle,
+        lengthUp: Int,
+        tailDown: Int,
+        thickness: Float,
+        color: Int,
+        accentColor: Int = Color.WHITE,
+        capColor: Int = color
+    ): HandAsset {
+        val pad = if (style == AnalogHandStyle.NEON_GLOW) 8 else 4
+        val halfW = maxOf((thickness * 1.9f).roundToInt(), if (style == AnalogHandStyle.DIVER_ARROW) 12 else 9) + pad
+        val w = halfW * 2
+        val h = lengthUp + tailDown + pad * 2
+        val px = w / 2
+        val py = pad + lengthUp
+        val cx = px.toFloat()
+        val cy = py.toFloat()
+        val topY = pad.toFloat()
+        val botY = (py + tailDown).toFloat()
+
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color; this.style = Paint.Style.FILL; strokeCap = Paint.Cap.ROUND }
+        val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color; this.style = Paint.Style.STROKE; strokeWidth = maxOf(1.6f, thickness * 0.45f); strokeCap = Paint.Cap.ROUND }
+
+        if (style == AnalogHandStyle.NEON_GLOW) {
+            c.drawLine(cx, botY, cx, topY, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                this.color = color
+                strokeWidth = thickness + 4f
+                strokeCap = Paint.Cap.ROUND
+                maskFilter = BlurMaskFilter(5f, BlurMaskFilter.Blur.NORMAL)
+            })
+        }
+
+        when (style) {
+            AnalogHandStyle.BATON -> {
+                val rect = RectF(cx - thickness / 2f, topY, cx + thickness / 2f, botY)
+                c.drawRoundRect(rect, thickness / 2f, thickness / 2f, fill)
+                if (!isSecond && thickness >= 5f) {
+                    val lume = RectF(cx - thickness * 0.22f, topY + 6f, cx + thickness * 0.22f, cy - 12f)
+                    c.drawRoundRect(lume, 2f, 2f, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = accentColor })
+                }
+            }
+            AnalogHandStyle.DAUPHINE -> {
+                val path = Path().apply {
+                    moveTo(cx, topY)
+                    lineTo(cx + thickness * 0.85f, cy - 4f)
+                    lineTo(cx, botY)
+                    lineTo(cx - thickness * 0.85f, cy - 4f)
+                    close()
+                }
+                c.drawPath(path, fill)
+                // Subtle facet highlight on left half
+                val leftFacet = Path().apply {
+                    moveTo(cx, topY)
+                    lineTo(cx, botY)
+                    lineTo(cx - thickness * 0.85f, cy - 4f)
+                    close()
+                }
+                c.drawPath(leftFacet, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = Color.argb(65, 255, 255, 255) })
+            }
+            AnalogHandStyle.SKELETON -> {
+                val outer = Path().apply {
+                    moveTo(cx, topY)
+                    lineTo(cx + thickness * 0.72f, cy - 10f)
+                    lineTo(cx + thickness * 0.4f, botY)
+                    lineTo(cx - thickness * 0.4f, botY)
+                    lineTo(cx - thickness * 0.72f, cy - 10f)
+                    close()
+                }
+                c.drawPath(outer, stroke)
+                c.drawLine(cx, topY, cx, topY + 12f, stroke)
+            }
+            AnalogHandStyle.DIVER_ARROW -> {
+                c.drawRect(cx - thickness * 0.48f, topY + 16f, cx + thickness * 0.48f, botY, fill)
+                val arrow = Path().apply {
+                    moveTo(cx, topY)
+                    lineTo(cx + thickness * 1.45f, topY + 18f)
+                    lineTo(cx - thickness * 1.45f, topY + 18f)
+                    close()
+                }
+                c.drawPath(arrow, fill)
+                c.drawRect(cx - thickness * 0.24f, topY + 18f, cx + thickness * 0.24f, cy - 12f, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = accentColor })
+            }
+            AnalogHandStyle.NEEDLE_THIN -> {
+                val sw = if (isSecond) 1.8f else maxOf(2.2f, thickness * 0.45f)
+                c.drawLine(cx, botY, cx, topY, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    this.color = color
+                    strokeWidth = sw
+                    strokeCap = Paint.Cap.ROUND
+                })
+            }
+            AnalogHandStyle.NEON_GLOW -> {
+                c.drawLine(cx, botY, cx, topY, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    this.color = accentColor
+                    strokeWidth = maxOf(2f, thickness * 0.55f)
+                    strokeCap = Paint.Cap.ROUND
+                })
+            }
+            AnalogHandStyle.LOLLIPOP -> {
+                c.drawLine(cx, botY, cx, topY + 14f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    this.color = color
+                    strokeWidth = maxOf(2.2f, thickness * 0.5f)
+                    strokeCap = Paint.Cap.ROUND
+                })
+                val dotR = maxOf(5f, thickness * 0.85f)
+                c.drawCircle(cx, topY + 14f, dotR, fill)
+                c.drawCircle(cx, topY + 14f, dotR * 0.55f, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = accentColor })
+            }
+        }
+
+        // Center hub cap
+        val capR = if (isSecond) 4.2f else 5.8f
+        c.drawCircle(cx, cy, capR, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = capColor })
+        c.drawCircle(cx, cy, capR * 0.42f, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = Color.rgb(18, 22, 30) })
+
+        val bytes = bitmapToPng(bmp)
+        bmp.recycle()
+        return HandAsset(bytes, w, h, px, py)
+    }
+
+    fun renderAnalogPreviewComposite(
+        dialStyle: AnalogDialStyle,
+        hourStyle: AnalogHandStyle,
+        minStyle: AnalogHandStyle,
+        secStyle: AnalogHandStyle,
+        dialColor: Int,
+        hourColor: Int,
+        minColor: Int,
+        secColor: Int,
+        capColor: Int,
+        includeSecond: Boolean,
+        bgTop: Int,
+        bgBottom: Int
+    ): Bitmap {
+        val w = 240
+        val h = 280
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val bgBytes = generateBackgroundPng(w, h, BgPatternStyle.RADIAL_GLOW, bgTop, bgBottom, dialColor)
+        decodePng(bgBytes)?.let { c.drawBitmap(it, 0f, 0f, null); it.recycle() }
+        renderAnalogDialOverlay(c, w, h, dialStyle, dialColor, Color.WHITE)
+
+        val hHand = renderAnalogHand(false, hourStyle, 58, 12, 7.5f, hourColor, Color.WHITE, capColor)
+        val mHand = renderAnalogHand(false, minStyle, 84, 14, 5.5f, minColor, Color.WHITE, capColor)
+        drawHandOnCanvas(c, hHand, w / 2f, h / 2f, 304f) // 10:08
+        drawHandOnCanvas(c, mHand, w / 2f, h / 2f, 48f)
+        if (includeSecond) {
+            val sHand = renderAnalogHand(true, secStyle, 94, 22, 2.5f, secColor, Color.WHITE, capColor)
+            drawHandOnCanvas(c, sHand, w / 2f, h / 2f, 210f)
+        }
+        return bmp
+    }
+
+    private fun drawHandOnCanvas(c: Canvas, hand: HandAsset, ax: Float, ay: Float, angle: Float) {
+        val bmp = decodePng(hand.pngBytes) ?: return
+        val m = Matrix().apply {
+            postTranslate(-hand.pivotX.toFloat(), -hand.pivotY.toFloat())
+            postRotate(angle)
+            postTranslate(ax, ay)
+        }
+        c.drawBitmap(bmp, m, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+        bmp.recycle()
+    }
+
+    fun applyAnalogKitToProject(
+        project: ImportedWatchProject,
+        dialStyle: AnalogDialStyle,
+        hourStyle: AnalogHandStyle,
+        minStyle: AnalogHandStyle,
+        secStyle: AnalogHandStyle,
+        dialColor: Int,
+        hourColor: Int,
+        minColor: Int,
+        secColor: Int,
+        capColor: Int,
+        includeSecond: Boolean,
+        stampOnExistingBg: Boolean,
+        bgTop: Int,
+        bgBottom: Int
+    ): ImportedWatchProject {
+        @Suppress("UNCHECKED_CAST")
+        val root = runCatching { IwfContainerCodec.parseJson(project.iwfJsonRaw) as? LinkedHashMap<String, Any?> }.getOrNull()
+            ?: return project
+        @Suppress("UNCHECKED_CAST")
+        val items = (root["item"] as? MutableList<Any?>) ?: mutableListOf<Any?>().also { root["item"] = it }
+        val nextRoots = project.rootImages.toMutableMap()
+
+        // 1. Background + dial ticks
+        val bgName = (root["bkground"] as? String).orEmpty().ifBlank { "bg.png" }
+        val bgBaseBmp = if (stampOnExistingBg) {
+            nextRoots.entries.firstOrNull {
+                it.key.equals(bgName, ignoreCase = true) ||
+                    IwfContainerCodec.stripCloudDialSuffix(it.key).equals(IwfContainerCodec.stripCloudDialSuffix(bgName), ignoreCase = true)
+            }?.value?.let { decodePng(it) }?.let { raw ->
+                val s = Bitmap.createScaledBitmap(raw, ID206_W, ID206_H, true)
+                val mut = s.copy(Bitmap.Config.ARGB_8888, true)
+                if (s !== raw) s.recycle()
+                raw.recycle()
+                mut
+            }
+        } else null
+
+        val bgBmp = bgBaseBmp ?: run {
+            val bytes = generateBackgroundPng(ID206_W, ID206_H, BgPatternStyle.RADIAL_GLOW, bgTop, bgBottom, dialColor)
+            val b = decodePng(bytes)!!.copy(Bitmap.Config.ARGB_8888, true)
+            b
+        }
+        val bgCanvas = Canvas(bgBmp)
+        renderAnalogDialOverlay(bgCanvas, ID206_W, ID206_H, dialStyle, dialColor, Color.WHITE)
+        val cleanBgKey = IwfContainerCodec.stripCloudDialSuffix(bgName)
+        nextRoots[cleanBgKey] = bitmapToPng(bgBmp)
+        root["bkground"] = cleanBgKey
+        bgBmp.recycle()
+
+        // 2. Render & store hands
+        val hAsset = renderAnalogHand(false, hourStyle, 58, 12, 7.5f, hourColor, Color.WHITE, capColor)
+        val mAsset = renderAnalogHand(false, minStyle, 84, 14, 5.5f, minColor, Color.WHITE, capColor)
+        nextRoots["hour_hand.png"] = hAsset.pngBytes
+        nextRoots["min_hand.png"] = mAsset.pngBytes
+
+        val watchItem = linkedMapOf<String, Any?>(
+            "widget" to "watch",
+            "type" to "time",
+            "x" to 0,
+            "y" to 0,
+            "w" to ID206_W,
+            "h" to ID206_H,
+            "hour" to "hour_hand.png",
+            "hourcenterx" to hAsset.pivotX,
+            "hourcentery" to hAsset.pivotY,
+            "houranchorx" to ID206_W / 2,
+            "houranchory" to ID206_H / 2,
+            "minute" to "min_hand.png",
+            "mincenterx" to mAsset.pivotX,
+            "mincentery" to mAsset.pivotY,
+            "minanchorx" to ID206_W / 2,
+            "minanchory" to ID206_H / 2
+        )
+        if (includeSecond) {
+            val sAsset = renderAnalogHand(true, secStyle, 94, 22, 2.5f, secColor, Color.WHITE, capColor)
+            nextRoots["sec_hand.png"] = sAsset.pngBytes
+            watchItem["second"] = "sec_hand.png"
+            watchItem["seccenterx"] = sAsset.pivotX
+            watchItem["seccentery"] = sAsset.pivotY
+            watchItem["secanchorx"] = ID206_W / 2
+            watchItem["secanchory"] = ID206_H / 2
+        }
+
+        // Replace existing watch item if present, else append on top
+        val existingIdx = items.indexOfFirst { (it as? Map<*, *>)?.get("widget")?.toString() == "watch" }
+        if (existingIdx >= 0) {
+            items[existingIdx] = watchItem
+        } else {
+            items.add(watchItem)
+        }
+
+        return project.copy(
+            iwfJsonRaw = IwfContainerCodec.stringifyJson(root),
+            rootImages = nextRoots,
+            widgetSummaries = summarizeItems(items)
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // Helpers
+    // -------------------------------------------------------------------------
+
+    fun upsertFontJsonEntry(fontJsonRaw: String?, fontName: String, bpp: Int = 16): String {
+        @Suppress("UNCHECKED_CAST")
+        val root = fontJsonRaw?.let { runCatching { IwfContainerCodec.parseJson(it) as? LinkedHashMap<String, Any?> }.getOrNull() }
+            ?: linkedMapOf("item" to mutableListOf<Any?>())
+        @Suppress("UNCHECKED_CAST")
+        val list = (root["item"] as? MutableList<Any?>) ?: mutableListOf<Any?>().also { root["item"] = it }
+        val existing = list.indexOfFirst { (it as? Map<*, *>)?.get("name")?.toString().equals(fontName, ignoreCase = true) }
+        val entry = linkedMapOf<String, Any?>("name" to fontName, "bpp" to bpp, "format" to "png")
+        if (existing >= 0) list[existing] = entry else list.add(entry)
+        return IwfContainerCodec.stringifyJson(root)
+    }
+
+    private fun summarizeItems(items: List<*>): List<String> = items.mapNotNull { it as? Map<*, *> }.map { m ->
+        "${m["widget"]}/${m["type"]} @ (${(m["x"] as? Number)?.toInt() ?: 0},${(m["y"] as? Number)?.toInt() ?: 0})"
+    }
+
+    // Crisp 5x7 pixel-art font definitions
+    private val PIXEL_5X7: Map<Char, List<String>> = mapOf(
+        '0' to listOf(".###.", "#...#", "#..##", "#.#.#", "##..#", "#...#", ".###."),
+        '1' to listOf("..#..", ".##..", "..#..", "..#..", "..#..", "..#..", ".###."),
+        '2' to listOf(".###.", "#...#", "....#", "..##.", ".#...", "#....", "#####"),
+        '3' to listOf("####.", "....#", "....#", ".###.", "....#", "....#", "####."),
+        '4' to listOf("...#.", "..##.", ".#.#.", "#..#.", "#####", "...#.", "...#."),
+        '5' to listOf("#####", "#....", "####.", "....#", "....#", "#...#", ".###."),
+        '6' to listOf(".###.", "#....", "####.", "#...#", "#...#", "#...#", ".###."),
+        '7' to listOf("#####", "....#", "...#.", "..#..", ".#...", ".#...", ".#..."),
+        '8' to listOf(".###.", "#...#", "#...#", ".###.", "#...#", "#...#", ".###."),
+        '9' to listOf(".###.", "#...#", "#...#", ".####", "....#", "....#", ".###."),
+        ':' to listOf(".....", "..#..", "..#..", ".....", "..#..", "..#..", "....."),
+        '/' to listOf("....#", "...#.", "...#.", "..#..", ".#...", ".#...", "#...."),
+        '-' to listOf(".....", ".....", ".....", ".###.", ".....", ".....", "....."),
+        '.' to listOf(".....", ".....", ".....", ".....", ".....", ".##..", ".##.."),
+        '%' to listOf("##..#", "##.#.", "...#.", "..#..", ".#...", ".#.##", "#..##")
+    )
+}

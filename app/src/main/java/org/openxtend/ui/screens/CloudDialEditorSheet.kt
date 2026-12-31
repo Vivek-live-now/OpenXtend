@@ -1,6 +1,14 @@
 package org.openxtend.ui.screens
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color as AndroidColor
+import android.graphics.ImageDecoder
+import android.graphics.Typeface
+import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -12,6 +20,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,12 +48,20 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Error
+import androidx.compose.material.icons.filled.GridOn
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Redo
 import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -54,6 +71,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -63,6 +81,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,6 +90,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -80,30 +100,38 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.openxtend.ui.components.SmartCard
 import org.openxtend.ui.theme.AppTheme
 import org.openxtend.watchface.ImportedWatchProject
 import org.openxtend.watchface.IwfContainerCodec
 import org.openxtend.watchface.ProjectIssueLevel
+import org.openxtend.watchface.WatchFaceAssetStudio
+import java.io.File
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private enum class EditorTab(val label: String) {
     CANVAS("Canvas"),
+    ASSETS("Assets"),
+    FONTS("Fonts"),
+    ANALOG("Analog"),
     LAYERS("Layers"),
     JSON("JSON"),
     CHECK("Check")
 }
 
 private val EditorColorSwatches = listOf(
-    "0xFFFFFFFF" to Color.White,
-    "0xFF22D3EE" to Color(0xFF22D3EE),
-    "0xFF10B981" to Color(0xFF10B981),
-    "0xFFF59E0B" to Color(0xFFF59E0B),
-    "0xFFFFD54F" to Color(0xFFFFD54F),
-    "0xFFFB7185" to Color(0xFFFB7185),
-    "0xFFA78BFA" to Color(0xFFA78BFA),
-    "0xFF000000" to Color.Black
+    0xFFFFFFFF.toInt() to Color.White,
+    0xFF22D3EE.toInt() to Color(0xFF22D3EE),
+    0xFF10B981.toInt() to Color(0xFF10B981),
+    0xFFF59E0B.toInt() to Color(0xFFF59E0B),
+    0xFFFFD54F.toInt() to Color(0xFFFFD54F),
+    0xFFFB7185.toInt() to Color(0xFFFB7185),
+    0xFFA78BFA.toInt() to Color(0xFFA78BFA),
+    0xFF60A5FA.toInt() to Color(0xFF60A5FA)
 )
 
 @Composable
@@ -117,26 +145,192 @@ fun CloudDialEditorDialog(
     onSaveIwfLz: (ImportedWatchProject) -> Unit,
     onFlashProject: (ImportedWatchProject) -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val colors = AppTheme.colors
-    var project by remember(initialProject) { mutableStateOf(initialProject) }
-    var undoStack by remember { mutableStateOf<List<String>>(emptyList()) }
+
+    var project by remember(initialProject.projectName) { mutableStateOf(initialProject) }
+    var undoStack by remember { mutableStateOf<List<ImportedWatchProject>>(emptyList()) }
+    var redoStack by remember { mutableStateOf<List<ImportedWatchProject>>(emptyList()) }
     var activeTab by remember { mutableStateOf(EditorTab.CANVAS) }
     var selectedIdx by remember { mutableIntStateOf(0) }
     var showAddWidgetDialog by remember { mutableStateOf(false) }
+    var showRenameDialog by remember { mutableStateOf(false) }
+    var statusBanner by remember { mutableStateOf<String?>(null) }
+
+    // Canvas UX options
+    var showGrid by remember { mutableStateOf(false) }
+    var snapToCenter by remember { mutableStateOf(true) }
+    var colorGlowOnBake by remember { mutableStateOf(false) }
+    var bakeGradientSec by remember { mutableStateOf<Int?>(null) }
+
+    // Custom font import state
+    var customTypeface by remember { mutableStateOf<Typeface?>(null) }
+    var customFontName by remember { mutableStateOf<String?>(null) }
+
+    // Root image picker target state
+    var pendingImageTarget by remember { mutableStateOf<Pair<String, Boolean>?>(null) } // key to isBg
+    var pendingAddNewRootImage by remember { mutableStateOf(false) }
 
     // Telemetry simulator state
     var simHour by remember { mutableIntStateOf(10) }
     var simMin by remember { mutableIntStateOf(8) }
+    var simSec by remember { mutableIntStateOf(36) }
     var simSteps by remember { mutableIntStateOf(6842) }
     var simHr by remember { mutableIntStateOf(74) }
     var simBat by remember { mutableIntStateOf(86) }
+    var simTemp by remember { mutableIntStateOf(27) }
 
     // Raw JSON editor buffers
     var iwfJsonDraft by remember(project.iwfJsonRaw) { mutableStateOf(project.iwfJsonRaw) }
     var fontJsonDraft by remember(project.fontJsonRaw) { mutableStateOf(project.fontJsonRaw ?: "{\"item\":[]}") }
     var jsonFeedback by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    var widgetSearch by remember { mutableStateOf("") }
+    var widgetCategory by remember { mutableStateOf("All") }
 
     var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
+
+    fun pushProject(updated: ImportedWatchProject, recordUndo: Boolean = true) {
+        if (recordUndo) {
+            undoStack = (undoStack + project).takeLast(14)
+            redoStack = emptyList()
+        }
+        project = updated
+        onProjectUpdated(updated)
+    }
+
+    fun showToastStatus(msg: String) {
+        statusBanner = msg
+    }
+
+    LaunchedEffect(statusBanner) {
+        if (statusBanner != null) {
+            delay(2800L)
+            statusBanner = null
+        }
+    }
+
+    val imagePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        if (uri == null) {
+            pendingImageTarget = null
+            pendingAddNewRootImage = false
+            return@rememberLauncherForActivityResult
+        }
+        val target = pendingImageTarget
+        val addNew = pendingAddNewRootImage
+        pendingImageTarget = null
+        pendingAddNewRootImage = false
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val decoded = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        val src = ImageDecoder.createSource(context.contentResolver, uri)
+                        ImageDecoder.decodeBitmap(src) { decoder, _, _ ->
+                            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                            decoder.isMutableRequired = true
+                        }
+                    } else {
+                        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+                    } ?: throw IllegalStateException("Cannot decode selected image")
+
+                    val png = if (target?.second == true) {
+                        WatchFaceAssetStudio.cropResizeToPng(decoded, 240, 280)
+                    } else if (addNew) {
+                        val maxDim = maxOf(decoded.width, decoded.height)
+                        val scale = if (maxDim > 240) 240f / maxDim else 1f
+                        val sw = (decoded.width * scale).roundToInt().coerceAtLeast(8)
+                        val sh = (decoded.height * scale).roundToInt().coerceAtLeast(8)
+                        val scaled = if (scale < 1f) Bitmap.createScaledBitmap(decoded, sw, sh, true) else decoded
+                        val bytes = WatchFaceAssetStudio.bitmapToPng(scaled)
+                        if (scaled !== decoded) scaled.recycle()
+                        bytes
+                    } else {
+                        val existing = target?.first?.let { project.rootImages[it] }?.let { WatchFaceAssetStudio.decodePng(it) }
+                        val tw = existing?.width ?: decoded.width.coerceAtMost(240)
+                        val th = existing?.height ?: decoded.height.coerceAtMost(280)
+                        existing?.recycle()
+                        WatchFaceAssetStudio.cropResizeToPng(decoded, tw, th)
+                    }
+                    decoded.recycle()
+                    png
+                }
+            }
+            result.fold(
+                onSuccess = { pngBytes ->
+                    val nextRoots = project.rootImages.toMutableMap()
+                    if (addNew) {
+                        var n = 1
+                        var candidate = "sticker_$n.png"
+                        while (nextRoots.containsKey(candidate)) {
+                            n++
+                            candidate = "sticker_$n.png"
+                        }
+                        nextRoots[candidate] = pngBytes
+                        // Also add an icon widget so the user sees it immediately on the face!
+                        @Suppress("UNCHECKED_CAST")
+                        val root = runCatching { IwfContainerCodec.parseJson(project.iwfJsonRaw) as? LinkedHashMap<String, Any?> }.getOrNull()
+                        val nextJson = if (root != null) {
+                            @Suppress("UNCHECKED_CAST")
+                            val list = (root["item"] as? MutableList<Any?>) ?: mutableListOf<Any?>().also { root["item"] = it }
+                            val b = WatchFaceAssetStudio.decodePng(pngBytes)
+                            val iw = (b?.width ?: 64).coerceAtMost(240)
+                            val ih = (b?.height ?: 64).coerceAtMost(280)
+                            b?.recycle()
+                            list.add(
+                                linkedMapOf<String, Any?>(
+                                    "widget" to "custom",
+                                    "type" to "icon",
+                                    "bg" to candidate,
+                                    "x" to (240 - iw) / 2,
+                                    "y" to (280 - ih) / 2,
+                                    "w" to iw,
+                                    "h" to ih
+                                )
+                            )
+                            selectedIdx = list.lastIndex
+                            IwfContainerCodec.stringifyJson(root)
+                        } else project.iwfJsonRaw
+                        pushProject(project.copy(iwfJsonRaw = nextJson, rootImages = nextRoots))
+                        showToastStatus("Added $candidate as root image & icon layer!")
+                    } else if (target != null) {
+                        nextRoots[target.first] = pngBytes
+                        pushProject(project.copy(rootImages = nextRoots))
+                        showToastStatus("Replaced ${target.first}!")
+                    }
+                },
+                onFailure = { err -> showToastStatus("Image import failed: ${err.message}") }
+            )
+        }
+    }
+
+    val fontPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val tmpFile = File(context.cacheDir, "studio_custom_font_${System.currentTimeMillis()}.ttf")
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        tmpFile.outputStream().use { out -> input.copyTo(out) }
+                    } ?: throw IllegalStateException("Cannot read font file")
+                    val tf = Typeface.createFromFile(tmpFile)
+                    val label = uri.lastPathSegment?.substringAfterLast('/')?.take(18) ?: "custom.ttf"
+                    tf to label
+                }
+            }
+            res.fold(
+                onSuccess = { (tf, label) ->
+                    customTypeface = tf
+                    customFontName = label
+                    showToastStatus("Loaded custom font: $label")
+                },
+                onFailure = { err -> showToastStatus("Font load failed: ${err.message}") }
+            )
+        }
+    }
 
     val parsedRoot = remember(project.iwfJsonRaw) {
         runCatching { IwfContainerCodec.parseJson(project.iwfJsonRaw) as? LinkedHashMap<String, Any?> }.getOrNull()
@@ -153,16 +347,11 @@ fun CloudDialEditorDialog(
 
     fun commitRoot(newRoot: Map<String, Any?>, recordUndo: Boolean = true) {
         val nextJson = IwfContainerCodec.stringifyJson(newRoot)
-        if (recordUndo) {
-            undoStack = (undoStack + project.iwfJsonRaw).takeLast(12)
-        }
         val nextItems = (newRoot["item"] as? List<*>)?.mapNotNull { it as? Map<*, *> }.orEmpty()
         val summaries = nextItems.map { item ->
             "${item["widget"]}/${item["type"]} @ (${(item["x"] as? Number)?.toInt() ?: 0},${(item["y"] as? Number)?.toInt() ?: 0})"
         }
-        val updated = project.copy(iwfJsonRaw = nextJson, widgetSummaries = summaries)
-        project = updated
-        onProjectUpdated(updated)
+        pushProject(project.copy(iwfJsonRaw = nextJson, widgetSummaries = summaries), recordUndo)
     }
 
     fun mutateItem(index: Int, recordUndo: Boolean = true, transform: (MutableMap<String, Any?>) -> Unit) {
@@ -177,7 +366,7 @@ fun CloudDialEditorDialog(
         commitRoot(copy, recordUndo)
     }
 
-    LaunchedEffect(project, adaptToId206, safeSelectedIdx, activeTab, simHour, simMin, simSteps, simHr, simBat) {
+    LaunchedEffect(project, adaptToId206, safeSelectedIdx, activeTab, simHour, simMin, simSec, simSteps, simHr, simBat, simTemp, showGrid) {
         previewBitmap = withContext(Dispatchers.IO) {
             IwfContainerCodec.renderProjectPreviewBitmap(
                 project = project,
@@ -185,10 +374,12 @@ fun CloudDialEditorDialog(
                 steps = simSteps,
                 heartRate = simHr,
                 batteryPercent = simBat,
+                tempC = simTemp,
                 selectedWidgetIndex = if (activeTab == EditorTab.CANVAS) safeSelectedIdx else -1,
                 previewHour = simHour,
                 previewMin = simMin,
-                previewSec = 36
+                previewSec = simSec,
+                showGrid = activeTab == EditorTab.CANVAS && showGrid
             )
         }
     }
@@ -202,55 +393,80 @@ fun CloudDialEditorDialog(
             modifier = Modifier.fillMaxSize()
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                // Header
+                // Header with Rename + Undo/Redo + Close
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(colors.surface)
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { showRenameDialog = true }
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Text(
+                                text = project.projectName,
+                                color = colors.primary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Icon(Icons.Default.Edit, contentDescription = "Rename", tint = colors.textSecondary, modifier = Modifier.size(13.dp))
+                        }
                         Text(
-                            text = "CLOUD-DIAL STUDIO EDITOR",
-                            color = colors.primary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace
-                        )
-                        Text(
-                            text = "${project.projectName} • ${items.size} layers • ${project.sourceWidth}×${project.sourceHeight}",
+                            text = "${items.size} layers • ${project.rootImages.size} imgs • ${project.subFolderImages.size} fonts",
                             color = colors.textSecondary,
-                            fontSize = 10.sp,
+                            fontSize = 9.5.sp,
                             fontFamily = FontFamily.Monospace,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            maxLines = 1
                         )
                     }
-                    if (undoStack.isNotEmpty()) {
-                        IconButton(onClick = {
+                    IconButton(
+                        enabled = undoStack.isNotEmpty(),
+                        onClick = {
                             val prev = undoStack.last()
                             undoStack = undoStack.dropLast(1)
-                            project = project.copy(iwfJsonRaw = prev)
-                            onProjectUpdated(project)
-                        }) {
-                            Icon(Icons.Default.Undo, contentDescription = "Undo", tint = colors.amber)
-                        }
+                            redoStack = (redoStack + project).takeLast(14)
+                            project = prev
+                            onProjectUpdated(prev)
+                        },
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(Icons.Default.Undo, contentDescription = "Undo", tint = if (undoStack.isNotEmpty()) colors.amber else colors.border, modifier = Modifier.size(19.dp))
                     }
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Default.Close, contentDescription = "Close", tint = colors.textSecondary)
+                    IconButton(
+                        enabled = redoStack.isNotEmpty(),
+                        onClick = {
+                            val next = redoStack.last()
+                            redoStack = redoStack.dropLast(1)
+                            undoStack = (undoStack + project).takeLast(14)
+                            project = next
+                            onProjectUpdated(next)
+                        },
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(Icons.Default.Redo, contentDescription = "Redo", tint = if (redoStack.isNotEmpty()) colors.secondary else colors.border, modifier = Modifier.size(19.dp))
+                    }
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.Default.Close, contentDescription = "Close", tint = colors.textSecondary, modifier = Modifier.size(20.dp))
                     }
                 }
                 HorizontalDivider(color = colors.border, thickness = 1.dp)
 
-                // Tab bar
+                // Scrollable 7-tab pill bar
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(colors.surface)
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     EditorTab.entries.forEach { tab ->
                         val isSel = tab == activeTab
@@ -262,28 +478,39 @@ fun CloudDialEditorDialog(
                             color = if (isSel) colors.primary.copy(alpha = 0.16f) else colors.card,
                             shape = RoundedCornerShape(10.dp),
                             border = BorderStroke(1.dp, if (isSel) colors.primary else colors.border),
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable { activeTab = tab }
+                            modifier = Modifier.clickable { activeTab = tab }
                         ) {
-                            Box(
-                                modifier = Modifier.padding(vertical = 8.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = tab.label + badge,
-                                    color = if (isSel) colors.primary else colors.textSecondary,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = FontFamily.Monospace,
-                                    maxLines = 1
-                                )
-                            }
+                            Text(
+                                text = tab.label + badge,
+                                color = if (isSel) colors.primary else colors.textSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                            )
                         }
                     }
                 }
 
-                // Body
+                // Inline action confirmation banner
+                statusBanner?.let { msg ->
+                    Surface(
+                        color = colors.secondary.copy(alpha = 0.16f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = msg,
+                            color = colors.secondary,
+                            fontSize = 10.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+
+                // Main tab content
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -291,7 +518,7 @@ fun CloudDialEditorDialog(
                 ) {
                     AnimatedContent(
                         targetState = activeTab,
-                        transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                        transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(130)) },
                         label = "editorTab"
                     ) { tab ->
                         when (tab) {
@@ -305,11 +532,35 @@ fun CloudDialEditorDialog(
                                         .padding(14.dp),
                                     verticalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    // Interactive draggable watch preview
-                                    Box(
+                                    // Canvas toolbar: Grid + Snap-to-center
+                                    Row(
                                         modifier = Modifier.fillMaxWidth(),
-                                        contentAlignment = Alignment.Center
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
+                                        Text(
+                                            text = "Tap widget to select • Drag to move",
+                                            color = colors.textSecondary,
+                                            fontSize = 10.sp,
+                                            fontFamily = FontFamily.Monospace
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            FilterChip(
+                                                selected = showGrid,
+                                                onClick = { showGrid = !showGrid },
+                                                label = { Text("Grid", fontSize = 9.5.sp, fontFamily = FontFamily.Monospace) },
+                                                leadingIcon = { Icon(Icons.Default.GridOn, null, Modifier.size(13.dp)) }
+                                            )
+                                            FilterChip(
+                                                selected = snapToCenter,
+                                                onClick = { snapToCenter = !snapToCenter },
+                                                label = { Text("Snap", fontSize = 9.5.sp, fontFamily = FontFamily.Monospace) }
+                                            )
+                                        }
+                                    }
+
+                                    // Interactive tap-to-select & drag watch preview
+                                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                                         Box(
                                             modifier = Modifier
                                                 .width(216.dp)
@@ -317,11 +568,24 @@ fun CloudDialEditorDialog(
                                                 .clip(RoundedCornerShape(28.dp))
                                                 .background(Color.Black)
                                                 .border(2.dp, colors.primary.copy(alpha = 0.65f), RoundedCornerShape(28.dp))
-                                                .pointerInput(safeSelectedIdx, items.size) {
+                                                .pointerInput(project.iwfJsonRaw, adaptToId206) {
+                                                    detectTapGestures { offset ->
+                                                        val hit = IwfContainerCodec.hitTestWidgetIndex(
+                                                            project = project,
+                                                            adaptToId206 = adaptToId206,
+                                                            tapX = offset.x * (240f / 216f),
+                                                            tapY = offset.y * (280f / 252f)
+                                                        )
+                                                        if (hit >= 0) selectedIdx = hit
+                                                    }
+                                                }
+                                                .pointerInput(safeSelectedIdx, items.size, snapToCenter) {
                                                     detectDragGestures(
                                                         onDragStart = {
                                                             dragAccumX = 0f
                                                             dragAccumY = 0f
+                                                            undoStack = (undoStack + project).takeLast(14)
+                                                            redoStack = emptyList()
                                                         },
                                                         onDrag = { change, dragAmount ->
                                                             change.consume()
@@ -335,8 +599,14 @@ fun CloudDialEditorDialog(
                                                                 mutateItem(safeSelectedIdx, recordUndo = false) { it ->
                                                                     val curX = (it["x"] as? Number)?.toInt() ?: 0
                                                                     val curY = (it["y"] as? Number)?.toInt() ?: 0
-                                                                    it["x"] = (curX + dxPx).coerceIn(-20, 240)
-                                                                    it["y"] = (curY + dyPx).coerceIn(-20, 280)
+                                                                    val w = (it["w"] as? Number)?.toInt() ?: 0
+                                                                    var nx = (curX + dxPx).coerceIn(-20, 240)
+                                                                    val ny = (curY + dyPx).coerceIn(-20, 280)
+                                                                    if (snapToCenter && abs((nx + w / 2) - 120) <= 3) {
+                                                                        nx = 120 - w / 2
+                                                                    }
+                                                                    it["x"] = nx
+                                                                    it["y"] = ny
                                                                 }
                                                             }
                                                         }
@@ -347,22 +617,15 @@ fun CloudDialEditorDialog(
                                             previewBitmap?.let { bmp ->
                                                 Image(
                                                     bitmap = bmp.asImageBitmap(),
-                                                    contentDescription = "Draggable watch face canvas",
+                                                    contentDescription = "Interactive watch face canvas",
                                                     contentScale = ContentScale.FillBounds,
                                                     modifier = Modifier.fillMaxSize()
                                                 )
                                             }
                                         }
                                     }
-                                    Text(
-                                        text = "Drag on canvas to move selected widget (yellow box)",
-                                        color = colors.textSecondary,
-                                        fontSize = 10.sp,
-                                        fontFamily = FontFamily.Monospace,
-                                        modifier = Modifier.align(Alignment.CenterHorizontally)
-                                    )
 
-                                    // Selected widget quick-selector strip
+                                    // Layer selector strip
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -389,7 +652,7 @@ fun CloudDialEditorDialog(
                                         }
                                     }
 
-                                    // Property Inspector for selected widget
+                                    // Property Inspector with REAL BITMAP COLOR RE-BAKING!
                                     if (selectedItem != null) {
                                         val ix = (selectedItem["x"] as? Number)?.toInt() ?: 0
                                         val iy = (selectedItem["y"] as? Number)?.toInt() ?: 0
@@ -397,33 +660,97 @@ fun CloudDialEditorDialog(
                                         val ih = (selectedItem["h"] as? Number)?.toInt() ?: 20
                                         val align = selectedItem["align"]?.toString() ?: "left"
                                         val fgHex = selectedItem["fgcolor"]?.toString() ?: "0xFFFFFFFF"
+                                        val curArgb = runCatching {
+                                            val c = fgHex.removePrefix("0x").removePrefix("0X").removePrefix("#")
+                                            val v = c.toLong(16)
+                                            if (c.length <= 6) (0xFF000000L or v).toInt() else v.toInt()
+                                        }.getOrDefault(AndroidColor.WHITE)
 
                                         SmartCard {
-                                            Text(
-                                                text = "INSPECTOR: ${selectedItem["widget"]} / ${selectedItem["type"]}",
-                                                color = colors.primary,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                fontFamily = FontFamily.Monospace
-                                            )
-                                            Spacer(modifier = Modifier.height(6.dp))
-                                            PropSlider("X", ix, -20..240) { v ->
-                                                mutateItem(safeSelectedIdx, false) { it["x"] = v }
-                                            }
-                                            PropSlider("Y", iy, -20..280) { v ->
-                                                mutateItem(safeSelectedIdx, false) { it["y"] = v }
-                                            }
-                                            PropSlider("W", iw, 4..240) { v ->
-                                                mutateItem(safeSelectedIdx, false) { it["w"] = v }
-                                            }
-                                            PropSlider("H", ih, 4..280) { v ->
-                                                mutateItem(safeSelectedIdx, false) { it["h"] = v }
-                                            }
-                                            Spacer(modifier = Modifier.height(6.dp))
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
                                             ) {
+                                                Text(
+                                                    text = "INSPECTOR: ${selectedItem["widget"]} / ${selectedItem["type"]}",
+                                                    color = colors.primary,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontFamily = FontFamily.Monospace
+                                                )
+                                                Row {
+                                                    IconButton(
+                                                        onClick = {
+                                                            @Suppress("UNCHECKED_CAST")
+                                                            val copy = IwfContainerCodec.parseJson(project.iwfJsonRaw) as LinkedHashMap<String, Any?>
+                                                            @Suppress("UNCHECKED_CAST")
+                                                            val list = copy["item"] as MutableList<Any?>
+                                                            val dup = IwfContainerCodec.parseJson(IwfContainerCodec.stringifyJson(list[safeSelectedIdx]))
+                                                            list.add(safeSelectedIdx + 1, dup)
+                                                            commitRoot(copy)
+                                                            selectedIdx = safeSelectedIdx + 1
+                                                        },
+                                                        modifier = Modifier.size(28.dp)
+                                                    ) {
+                                                        Icon(Icons.Default.ContentCopy, "Duplicate", tint = colors.secondary, modifier = Modifier.size(15.dp))
+                                                    }
+                                                    IconButton(
+                                                        onClick = {
+                                                            @Suppress("UNCHECKED_CAST")
+                                                            val copy = IwfContainerCodec.parseJson(project.iwfJsonRaw) as LinkedHashMap<String, Any?>
+                                                            @Suppress("UNCHECKED_CAST")
+                                                            val list = copy["item"] as MutableList<Any?>
+                                                            list.removeAt(safeSelectedIdx)
+                                                            commitRoot(copy)
+                                                            selectedIdx = (safeSelectedIdx - 1).coerceAtLeast(0)
+                                                        },
+                                                        modifier = Modifier.size(28.dp)
+                                                    ) {
+                                                        Icon(Icons.Default.Delete, "Delete", tint = colors.red, modifier = Modifier.size(16.dp))
+                                                    }
+                                                }
+                                            }
+                                            Spacer(Modifier.height(4.dp))
+
+                                            // Fine ±1px Nudge + Quick Centering
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                IconButton(onClick = { mutateItem(safeSelectedIdx) { it["x"] = ix - 1 } }, modifier = Modifier.size(30.dp)) {
+                                                    Icon(Icons.Default.KeyboardArrowLeft, null, tint = colors.primary)
+                                                }
+                                                IconButton(onClick = { mutateItem(safeSelectedIdx) { it["y"] = iy - 1 } }, modifier = Modifier.size(30.dp)) {
+                                                    Icon(Icons.Default.KeyboardArrowUp, null, tint = colors.primary)
+                                                }
+                                                IconButton(onClick = { mutateItem(safeSelectedIdx) { it["y"] = iy + 1 } }, modifier = Modifier.size(30.dp)) {
+                                                    Icon(Icons.Default.KeyboardArrowDown, null, tint = colors.primary)
+                                                }
+                                                IconButton(onClick = { mutateItem(safeSelectedIdx) { it["x"] = ix + 1 } }, modifier = Modifier.size(30.dp)) {
+                                                    Icon(Icons.Default.KeyboardArrowRight, null, tint = colors.primary)
+                                                }
+                                                Spacer(Modifier.weight(1f))
+                                                OutlinedButton(
+                                                    onClick = { mutateItem(safeSelectedIdx) { it["x"] = (240 - iw) / 2 } },
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                                    shape = RoundedCornerShape(6.dp)
+                                                ) { Text("Center X", fontSize = 9.5.sp, fontFamily = FontFamily.Monospace) }
+                                                OutlinedButton(
+                                                    onClick = { mutateItem(safeSelectedIdx) { it["y"] = (280 - ih) / 2 } },
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                                    shape = RoundedCornerShape(6.dp)
+                                                ) { Text("Center Y", fontSize = 9.5.sp, fontFamily = FontFamily.Monospace) }
+                                            }
+
+                                            PropSlider("X", ix, -20..240) { v -> mutateItem(safeSelectedIdx, false) { it["x"] = v } }
+                                            PropSlider("Y", iy, -20..280) { v -> mutateItem(safeSelectedIdx, false) { it["y"] = v } }
+                                            PropSlider("W", iw, 4..240) { v -> mutateItem(safeSelectedIdx, false) { it["w"] = v } }
+                                            PropSlider("H", ih, 4..280) { v -> mutateItem(safeSelectedIdx, false) { it["h"] = v } }
+
+                                            Spacer(Modifier.height(6.dp))
+                                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                                 listOf("left", "center", "right").forEach { a ->
                                                     val sel = align.equals(a, ignoreCase = true)
                                                     Surface(
@@ -440,29 +767,94 @@ fun CloudDialEditorDialog(
                                                     }
                                                 }
                                             }
-                                            Spacer(modifier = Modifier.height(8.dp))
+
+                                            // REAL BITMAP COLOR RE-BAKING (fixes color not changing on fw 15!)
+                                            Spacer(Modifier.height(10.dp))
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "COLOR (RE-BAKES BITMAPS)",
+                                                    color = colors.primary,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontFamily = FontFamily.Monospace
+                                                )
+                                                FilterChip(
+                                                    selected = colorGlowOnBake,
+                                                    onClick = { colorGlowOnBake = !colorGlowOnBake },
+                                                    label = { Text("Glow", fontSize = 9.5.sp, fontFamily = FontFamily.Monospace) }
+                                                )
+                                            }
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 horizontalArrangement = Arrangement.SpaceBetween
                                             ) {
-                                                EditorColorSwatches.forEach { (hex, col) ->
-                                                    val sel = fgHex.equals(hex, ignoreCase = true)
+                                                EditorColorSwatches.forEach { (argb, col) ->
+                                                    val sel = (curArgb and 0xFFFFFF) == (argb and 0xFFFFFF)
                                                     Box(
                                                         modifier = Modifier
-                                                            .size(28.dp)
+                                                            .size(30.dp)
                                                             .clip(CircleShape)
-                                                            .border(if (sel) 2.dp else 1.dp, if (sel) colors.primary else colors.border, CircleShape)
+                                                            .border(if (sel) 2.5.dp else 1.dp, if (sel) colors.primary else colors.border, CircleShape)
                                                             .padding(3.dp)
                                                             .clip(CircleShape)
                                                             .background(col)
                                                             .clickable {
-                                                                mutateItem(safeSelectedIdx) { it["fgcolor"] = hex }
+                                                                scope.launch {
+                                                                    val sec = bakeGradientSec ?: argb
+                                                                    val updated = withContext(Dispatchers.IO) {
+                                                                        WatchFaceAssetStudio.recolorWidgetAssets(
+                                                                            project = project,
+                                                                            widgetIndex = safeSelectedIdx,
+                                                                            primaryColor = argb,
+                                                                            secondaryColor = sec,
+                                                                            glow = colorGlowOnBake
+                                                                        )
+                                                                    }
+                                                                    pushProject(updated)
+                                                                    showToastStatus("Baked color onto widget #$safeSelectedIdx!")
+                                                                }
                                                             }
                                                     )
                                                 }
                                             }
+                                            Spacer(Modifier.height(6.dp))
+                                            OutlinedButton(
+                                                onClick = {
+                                                    scope.launch {
+                                                        val updated = withContext(Dispatchers.IO) {
+                                                            WatchFaceAssetStudio.recolorAllFontsAndHands(
+                                                                project = project,
+                                                                primaryColor = curArgb,
+                                                                secondaryColor = bakeGradientSec ?: curArgb,
+                                                                glow = colorGlowOnBake
+                                                            )
+                                                        }
+                                                        pushProject(updated)
+                                                        showToastStatus("Applied color across all fonts & hands!")
+                                                    }
+                                                },
+                                                border = BorderStroke(1.dp, colors.secondary.copy(alpha = 0.7f)),
+                                                shape = RoundedCornerShape(8.dp),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Text("Apply Current Color to All Fonts & Hands", color = colors.secondary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                                            }
+
+                                            // Weather unit / quick font jump
+                                            if (selectedItem["type"]?.toString() == "weather") {
+                                                Spacer(Modifier.height(6.dp))
+                                                val curStyle = (selectedItem["style"] as? Number)?.toInt() ?: 2
+                                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    FilterChip(selected = curStyle != 3, onClick = { mutateItem(safeSelectedIdx) { it["style"] = 2 } }, label = { Text("°C", fontSize = 10.sp) })
+                                                    FilterChip(selected = curStyle == 3, onClick = { mutateItem(safeSelectedIdx) { it["style"] = 3 } }, label = { Text("°F", fontSize = 10.sp) })
+                                                }
+                                            }
                                             if (selectedItem.containsKey("content")) {
-                                                Spacer(modifier = Modifier.height(8.dp))
+                                                Spacer(Modifier.height(8.dp))
                                                 var contentDraft by remember(safeSelectedIdx, selectedItem["content"]) {
                                                     mutableStateOf(selectedItem["content"]?.toString().orEmpty())
                                                 }
@@ -476,6 +868,21 @@ fun CloudDialEditorDialog(
                                                     singleLine = true,
                                                     modifier = Modifier.fillMaxWidth()
                                                 )
+                                            }
+                                            if (selectedItem["font"]?.toString()?.isNotBlank() == true) {
+                                                Spacer(Modifier.height(6.dp))
+                                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    OutlinedButton(
+                                                        onClick = { activeTab = EditorTab.FONTS },
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        modifier = Modifier.weight(1f)
+                                                    ) { Text("Change Font →", fontSize = 10.5.sp, color = colors.primary) }
+                                                    OutlinedButton(
+                                                        onClick = { activeTab = EditorTab.ASSETS },
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        modifier = Modifier.weight(1f)
+                                                    ) { Text("Edit Images →", fontSize = 10.5.sp, color = colors.secondary) }
+                                                }
                                             }
                                         }
                                     }
@@ -491,12 +898,46 @@ fun CloudDialEditorDialog(
                                         )
                                         PropSlider("Hour", simHour, 0..23) { simHour = it }
                                         PropSlider("Min", simMin, 0..59) { simMin = it }
+                                        PropSlider("Sec", simSec, 0..59) { simSec = it }
                                         PropSlider("Steps", simSteps, 0..15000) { simSteps = it }
                                         PropSlider("HR", simHr, 45..180) { simHr = it }
                                         PropSlider("Bat%", simBat, 0..100) { simBat = it }
+                                        PropSlider("Temp°C", simTemp, -10..48) { simTemp = it }
                                     }
                                 }
                             }
+
+                            EditorTab.ASSETS -> EditorAssetsTab(
+                                project = project,
+                                onUpdateProject = { pushProject(it) },
+                                onPickImageForKey = { key, isBg ->
+                                    pendingImageTarget = key to isBg
+                                    pendingAddNewRootImage = false
+                                    imagePickerLauncher.launch("image/*")
+                                },
+                                onAddNewRootImage = {
+                                    pendingImageTarget = null
+                                    pendingAddNewRootImage = true
+                                    imagePickerLauncher.launch("image/*")
+                                },
+                                onStatus = ::showToastStatus
+                            )
+
+                            EditorTab.FONTS -> EditorFontsTab(
+                                project = project,
+                                selectedWidgetIndex = safeSelectedIdx,
+                                customTypeface = customTypeface,
+                                customFontName = customFontName,
+                                onImportTtf = { fontPickerLauncher.launch(arrayOf("*/*")) },
+                                onUpdateProject = { pushProject(it) },
+                                onStatus = ::showToastStatus
+                            )
+
+                            EditorTab.ANALOG -> EditorAnalogTab(
+                                project = project,
+                                onUpdateProject = { pushProject(it) },
+                                onStatus = ::showToastStatus
+                            )
 
                             EditorTab.LAYERS -> {
                                 Column(
@@ -677,16 +1118,22 @@ fun CloudDialEditorDialog(
                                             } else if (parsedFont.isFailure || parsedFont.getOrNull() == null) {
                                                 jsonFeedback = "Invalid font.json: ${parsedFont.exceptionOrNull()?.message}" to true
                                             } else {
-                                                undoStack = (undoStack + project.iwfJsonRaw).takeLast(12)
                                                 val root = parsedIwf.getOrThrow()!!
                                                 val nextItems = (root["item"] as? List<*>)?.mapNotNull { it as? Map<*, *> }.orEmpty()
-                                                val updated = project.copy(
-                                                    iwfJsonRaw = iwfJsonDraft,
-                                                    fontJsonRaw = fontJsonDraft,
-                                                    widgetSummaries = nextItems.map { "${it["widget"]}/${it["type"]} @ (${it["x"]},${it["y"]})" }
+                                                val nextBpp = linkedMapOf<String, Int>()
+                                                (parsedFont.getOrThrow()!!["item"] as? List<*>)?.forEach { fi ->
+                                                    val m = fi as? Map<*, *> ?: return@forEach
+                                                    val fn = m["name"]?.toString().orEmpty()
+                                                    if (fn.isNotBlank()) nextBpp[fn] = (m["bpp"] as? Number)?.toInt() ?: 16
+                                                }
+                                                pushProject(
+                                                    project.copy(
+                                                        iwfJsonRaw = iwfJsonDraft,
+                                                        fontJsonRaw = fontJsonDraft,
+                                                        fontBppByName = nextBpp,
+                                                        widgetSummaries = nextItems.map { "${it["widget"]}/${it["type"]} @ (${it["x"]},${it["y"]})" }
+                                                    )
                                                 )
-                                                project = updated
-                                                onProjectUpdated(updated)
                                                 jsonFeedback = "Applied JSON (${nextItems.size} widgets)" to false
                                             }
                                         },
@@ -775,56 +1222,111 @@ fun CloudDialEditorDialog(
         }
     }
 
+    if (showRenameDialog) {
+        var nameDraft by remember(project.projectName) { mutableStateOf(project.projectName) }
+        AlertDialog(
+            onDismissRequest = { showRenameDialog = false },
+            containerColor = colors.card,
+            title = { Text("Rename Watch Face", color = colors.primary, fontSize = 15.sp, fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = nameDraft,
+                    onValueChange = { nameDraft = it.take(24) },
+                    label = { Text("Project Name", fontSize = 10.sp) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val clean = nameDraft.trim().ifBlank { project.projectName }
+                    @Suppress("UNCHECKED_CAST")
+                    val copy = runCatching { IwfContainerCodec.parseJson(project.iwfJsonRaw) as? LinkedHashMap<String, Any?> }.getOrNull()
+                    val nextJson = if (copy != null) {
+                        copy["name"] = clean
+                        IwfContainerCodec.stringifyJson(copy)
+                    } else project.iwfJsonRaw
+                    pushProject(project.copy(projectName = clean, iwfJsonRaw = nextJson))
+                    showToastStatus("Renamed to $clean")
+                    showRenameDialog = false
+                }) { Text("Save", color = colors.primary, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRenameDialog = false }) { Text("Cancel", color = colors.textSecondary) }
+            }
+        )
+    }
+
     if (showAddWidgetDialog) {
         val defaultFont = project.subFolderImages.keys.firstOrNull().orEmpty()
         val defaultFontNum = project.subFolderImages[defaultFont]?.size ?: 10
+        val filtered = IwfContainerCodec.CLOUD_DIAL_WIDGETS.filter { tmpl ->
+            (widgetCategory == "All" || tmpl.category.equals(widgetCategory, ignoreCase = true)) &&
+                (widgetSearch.isBlank() || tmpl.label.contains(widgetSearch, ignoreCase = true) || tmpl.key.contains(widgetSearch, ignoreCase = true))
+        }
         AlertDialog(
             onDismissRequest = { showAddWidgetDialog = false },
             containerColor = colors.card,
-            title = { Text("Add Cloud-Dial Widget", color = colors.primary, fontSize = 15.sp, fontWeight = FontWeight.Bold) },
+            title = { Text("Add Cloud-Dial Widget (29)", color = colors.primary, fontSize = 15.sp, fontWeight = FontWeight.Bold) },
             text = {
-                LazyColumn(
-                    modifier = Modifier.height(340.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    itemsIndexed(IwfContainerCodec.CLOUD_DIAL_WIDGETS) { _, tmpl ->
-                        Surface(
-                            color = colors.surface,
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, colors.border),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    @Suppress("UNCHECKED_CAST")
-                                    val copy = runCatching { IwfContainerCodec.parseJson(project.iwfJsonRaw) as? LinkedHashMap<String, Any?> }.getOrNull()
-                                    if (copy != null) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = widgetSearch,
+                        onValueChange = { widgetSearch = it },
+                        placeholder = { Text("Search widget...", fontSize = 11.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("All", "Watch", "Custom", "Bar").forEach { cat ->
+                            FilterChip(selected = widgetCategory == cat, onClick = { widgetCategory = cat }, label = { Text(cat, fontSize = 10.sp) })
+                        }
+                    }
+                    LazyColumn(
+                        modifier = Modifier.height(260.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        itemsIndexed(filtered) { _, tmpl ->
+                            Surface(
+                                color = colors.surface,
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, colors.border),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
                                         @Suppress("UNCHECKED_CAST")
-                                        val list = (copy["item"] as? MutableList<Any?>) ?: mutableListOf<Any?>().also { copy["item"] = it }
-                                        val f = if (tmpl.needsFont) defaultFont else ""
-                                        list.add(tmpl.defaultItem(f, defaultFontNum))
-                                        commitRoot(copy)
-                                        selectedIdx = list.lastIndex
-                                        activeTab = EditorTab.CANVAS
+                                        val copy = runCatching { IwfContainerCodec.parseJson(project.iwfJsonRaw) as? LinkedHashMap<String, Any?> }.getOrNull()
+                                        if (copy != null) {
+                                            @Suppress("UNCHECKED_CAST")
+                                            val list = (copy["item"] as? MutableList<Any?>) ?: mutableListOf<Any?>().also { copy["item"] = it }
+                                            val f = if (tmpl.needsFont) defaultFont else ""
+                                            list.add(tmpl.defaultItem(f, defaultFontNum))
+                                            commitRoot(copy)
+                                            selectedIdx = list.lastIndex
+                                            activeTab = EditorTab.CANVAS
+                                            showToastStatus("Added ${tmpl.label}")
+                                        }
+                                        showAddWidgetDialog = false
                                     }
-                                    showAddWidgetDialog = false
-                                }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(tmpl.label, color = colors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                Text(tmpl.category, color = colors.primary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column {
+                                        Text(tmpl.label, color = colors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        Text("${tmpl.category} • ${tmpl.key}", color = colors.textSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                                    }
+                                    Icon(Icons.Default.Add, null, tint = colors.primary, modifier = Modifier.size(18.dp))
+                                }
                             }
                         }
                     }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showAddWidgetDialog = false }) {
-                    Text("Close", color = colors.textSecondary)
-                }
+                TextButton(onClick = { showAddWidgetDialog = false }) { Text("Close", color = colors.textSecondary) }
             }
         )
     }
@@ -841,14 +1343,14 @@ private fun PropSlider(
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text(
-            text = "$label:$value",
+            text = label,
             color = colors.textSecondary,
-            fontSize = 10.sp,
+            fontSize = 10.5.sp,
             fontFamily = FontFamily.Monospace,
-            modifier = Modifier.width(64.dp)
+            modifier = Modifier.width(50.dp)
         )
         Slider(
             value = value.coerceIn(range.first, range.last).toFloat(),
@@ -859,7 +1361,15 @@ private fun PropSlider(
                 activeTrackColor = colors.primary,
                 inactiveTrackColor = colors.border
             ),
-            modifier = Modifier.weight(1f).height(28.dp)
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            text = value.toString(),
+            color = colors.textPrimary,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.Bold,
+            fontFamily = FontFamily.Monospace,
+            modifier = Modifier.width(42.dp)
         )
     }
 }

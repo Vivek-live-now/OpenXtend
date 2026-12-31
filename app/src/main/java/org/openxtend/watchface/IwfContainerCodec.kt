@@ -869,7 +869,8 @@ object IwfContainerCodec {
         selectedWidgetIndex: Int = -1,
         previewHour: Int? = null,
         previewMin: Int? = null,
-        previewSec: Int? = null
+        previewSec: Int? = null,
+        showGrid: Boolean = false
     ): Bitmap {
         val outW = if (adaptToId206) NativeIwfBuilder.ID206_WIDTH else project.sourceWidth
         val outH = if (adaptToId206) NativeIwfBuilder.ID206_HEIGHT else project.sourceHeight
@@ -1032,6 +1033,29 @@ object IwfContainerCodec {
                     }
                 )
             }
+        }
+
+        if (showGrid) {
+            val gridP = Paint().apply {
+                color = Color.argb(45, 255, 255, 255)
+                strokeWidth = 1f
+            }
+            var gx = 20f
+            while (gx < outW) {
+                canvas.drawLine(gx, 0f, gx, outH.toFloat(), gridP)
+                gx += 20f
+            }
+            var gy = 20f
+            while (gy < outH) {
+                canvas.drawLine(0f, gy, outW.toFloat(), gy, gridP)
+                gy += 20f
+            }
+            val axisP = Paint().apply {
+                color = Color.argb(120, 34, 211, 238)
+                strokeWidth = 1.2f
+            }
+            canvas.drawLine(outW / 2f, 0f, outW / 2f, outH.toFloat(), axisP)
+            canvas.drawLine(0f, outH / 2f, outW.toFloat(), outH / 2f, axisP)
         }
         return out
     }
@@ -1244,6 +1268,33 @@ object IwfContainerCodec {
         return out.toByteArray()
     }
 
+    fun hitTestWidgetIndex(
+        project: ImportedWatchProject,
+        adaptToId206: Boolean,
+        tapX: Float,
+        tapY: Float
+    ): Int {
+        val outW = if (adaptToId206) NativeIwfBuilder.ID206_WIDTH else project.sourceWidth
+        val outH = if (adaptToId206) NativeIwfBuilder.ID206_HEIGHT else project.sourceHeight
+        val sx = if (adaptToId206) outW.toFloat() / project.sourceWidth else 1f
+        val sy = if (adaptToId206) outH.toFloat() / project.sourceHeight else 1f
+        val root = runCatching { parseJson(project.iwfJsonRaw) as? Map<*, *> }.getOrNull() ?: return -1
+        val items = (root["item"] as? List<*>)?.mapNotNull { it as? Map<*, *> }.orEmpty()
+        // Reverse order picks the topmost layer first; skip full-screen watch/hand layers last
+        for (i in items.indices.reversed()) {
+            val it = items[i]
+            if (it["widget"]?.toString() == "watch") continue
+            val x = ((it["x"] as? Number)?.toFloat() ?: 0f) * sx
+            val y = ((it["y"] as? Number)?.toFloat() ?: 0f) * sy
+            val w = (((it["w"] as? Number)?.toFloat() ?: 40f) * sx).coerceAtLeast(16f)
+            val h = (((it["h"] as? Number)?.toFloat() ?: 20f) * sy).coerceAtLeast(16f)
+            if (tapX in (x - 4f)..(x + w + 4f) && tapY in (y - 4f)..(y + h + 4f)) {
+                return i
+            }
+        }
+        return -1
+    }
+
     fun exportProjectToZip(project: ImportedWatchProject): ByteArray {
         val out = ByteArrayOutputStream()
         ZipOutputStream(out).use { zos ->
@@ -1265,7 +1316,8 @@ object IwfContainerCodec {
 
             project.subFolderImages.forEach { (folder, files) ->
                 files.forEach { (name, bytes) ->
-                    zos.putNextEntry(ZipEntry("$folder/$name"))
+                    val entryFile = if (name.contains('.')) name else "$name.png"
+                    zos.putNextEntry(ZipEntry("$folder/$entryFile"))
                     zos.write(bytes)
                     zos.closeEntry()
                 }

@@ -1,0 +1,1013 @@
+package org.openxtend.ui.screens
+
+import android.graphics.Bitmap
+import android.graphics.Color as AndroidColor
+import android.graphics.Typeface
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Flip
+import androidx.compose.material.icons.filled.FontDownload
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.InvertColors
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.openxtend.ui.components.SmartCard
+import org.openxtend.ui.theme.AppTheme
+import org.openxtend.watchface.AnalogDialStyle
+import org.openxtend.watchface.AnalogHandStyle
+import org.openxtend.watchface.BgPatternStyle
+import org.openxtend.watchface.ImportedWatchProject
+import org.openxtend.watchface.IwfContainerCodec
+import org.openxtend.watchface.StudioFontStyle
+import org.openxtend.watchface.WatchFaceAssetStudio
+import kotlin.math.roundToInt
+
+private val StudioPaletteSwatches = listOf(
+    0xFFFFFFFF.toInt() to Color(0xFFFFFFFF),
+    0xFF22D3EE.toInt() to Color(0xFF22D3EE),
+    0xFF10B981.toInt() to Color(0xFF10B981),
+    0xFFF59E0B.toInt() to Color(0xFFF59E0B),
+    0xFFFFD54F.toInt() to Color(0xFFFFD54F),
+    0xFFFB7185.toInt() to Color(0xFFFB7185),
+    0xFFA78BFA.toInt() to Color(0xFFA78BFA),
+    0xFF60A5FA.toInt() to Color(0xFF60A5FA),
+    0xFFFB923C.toInt() to Color(0xFFFB923C),
+    0xFF0A0E17.toInt() to Color(0xFF0A0E17)
+)
+
+@Composable
+internal fun StudioColorRow(
+    label: String,
+    selectedArgb: Int,
+    onSelect: (Int) -> Unit
+) {
+    val colors = AppTheme.colors
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Text(
+            text = label,
+            color = colors.textSecondary,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            fontFamily = FontFamily.Monospace
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            StudioPaletteSwatches.forEach { (argb, col) ->
+                val sel = (selectedArgb and 0xFFFFFF) == (argb and 0xFFFFFF)
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .border(if (sel) 2.5.dp else 1.dp, if (sel) colors.primary else colors.border, CircleShape)
+                        .padding(3.dp)
+                        .clip(CircleShape)
+                        .background(col)
+                        .clickable { onSelect(argb) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (sel) {
+                        Icon(
+                            Icons.Default.Check,
+                            contentDescription = null,
+                            tint = if (argb == 0xFF0A0E17.toInt()) Color.White else Color.Black,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// ASSETS TAB: Root Images Manager + Background Generator + Font Folders
+// -----------------------------------------------------------------------------
+
+@Composable
+internal fun EditorAssetsTab(
+    project: ImportedWatchProject,
+    onUpdateProject: (ImportedWatchProject) -> Unit,
+    onPickImageForKey: (targetKey: String, isBg: Boolean) -> Unit,
+    onAddNewRootImage: () -> Unit,
+    onStatus: (String) -> Unit
+) {
+    val colors = AppTheme.colors
+    val parsedRoot = remember(project.iwfJsonRaw) {
+        runCatching { IwfContainerCodec.parseJson(project.iwfJsonRaw) as? Map<*, *> }.getOrNull()
+    }
+    val bgName = (parsedRoot?.get("bkground") as? String).orEmpty()
+
+    var bgPattern by remember { mutableStateOf(BgPatternStyle.RADIAL_GLOW) }
+    var bgTop by remember { mutableIntStateOf(0xFF1A2340.toInt()) }
+    var bgBot by remember { mutableIntStateOf(0xFF06090F.toInt()) }
+    var bgAccent by remember { mutableIntStateOf(0xFF22D3EE.toInt()) }
+    var bgPreview by remember { mutableStateOf<Bitmap?>(null) }
+    var editingRootKey by remember { mutableStateOf<String?>(null) }
+    var recoloringFolder by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(bgPattern, bgTop, bgBot, bgAccent) {
+        bgPreview = withContext(Dispatchers.IO) {
+            val png = WatchFaceAssetStudio.generateBackgroundPng(120, 140, bgPattern, bgTop, bgBot, bgAccent)
+            WatchFaceAssetStudio.decodePng(png)
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // 1. Root Images Card
+        SmartCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "ROOT IMAGES (${project.rootImages.size})",
+                        color = colors.primary,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Text(
+                        text = "Replace, tint, flip, rename or add bg/hands/stickers",
+                        color = colors.textSecondary,
+                        fontSize = 10.sp
+                    )
+                }
+                OutlinedButton(
+                    onClick = onAddNewRootImage,
+                    border = BorderStroke(1.dp, colors.primary),
+                    shape = RoundedCornerShape(8.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Icon(Icons.Default.AddPhotoAlternate, null, tint = colors.primary, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Add", color = colors.primary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+
+            if (project.rootImages.isEmpty()) {
+                Text("No root images yet. Add a background or sticker above.", color = colors.textSecondary, fontSize = 11.sp)
+            } else {
+                project.rootImages.entries.toList().forEachIndexed { idx, (key, bytes) ->
+                    val isBg = bgName.isNotBlank() && IwfContainerCodec.stripCloudDialSuffix(key).equals(IwfContainerCodec.stripCloudDialSuffix(bgName), ignoreCase = true)
+                    val thumb = remember(key, bytes.size, bytes.hashCode()) {
+                        WatchFaceAssetStudio.decodePng(bytes)
+                    }
+                    Surface(
+                        color = colors.surface,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, if (isBg) colors.primary.copy(alpha = 0.6f) else colors.border),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color(0xFF10131A))
+                                    .border(1.dp, colors.border, RoundedCornerShape(8.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                thumb?.let {
+                                    Image(
+                                        bitmap = it.asImageBitmap(),
+                                        contentDescription = key,
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.size(44.dp)
+                                    )
+                                } ?: Icon(Icons.Default.Image, null, tint = colors.textSecondary)
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = key + if (isBg) "  ★ BG" else "",
+                                    color = if (isBg) colors.primary else colors.textPrimary,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${thumb?.width ?: "?"}×${thumb?.height ?: "?"} • ${bytes.size / 1024} KB",
+                                    color = colors.textSecondary,
+                                    fontSize = 10.sp,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                            IconButton(
+                                onClick = { onPickImageForKey(key, isBg) },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(Icons.Default.PhotoLibrary, contentDescription = "Replace", tint = colors.primary, modifier = Modifier.size(17.dp))
+                            }
+                            IconButton(
+                                onClick = { editingRootKey = key },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(Icons.Default.AutoFixHigh, contentDescription = "Edit", tint = colors.secondary, modifier = Modifier.size(17.dp))
+                            }
+                            IconButton(
+                                onClick = {
+                                    val next = project.rootImages.toMutableMap()
+                                    next.remove(key)
+                                    onUpdateProject(project.copy(rootImages = next))
+                                    onStatus("Removed root image $key")
+                                },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(Icons.Default.Delete, contentDescription = "Delete", tint = colors.red, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                    if (idx < project.rootImages.size - 1) Spacer(Modifier.height(6.dp))
+                }
+            }
+        }
+
+        // 2. Background Generator Card
+        SmartCard {
+            Text(
+                text = "BACKGROUND GENERATOR (240×280)",
+                color = colors.primary,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(84.dp)
+                        .height(98.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .border(1.5.dp, colors.primary.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                        .background(Color.Black),
+                    contentAlignment = Alignment.Center
+                ) {
+                    bgPreview?.let {
+                        Image(bitmap = it.asImageBitmap(), contentDescription = "BG preview", contentScale = ContentScale.FillBounds, modifier = Modifier.matchParentSize())
+                    }
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        BgPatternStyle.entries.forEach { st ->
+                            FilterChip(
+                                selected = bgPattern == st,
+                                onClick = { bgPattern = st },
+                                label = { Text(st.label, fontSize = 10.sp, fontFamily = FontFamily.Monospace) }
+                            )
+                        }
+                    }
+                    StudioColorRow("Top / Center Color", bgTop) { bgTop = it }
+                    StudioColorRow("Bottom / Outer Color", bgBot) { bgBot = it }
+                    StudioColorRow("Pattern Accent", bgAccent) { bgAccent = it }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = {
+                        val png = WatchFaceAssetStudio.generateBackgroundPng(240, 280, bgPattern, bgTop, bgBot, bgAccent)
+                        @Suppress("UNCHECKED_CAST")
+                        val copy = runCatching { IwfContainerCodec.parseJson(project.iwfJsonRaw) as? LinkedHashMap<String, Any?> }.getOrNull()
+                        val targetBg = bgName.ifBlank { "bg.png" }
+                        val nextRoots = project.rootImages.toMutableMap()
+                        nextRoots[IwfContainerCodec.stripCloudDialSuffix(targetBg)] = png
+                        val nextJson = if (copy != null) {
+                            copy["bkground"] = IwfContainerCodec.stripCloudDialSuffix(targetBg)
+                            IwfContainerCodec.stringifyJson(copy)
+                        } else project.iwfJsonRaw
+                        onUpdateProject(project.copy(iwfJsonRaw = nextJson, rootImages = nextRoots))
+                        onStatus("Generated ${bgPattern.label} background ($targetBg)")
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.background),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Apply as BG", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(
+                    onClick = { onPickImageForKey(bgName.ifBlank { "bg.png" }, true) },
+                    border = BorderStroke(1.dp, colors.secondary),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.PhotoLibrary, null, tint = colors.secondary, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Gallery BG", color = colors.secondary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        // 3. Subfolder Font / Animation Packs
+        SmartCard {
+            Text(
+                text = "FONT & ANIMATION FOLDERS (${project.subFolderImages.size})",
+                color = colors.primary,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace
+            )
+            Spacer(Modifier.height(8.dp))
+            project.subFolderImages.entries.toList().forEachIndexed { idx, (folder, glyphs) ->
+                val sampleBmp = remember(folder, glyphs.size, glyphs.values.firstOrNull()?.hashCode()) {
+                    glyphs["0"]?.let { WatchFaceAssetStudio.decodePng(it) }
+                        ?: glyphs.values.firstOrNull()?.let { WatchFaceAssetStudio.decodePng(it) }
+                }
+                Surface(
+                    color = colors.surface,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, colors.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(0xFF10131A)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            sampleBmp?.let {
+                                Image(bitmap = it.asImageBitmap(), contentDescription = folder, modifier = Modifier.size(34.dp))
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(folder, color = colors.textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                            Text("${glyphs.size} assets • ${project.fontBppByName[folder] ?: 16}bpp", color = colors.textSecondary, fontSize = 9.5.sp, fontFamily = FontFamily.Monospace)
+                        }
+                        IconButton(onClick = { recoloringFolder = folder }, modifier = Modifier.size(30.dp)) {
+                            Icon(Icons.Default.Palette, contentDescription = "Recolor folder", tint = colors.primary, modifier = Modifier.size(16.dp))
+                        }
+                        IconButton(
+                            onClick = {
+                                val nextSubs = project.subFolderImages.toMutableMap()
+                                nextSubs.remove(folder)
+                                val nextBpp = project.fontBppByName.toMutableMap().apply { remove(folder) }
+                                onUpdateProject(project.copy(subFolderImages = nextSubs, fontBppByName = nextBpp))
+                                onStatus("Deleted folder $folder")
+                            },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(Icons.Default.Delete, contentDescription = "Delete folder", tint = colors.red, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+                if (idx < project.subFolderImages.size - 1) Spacer(Modifier.height(6.dp))
+            }
+        }
+    }
+
+    // Root image quick edit dialog (Tint, Brightness, Flip, Invert, Rename)
+    editingRootKey?.let { key ->
+        val bytes = project.rootImages[key]
+        if (bytes != null) {
+            var newName by remember(key) { mutableStateOf(key) }
+            var tintOn by remember(key) { mutableStateOf(false) }
+            var tintColor by remember(key) { mutableIntStateOf(0xFF22D3EE.toInt()) }
+            var bright by remember(key) { mutableFloatStateOf(0f) }
+            var flipH by remember(key) { mutableStateOf(false) }
+            var flipV by remember(key) { mutableStateOf(false) }
+            var invert by remember(key) { mutableStateOf(false) }
+            var preview by remember(key) { mutableStateOf(WatchFaceAssetStudio.decodePng(bytes)) }
+
+            LaunchedEffect(tintOn, tintColor, bright, flipH, flipV, invert) {
+                preview = withContext(Dispatchers.IO) {
+                    val out = WatchFaceAssetStudio.transformPngBytes(
+                        bytes,
+                        tintColor = if (tintOn) tintColor else null,
+                        brightnessDelta = bright,
+                        flipH = flipH,
+                        flipV = flipV,
+                        invert = invert
+                    )
+                    WatchFaceAssetStudio.decodePng(out)
+                }
+            }
+
+            AlertDialog(
+                onDismissRequest = { editingRootKey = null },
+                containerColor = colors.card,
+                title = { Text("Edit Root Image", color = colors.primary, fontSize = 15.sp, fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(130.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xFF0E121A)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            preview?.let {
+                                Image(bitmap = it.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.height(120.dp))
+                            }
+                        }
+                        OutlinedTextField(
+                            value = newName,
+                            onValueChange = { newName = it },
+                            label = { Text("Filename (keep .png)", fontSize = 10.sp) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                            Text("Apply Color Tint", color = colors.textPrimary, fontSize = 12.sp)
+                            Switch(checked = tintOn, onCheckedChange = { tintOn = it })
+                        }
+                        if (tintOn) {
+                            StudioColorRow("Tint Color", tintColor) { tintColor = it }
+                        }
+                        Text("Brightness: ${(bright * 100).roundToInt()}%", color = colors.textSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                        Slider(value = bright, onValueChange = { bright = it }, valueRange = -0.45f..0.45f)
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilterChip(selected = flipH, onClick = { flipH = !flipH }, label = { Text("Flip H", fontSize = 10.sp) }, leadingIcon = { Icon(Icons.Default.Flip, null, Modifier.size(14.dp)) })
+                            FilterChip(selected = flipV, onClick = { flipV = !flipV }, label = { Text("Flip V", fontSize = 10.sp) }, leadingIcon = { Icon(Icons.Default.SwapHoriz, null, Modifier.size(14.dp)) })
+                            FilterChip(selected = invert, onClick = { invert = !invert }, label = { Text("Invert", fontSize = 10.sp) }, leadingIcon = { Icon(Icons.Default.InvertColors, null, Modifier.size(14.dp)) })
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val updatedBytes = WatchFaceAssetStudio.transformPngBytes(
+                            bytes,
+                            tintColor = if (tintOn) tintColor else null,
+                            brightnessDelta = bright,
+                            flipH = flipH,
+                            flipV = flipV,
+                            invert = invert
+                        )
+                        val cleanName = newName.trim().ifBlank { key }.let { if (it.contains('.')) it else "$it.png" }
+                        val nextRoots = project.rootImages.toMutableMap()
+                        if (cleanName != key) nextRoots.remove(key)
+                        nextRoots[cleanName] = updatedBytes
+
+                        // Update references in iwf.json if renamed
+                        var nextJson = project.iwfJsonRaw
+                        if (cleanName != key) {
+                            @Suppress("UNCHECKED_CAST")
+                            val copy = runCatching { IwfContainerCodec.parseJson(nextJson) as? LinkedHashMap<String, Any?> }.getOrNull()
+                            if (copy != null) {
+                                if ((copy["bkground"] as? String).equals(key, ignoreCase = true)) copy["bkground"] = cleanName
+                                (copy["item"] as? List<*>)?.forEach {
+                                    val m = it as? MutableMap<String, Any?> ?: return@forEach
+                                    listOf("bg", "hour", "minute", "second").forEach { f ->
+                                        if ((m[f] as? String).equals(key, ignoreCase = true)) m[f] = cleanName
+                                    }
+                                }
+                                nextJson = IwfContainerCodec.stringifyJson(copy)
+                            }
+                        }
+                        onUpdateProject(project.copy(iwfJsonRaw = nextJson, rootImages = nextRoots))
+                        onStatus("Updated $cleanName")
+                        editingRootKey = null
+                    }) {
+                        Text("Apply", color = colors.primary, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { editingRootKey = null }) { Text("Cancel", color = colors.textSecondary) }
+                }
+            )
+        }
+    }
+
+    // Folder recolor dialog (re-bakes actual PNG glyphs so fw 15 shows the new color!)
+    recoloringFolder?.let { folder ->
+        var pri by remember(folder) { mutableIntStateOf(0xFF22D3EE.toInt()) }
+        var sec by remember(folder) { mutableIntStateOf(0xFF10B981.toInt()) }
+        var useGrad by remember(folder) { mutableStateOf(false) }
+        var glow by remember(folder) { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { recoloringFolder = null },
+            containerColor = colors.card,
+            title = { Text("Recolor '$folder'", color = colors.primary, fontSize = 15.sp, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    StudioColorRow("Primary Color", pri) { pri = it }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                        Text("Vertical Gradient", color = colors.textPrimary, fontSize = 12.sp)
+                        Switch(checked = useGrad, onCheckedChange = { useGrad = it })
+                    }
+                    if (useGrad) StudioColorRow("Bottom Color", sec) { sec = it }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                        Text("Neon Glow", color = colors.textPrimary, fontSize = 12.sp)
+                        Switch(checked = glow, onCheckedChange = { glow = it })
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val glyphs = project.subFolderImages[folder]
+                    if (glyphs != null) {
+                        val nextSubs = project.subFolderImages.mapValues { it.value.toMutableMap() }.toMutableMap()
+                        val updated = linkedMapOf<String, ByteArray>()
+                        glyphs.forEach { (stem, png) ->
+                            updated[stem] = WatchFaceAssetStudio.recolorPngBytes(png, pri, if (useGrad) sec else pri, preserveLuminance = true, glow = glow)
+                        }
+                        nextSubs[folder] = updated
+                        onUpdateProject(project.copy(subFolderImages = nextSubs))
+                        onStatus("Re-baked color for '$folder'")
+                    }
+                    recoloringFolder = null
+                }) {
+                    Text("Bake Color", color = colors.primary, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { recoloringFolder = null }) { Text("Cancel", color = colors.textSecondary) }
+            }
+        )
+    }
+}
+
+// -----------------------------------------------------------------------------
+// FONTS TAB: 8 Built-in Fonts + Custom TTF/OTF + Gradient + Glow
+// -----------------------------------------------------------------------------
+
+@Composable
+internal fun EditorFontsTab(
+    project: ImportedWatchProject,
+    selectedWidgetIndex: Int,
+    customTypeface: Typeface?,
+    customFontName: String?,
+    onImportTtf: () -> Unit,
+    onUpdateProject: (ImportedWatchProject) -> Unit,
+    onStatus: (String) -> Unit
+) {
+    val colors = AppTheme.colors
+    var chosenStyle by remember { mutableStateOf(StudioFontStyle.BOLD_SANS) }
+    var useCustomTtf by remember { mutableStateOf(false) }
+    var priColor by remember { mutableIntStateOf(0xFFFFFFFF.toInt()) }
+    var secColor by remember { mutableIntStateOf(0xFF22D3EE.toInt()) }
+    var useGradient by remember { mutableStateOf(true) }
+    var glow by remember { mutableStateOf(false) }
+    var strokeW by remember { mutableFloatStateOf(0f) }
+    var glyphHeight by remember { mutableIntStateOf(46) }
+
+    val parsedRoot = remember(project.iwfJsonRaw) {
+        runCatching { IwfContainerCodec.parseJson(project.iwfJsonRaw) as? Map<*, *> }.getOrNull()
+    }
+    val items = remember(project.iwfJsonRaw) {
+        (parsedRoot?.get("item") as? List<*>)?.mapNotNull { it as? Map<*, *> }.orEmpty()
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        SmartCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("FONT STUDIO (8 BUILT-IN + TTF)", color = colors.primary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                    Text("Bakes crisp RGB565 glyphs for boAt Xtend fw 15", color = colors.textSecondary, fontSize = 10.sp)
+                }
+                OutlinedButton(
+                    onClick = onImportTtf,
+                    border = BorderStroke(1.dp, colors.secondary),
+                    shape = RoundedCornerShape(8.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Icon(Icons.Default.FontDownload, null, tint = colors.secondary, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("TTF/OTF", color = colors.secondary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+            if (customTypeface != null) {
+                Spacer(Modifier.height(6.dp))
+                FilterChip(
+                    selected = useCustomTtf,
+                    onClick = { useCustomTtf = !useCustomTtf },
+                    label = { Text("Use custom font: ${customFontName ?: "imported.ttf"}", fontSize = 10.5.sp, fontFamily = FontFamily.Monospace) }
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+
+            // 2-column visual font cards
+            StudioFontStyle.entries.chunked(2).forEach { rowStyles ->
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    rowStyles.forEach { st ->
+                        val active = !useCustomTtf && chosenStyle == st
+                        val previewBmp = remember(st, priColor, secColor, useGradient, glow) {
+                            WatchFaceAssetStudio.renderFontPreviewBitmap(
+                                style = st,
+                                primaryColor = priColor,
+                                secondaryColor = if (useGradient) secColor else priColor,
+                                glow = glow,
+                                sampleText = "09:43"
+                            )
+                        }
+                        Surface(
+                            color = if (active) colors.primary.copy(alpha = 0.14f) else colors.surface,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(if (active) 1.5.dp else 1.dp, if (active) colors.primary else colors.border),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable {
+                                    useCustomTtf = false
+                                    chosenStyle = st
+                                }
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Image(
+                                    bitmap = previewBmp.asImageBitmap(),
+                                    contentDescription = st.label,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(36.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                )
+                                Text(st.label, color = if (active) colors.primary else colors.textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                                Text(st.subtitle, color = colors.textSecondary, fontSize = 9.sp)
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+        }
+
+        SmartCard {
+            Text("STYLE, GRADIENT & SIZE", color = colors.primary, fontSize = 11.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+            Spacer(Modifier.height(8.dp))
+            StudioColorRow("Top / Primary Color", priColor) { priColor = it }
+            Spacer(Modifier.height(6.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Vertical Gradient", color = colors.textPrimary, fontSize = 12.sp)
+                Switch(checked = useGradient, onCheckedChange = { useGradient = it }, colors = SwitchDefaults.colors(checkedTrackColor = colors.primary))
+            }
+            if (useGradient) {
+                StudioColorRow("Bottom Color", secColor) { secColor = it }
+                Spacer(Modifier.height(6.dp))
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Neon Outer Glow", color = colors.textPrimary, fontSize = 12.sp)
+                Switch(checked = glow, onCheckedChange = { glow = it }, colors = SwitchDefaults.colors(checkedTrackColor = colors.secondary))
+            }
+            Text("Time Digit Height: ${glyphHeight}px", color = colors.textSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+            Slider(
+                value = glyphHeight.toFloat(),
+                onValueChange = { glyphHeight = it.roundToInt() },
+                valueRange = 20f..78f,
+                colors = SliderDefaults.colors(thumbColor = colors.primary, activeTrackColor = colors.primary)
+            )
+            Text("Dark Outline Stroke: ${strokeW.roundToInt()}px", color = colors.textSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+            Slider(
+                value = strokeW,
+                onValueChange = { strokeW = it },
+                valueRange = 0f..5f,
+                colors = SliderDefaults.colors(thumbColor = colors.secondary, activeTrackColor = colors.secondary)
+            )
+
+            Spacer(Modifier.height(6.dp))
+            val tf = if (useCustomTtf) customTypeface else null
+            val sec = if (useGradient) secColor else priColor
+
+            Button(
+                onClick = {
+                    val updated = WatchFaceAssetStudio.applyFontToWidgets(
+                        project = project,
+                        widgetIndices = listOf(selectedWidgetIndex),
+                        style = chosenStyle,
+                        primaryColor = priColor,
+                        secondaryColor = sec,
+                        glyphHeight = glyphHeight,
+                        strokeWidth = strokeW,
+                        glow = glow,
+                        customTypeface = tf
+                    )
+                    onUpdateProject(updated)
+                    onStatus("Applied ${if (useCustomTtf) "Custom TTF" else chosenStyle.label} to widget #$selectedWidgetIndex")
+                },
+                enabled = selectedWidgetIndex in items.indices,
+                colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.background),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Apply to Selected Widget (#$selectedWidgetIndex)", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = {
+                        val timeIdxs = items.mapIndexedNotNull { i, m ->
+                            if (m["type"]?.toString() in setOf("time", "hour", "hourhi", "hourlo", "min", "minhi", "minlo", "second")) i else null
+                        }
+                        val updated = WatchFaceAssetStudio.applyFontToWidgets(
+                            project = project,
+                            widgetIndices = timeIdxs,
+                            style = chosenStyle,
+                            primaryColor = priColor,
+                            secondaryColor = sec,
+                            glyphHeight = glyphHeight,
+                            strokeWidth = strokeW,
+                            glow = glow,
+                            customTypeface = tf
+                        )
+                        onUpdateProject(updated)
+                        onStatus("Applied ${if (useCustomTtf) "Custom TTF" else chosenStyle.label} to ${timeIdxs.size} time widget(s)")
+                    },
+                    border = BorderStroke(1.dp, colors.secondary),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("All Time Digits", color = colors.secondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(
+                    onClick = {
+                        val dataIdxs = items.mapIndexedNotNull { i, m ->
+                            if (m["type"]?.toString() in setOf("date", "day", "week", "month", "year", "step", "heartrate", "calorie", "distance", "battery", "weather", "apm")) i else null
+                        }
+                        val updated = WatchFaceAssetStudio.applyFontToWidgets(
+                            project = project,
+                            widgetIndices = dataIdxs,
+                            style = chosenStyle,
+                            primaryColor = priColor,
+                            secondaryColor = sec,
+                            glyphHeight = glyphHeight,
+                            strokeWidth = strokeW,
+                            glow = glow,
+                            customTypeface = tf
+                        )
+                        onUpdateProject(updated)
+                        onStatus("Applied ${if (useCustomTtf) "Custom TTF" else chosenStyle.label} to ${dataIdxs.size} data widget(s)")
+                    },
+                    border = BorderStroke(1.dp, colors.primary),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("All Data Widgets", color = colors.primary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// ANALOG TAB: 7 Analog Dial Overlays + 7 Hour/Min/Sec Needle Styles
+// -----------------------------------------------------------------------------
+
+@Composable
+internal fun EditorAnalogTab(
+    project: ImportedWatchProject,
+    onUpdateProject: (ImportedWatchProject) -> Unit,
+    onStatus: (String) -> Unit
+) {
+    val colors = AppTheme.colors
+    var dialStyle by remember { mutableStateOf(AnalogDialStyle.MINIMAL_TICKS) }
+    var hourStyle by remember { mutableStateOf(AnalogHandStyle.DAUPHINE) }
+    var minStyle by remember { mutableStateOf(AnalogHandStyle.DAUPHINE) }
+    var secStyle by remember { mutableStateOf(AnalogHandStyle.LOLLIPOP) }
+    var includeSecond by remember { mutableStateOf(true) }
+    var stampOnExistingBg by remember { mutableStateOf(false) }
+
+    var dialColor by remember { mutableIntStateOf(0xFF22D3EE.toInt()) }
+    var hourColor by remember { mutableIntStateOf(0xFFFFFFFF.toInt()) }
+    var minColor by remember { mutableIntStateOf(0xFFFFFFFF.toInt()) }
+    var secColor by remember { mutableIntStateOf(0xFFFB7185.toInt()) }
+    var capColor by remember { mutableIntStateOf(0xFFFFD54F.toInt()) }
+    var bgTop by remember { mutableIntStateOf(0xFF141B2D.toInt()) }
+    var bgBottom by remember { mutableIntStateOf(0xFF05080F.toInt()) }
+
+    var analogPreview by remember { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(dialStyle, hourStyle, minStyle, secStyle, includeSecond, dialColor, hourColor, minColor, secColor, capColor, bgTop, bgBottom) {
+        analogPreview = withContext(Dispatchers.IO) {
+            WatchFaceAssetStudio.renderAnalogPreviewComposite(
+                dialStyle, hourStyle, minStyle, secStyle,
+                dialColor, hourColor, minColor, secColor, capColor,
+                includeSecond, bgTop, bgBottom
+            )
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        SmartCard {
+            Text("ANALOG DIAL & NEEDLE STUDIO", color = colors.primary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+            Spacer(Modifier.height(10.dp))
+            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Box(
+                    modifier = Modifier
+                        .width(174.dp)
+                        .height(203.dp)
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(Color.Black)
+                        .border(2.dp, colors.primary.copy(alpha = 0.65f), RoundedCornerShape(24.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    analogPreview?.let {
+                        Image(bitmap = it.asImageBitmap(), contentDescription = "Analog preview", contentScale = ContentScale.FillBounds, modifier = Modifier.matchParentSize())
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Text("DIAL FACE STYLE (7 STYLES)", color = colors.textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                AnalogDialStyle.entries.forEach { d ->
+                    FilterChip(selected = dialStyle == d, onClick = { dialStyle = d }, label = { Text(d.label, fontSize = 10.sp, fontFamily = FontFamily.Monospace) })
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            StudioColorRow("Dial Accent Color", dialColor) { dialColor = it }
+        }
+
+        SmartCard {
+            Text("HAND / NEEDLE STYLES (7 STYLES)", color = colors.primary, fontSize = 11.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+            Spacer(Modifier.height(6.dp))
+            Text("One-tap matching set:", color = colors.textSecondary, fontSize = 9.5.sp, fontFamily = FontFamily.Monospace)
+            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                AnalogHandStyle.entries.forEach { hs ->
+                    FilterChip(
+                        selected = hourStyle == hs && minStyle == hs,
+                        onClick = { hourStyle = hs; minStyle = hs; secStyle = if (hs == AnalogHandStyle.BATON) AnalogHandStyle.LOLLIPOP else hs },
+                        label = { Text(hs.label, fontSize = 10.sp, fontFamily = FontFamily.Monospace) }
+                    )
+                }
+            }
+            HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 8.dp))
+
+            Text("Hour Hand:", color = colors.textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                AnalogHandStyle.entries.forEach { hs ->
+                    FilterChip(selected = hourStyle == hs, onClick = { hourStyle = hs }, label = { Text(hs.label, fontSize = 9.5.sp) })
+                }
+            }
+            StudioColorRow("Hour Color", hourColor) { hourColor = it }
+
+            Spacer(Modifier.height(8.dp))
+            Text("Minute Hand:", color = colors.textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                AnalogHandStyle.entries.forEach { hs ->
+                    FilterChip(selected = minStyle == hs, onClick = { minStyle = hs }, label = { Text(hs.label, fontSize = 9.5.sp) })
+                }
+            }
+            StudioColorRow("Minute Color", minColor) { minColor = it }
+
+            Spacer(Modifier.height(8.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Include Second Hand", color = colors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Switch(checked = includeSecond, onCheckedChange = { includeSecond = it })
+            }
+            if (includeSecond) {
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    AnalogHandStyle.entries.forEach { hs ->
+                        FilterChip(selected = secStyle == hs, onClick = { secStyle = hs }, label = { Text(hs.label, fontSize = 9.5.sp) })
+                    }
+                }
+                StudioColorRow("Second Color", secColor) { secColor = it }
+            }
+            Spacer(Modifier.height(6.dp))
+            StudioColorRow("Center Hub Cap", capColor) { capColor = it }
+
+            Spacer(Modifier.height(8.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Stamp dial onto existing BG", color = colors.textPrimary, fontSize = 11.5.sp)
+                    Text("Keep Neko/photo artwork under the analog hands", color = colors.textSecondary, fontSize = 9.5.sp)
+                }
+                Switch(checked = stampOnExistingBg, onCheckedChange = { stampOnExistingBg = it })
+            }
+            if (!stampOnExistingBg) {
+                Spacer(Modifier.height(6.dp))
+                StudioColorRow("Dial BG Center", bgTop) { bgTop = it }
+                StudioColorRow("Dial BG Edge", bgBottom) { bgBottom = it }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Button(
+                onClick = {
+                    val updated = WatchFaceAssetStudio.applyAnalogKitToProject(
+                        project = project,
+                        dialStyle = dialStyle,
+                        hourStyle = hourStyle,
+                        minStyle = minStyle,
+                        secStyle = secStyle,
+                        dialColor = dialColor,
+                        hourColor = hourColor,
+                        minColor = minColor,
+                        secColor = secColor,
+                        capColor = capColor,
+                        includeSecond = includeSecond,
+                        stampOnExistingBg = stampOnExistingBg,
+                        bgTop = bgTop,
+                        bgBottom = bgBottom
+                    )
+                    onUpdateProject(updated)
+                    onStatus("Applied ${dialStyle.label} dial + ${hourStyle.label}/${minStyle.label} hands!")
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.background),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Apply Analog Dial & Needles to Face", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
