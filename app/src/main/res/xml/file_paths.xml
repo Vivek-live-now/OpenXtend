@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path name="shared_faces" path="shared_faces/" />
+    <files-path name="face_library" path="face_library/" />
+</paths>

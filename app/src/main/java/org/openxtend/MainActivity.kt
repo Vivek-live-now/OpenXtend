@@ -91,9 +91,10 @@ class MainActivity : ComponentActivity() {
                 }
             }
             syncService?.bleManager?.onVoiceAssistantTriggered = { key, _ ->
-                if (key == 0x01) {
+                // Real boAt Xtend mic start is key=0x02 (0x11 0x02 mSBC); 0x01 arrives as status/stop on fw 15.
+                if (key == 0x02) {
                     runOnUiThread {
-                        Toast.makeText(this@MainActivity, "Watch Microphone active - Speak now", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this@MainActivity, "Listening on watch mic — Speak now", Toast.LENGTH_SHORT).show()
                     }
                 }
             }

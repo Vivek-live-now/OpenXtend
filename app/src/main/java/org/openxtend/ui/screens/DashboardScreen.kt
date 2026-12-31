@@ -15,10 +15,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import android.content.Intent
+import org.openxtend.data.HealthHistoryRepository
 import org.openxtend.model.ConnectionStatus
 import org.openxtend.model.WatchInfo
 import org.openxtend.ui.components.AnimatedMetricRing
@@ -49,6 +57,21 @@ fun DashboardScreen(
     onStopFindWatch: () -> Unit = {}
 ) {
     val colors = AppTheme.colors
+    val context = LocalContext.current
+    val historyRepo = remember { HealthHistoryRepository(context) }
+    var todaySnap by remember { mutableStateOf(historyRepo.getToday()) }
+    var recentDays by remember { mutableStateOf(historyRepo.getRecentDays(7)) }
+    var workouts by remember { mutableStateOf(historyRepo.loadWorkouts()) }
+    var profile by remember { mutableStateOf(historyRepo.loadProfile()) }
+    var showWorkouts by remember { mutableStateOf(false) }
+    var showProfile by remember { mutableStateOf(false) }
+
+    LaunchedEffect(watchInfo.liveSteps, watchInfo.liveHeartRate, watchInfo.liveSpo2, watchInfo.liveStress, watchInfo.sleepMinutes) {
+        historyRepo.recordLiveTelemetry(watchInfo)
+        todaySnap = historyRepo.getToday()
+        recentDays = historyRepo.getRecentDays(7)
+    }
+
     val isConnected = connectionStatus == ConnectionStatus.CONNECTED
     val isScanning = connectionStatus == ConnectionStatus.SCANNING
     val isConnecting = connectionStatus == ConnectionStatus.CONNECTING
@@ -97,6 +120,32 @@ fun DashboardScreen(
                     ConnectionStatus.DISCONNECTED -> Triple(colors.red, "OFFLINE", false)
                 }
                 FluidStatusBadge(label = text, accent = chipColor, pulse = pulse)
+            }
+        }
+
+        // Quick boAt Wave Hub Row: Workouts • Profile & Badges
+        item {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(
+                    onClick = { showWorkouts = true },
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, colors.secondary.copy(alpha = 0.6f)),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.DirectionsRun, null, tint = colors.secondary, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Workouts (${workouts.size})", color = colors.secondary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(
+                    onClick = { showProfile = true },
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.6f)),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.EmojiEvents, null, tint = colors.amber, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Profile & Badges", color = colors.amber, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                }
             }
         }
 
@@ -555,6 +604,34 @@ fun DashboardScreen(
             }
         }
 
+        // boAt Wave Health History: Concentric Rings + 24h Bars + Sparklines + 7-Day Trend
+        item {
+            ConcentricActivityRingsCard(
+                calories = maxOf(watchInfo.liveCalories, todaySnap.calories),
+                calorieGoal = profile.calorieGoal,
+                activeMin = todaySnap.activeMinutes,
+                activeMinGoal = profile.activeMinGoal,
+                standHours = todaySnap.standHours,
+                standGoal = profile.standHourGoal
+            )
+        }
+        item {
+            HourlyStepsChartCard(
+                today = todaySnap,
+                distanceMeters = maxOf(watchInfo.liveDistanceMeters, todaySnap.distanceMeters)
+            )
+        }
+        item {
+            HealthMetricSparkCards(
+                today = todaySnap,
+                lastWorkout = workouts.firstOrNull(),
+                onOpenWorkouts = { showWorkouts = true }
+            )
+        }
+        item {
+            SevenDayStepsChartCard(days = recentDays, stepGoal = stepGoal)
+        }
+
         // Theme Studio Selector Strip
         item {
             SmartCard {
@@ -585,6 +662,41 @@ fun DashboardScreen(
                 )
             }
         }
+    }
+
+    if (showWorkouts) {
+        TrainingTrackerDialog(
+            workouts = workouts,
+            onSaveWorkout = { w ->
+                historyRepo.saveWorkout(w)
+                workouts = historyRepo.loadWorkouts()
+            },
+            onDismiss = { showWorkouts = false }
+        )
+    }
+
+    if (showProfile) {
+        val badges = remember(workouts, recentDays, stepGoal) { historyRepo.computeBadges(stepGoal) }
+        val streak = remember(recentDays) { historyRepo.computeStepStreak(historyRepo.getRecentDays(21)) }
+        val report = remember(workouts, recentDays, profile) { historyRepo.buildHealthReportText(stepGoal) }
+        ProfileAndBadgesDialog(
+            profile = profile,
+            badges = badges,
+            streakDays = streak,
+            reportText = report,
+            onSaveProfile = { p ->
+                historyRepo.saveProfile(p)
+                profile = p
+            },
+            onShareReport = {
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, report)
+                }
+                context.startActivity(Intent.createChooser(intent, "Share Health Report"))
+            },
+            onDismiss = { showProfile = false }
+        )
     }
 }
 

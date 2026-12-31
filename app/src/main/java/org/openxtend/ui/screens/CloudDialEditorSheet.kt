@@ -44,6 +44,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
@@ -56,6 +57,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Redo
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
@@ -103,6 +105,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.openxtend.data.WatchFaceLibraryRepository
 import org.openxtend.ui.components.SmartCard
 import org.openxtend.ui.theme.AppTheme
 import org.openxtend.watchface.ImportedWatchProject
@@ -158,10 +161,17 @@ fun CloudDialEditorDialog(
     var showRenameDialog by remember { mutableStateOf(false) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
 
-    // Canvas UX options
+    // Canvas UX options (auto-lock full-screen watch/time layers to avoid accidental X=-2 drags!)
     var showGrid by remember { mutableStateOf(false) }
     var snapToCenter by remember { mutableStateOf(true) }
-    var lockedIndices by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var lockedIndices by remember {
+        val root = runCatching { IwfContainerCodec.parseJson(initialProject.iwfJsonRaw) as? Map<*, *> }.getOrNull()
+        val list = (root?.get("item") as? List<*>)?.mapNotNull { it as? Map<*, *> }.orEmpty()
+        mutableStateOf(
+            list.mapIndexedNotNull { i, m -> if (m["widget"]?.toString() == "watch") i else null }.toSet()
+        )
+    }
+    var pendingCropBitmap by remember { mutableStateOf<Triple<Bitmap, String, Boolean>?>(null) } // bmp, key, isAddNew
     var simLiveTick by remember { mutableStateOf(false) }
     var colorGlowOnBake by remember { mutableStateOf(false) }
     var useBakeGradient by remember { mutableStateOf(false) }
@@ -252,70 +262,64 @@ fun CloudDialEditorDialog(
                     } else {
                         context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
                     } ?: throw IllegalStateException("Cannot decode selected image")
-
-                    val png = if (target?.second == true) {
-                        WatchFaceAssetStudio.cropResizeToPng(decoded, 240, 280)
-                    } else if (addNew) {
-                        val maxDim = maxOf(decoded.width, decoded.height)
-                        val scale = if (maxDim > 240) 240f / maxDim else 1f
-                        val sw = (decoded.width * scale).roundToInt().coerceAtLeast(8)
-                        val sh = (decoded.height * scale).roundToInt().coerceAtLeast(8)
-                        val scaled = if (scale < 1f) Bitmap.createScaledBitmap(decoded, sw, sh, true) else decoded
-                        val bytes = WatchFaceAssetStudio.bitmapToPng(scaled)
-                        if (scaled !== decoded) scaled.recycle()
-                        bytes
-                    } else {
-                        val existing = target?.first?.let { project.rootImages[it] }?.let { WatchFaceAssetStudio.decodePng(it) }
-                        val tw = existing?.width ?: decoded.width.coerceAtMost(240)
-                        val th = existing?.height ?: decoded.height.coerceAtMost(280)
-                        existing?.recycle()
-                        WatchFaceAssetStudio.cropResizeToPng(decoded, tw, th)
-                    }
-                    decoded.recycle()
-                    png
+                    decoded
                 }
             }
             result.fold(
-                onSuccess = { pngBytes ->
-                    val nextRoots = project.rootImages.toMutableMap()
-                    if (addNew) {
-                        var n = 1
-                        var candidate = "sticker_$n.png"
-                        while (nextRoots.containsKey(candidate)) {
-                            n++
-                            candidate = "sticker_$n.png"
+                onSuccess = { decoded ->
+                    val key = target?.first ?: "bg.png"
+                    if (target?.second == true) {
+                        // Open interactive Pan/Pinch-to-Zoom Image Adjuster & Cropper for 240x280 BG!
+                        pendingCropBitmap = Triple(decoded, key, false)
+                    } else {
+                        val pngBytes = withContext(Dispatchers.IO) {
+                            val maxDim = maxOf(decoded.width, decoded.height)
+                            val scale = if (addNew && maxDim > 240) 240f / maxDim else 1f
+                            val sw = (decoded.width * scale).roundToInt().coerceAtLeast(8)
+                            val sh = (decoded.height * scale).roundToInt().coerceAtLeast(8)
+                            val scaled = if (scale < 1f) Bitmap.createScaledBitmap(decoded, sw, sh, true) else decoded
+                            val bytes = if (addNew) WatchFaceAssetStudio.bitmapToPng(scaled) else {
+                                val existing = project.rootImages[key]?.let { WatchFaceAssetStudio.decodePng(it) }
+                                val tw = existing?.width ?: sw.coerceAtMost(240)
+                                val th = existing?.height ?: sh.coerceAtMost(280)
+                                existing?.recycle()
+                                WatchFaceAssetStudio.cropResizeToPng(decoded, tw, th)
+                            }
+                            if (scaled !== decoded) scaled.recycle()
+                            decoded.recycle()
+                            bytes
                         }
-                        nextRoots[candidate] = pngBytes
-                        // Also add an icon widget so the user sees it immediately on the face!
-                        @Suppress("UNCHECKED_CAST")
-                        val root = runCatching { IwfContainerCodec.parseJson(project.iwfJsonRaw) as? LinkedHashMap<String, Any?> }.getOrNull()
-                        val nextJson = if (root != null) {
+                        val nextRoots = project.rootImages.toMutableMap()
+                        if (addNew) {
+                            var n = 1
+                            var candidate = "sticker_$n.png"
+                            while (nextRoots.containsKey(candidate)) { n++; candidate = "sticker_$n.png" }
+                            nextRoots[candidate] = pngBytes
                             @Suppress("UNCHECKED_CAST")
-                            val list = (root["item"] as? MutableList<Any?>) ?: mutableListOf<Any?>().also { root["item"] = it }
-                            val b = WatchFaceAssetStudio.decodePng(pngBytes)
-                            val iw = (b?.width ?: 64).coerceAtMost(240)
-                            val ih = (b?.height ?: 64).coerceAtMost(280)
-                            b?.recycle()
-                            list.add(
-                                linkedMapOf<String, Any?>(
-                                    "widget" to "custom",
-                                    "type" to "icon",
-                                    "bg" to candidate,
-                                    "x" to (240 - iw) / 2,
-                                    "y" to (280 - ih) / 2,
-                                    "w" to iw,
-                                    "h" to ih
+                            val root = runCatching { IwfContainerCodec.parseJson(project.iwfJsonRaw) as? LinkedHashMap<String, Any?> }.getOrNull()
+                            val nextJson = if (root != null) {
+                                @Suppress("UNCHECKED_CAST")
+                                val list = (root["item"] as? MutableList<Any?>) ?: mutableListOf<Any?>().also { root["item"] = it }
+                                val b = WatchFaceAssetStudio.decodePng(pngBytes)
+                                val iw = (b?.width ?: 64).coerceAtMost(240)
+                                val ih = (b?.height ?: 64).coerceAtMost(280)
+                                b?.recycle()
+                                list.add(
+                                    linkedMapOf<String, Any?>(
+                                        "widget" to "custom", "type" to "icon", "bg" to candidate,
+                                        "x" to (240 - iw) / 2, "y" to (280 - ih) / 2, "w" to iw, "h" to ih
+                                    )
                                 )
-                            )
-                            selectedIdx = list.lastIndex
-                            IwfContainerCodec.stringifyJson(root)
-                        } else project.iwfJsonRaw
-                        pushProject(project.copy(iwfJsonRaw = nextJson, rootImages = nextRoots))
-                        showToastStatus("Added $candidate as root image & icon layer!")
-                    } else if (target != null) {
-                        nextRoots[target.first] = pngBytes
-                        pushProject(project.copy(rootImages = nextRoots))
-                        showToastStatus("Replaced ${target.first}!")
+                                selectedIdx = list.lastIndex
+                                IwfContainerCodec.stringifyJson(root)
+                            } else project.iwfJsonRaw
+                            pushProject(project.copy(iwfJsonRaw = nextJson, rootImages = nextRoots))
+                            showToastStatus("Added $candidate as root image & icon layer!")
+                        } else {
+                            nextRoots[key] = pngBytes
+                            pushProject(project.copy(rootImages = nextRoots))
+                            showToastStatus("Replaced $key!")
+                        }
                     }
                 },
                 onFailure = { err -> showToastStatus("Image import failed: ${err.message}") }
@@ -444,6 +448,35 @@ fun CloudDialEditorDialog(
                             fontFamily = FontFamily.Monospace,
                             maxLines = 1
                         )
+                    }
+                    IconButton(
+                        onClick = {
+                            scope.launch {
+                                val entry = withContext(Dispatchers.IO) {
+                                    WatchFaceLibraryRepository(context).saveFace(project, previewBitmap)
+                                }
+                                showToastStatus("Saved '${entry.name}' to Face Library!")
+                            }
+                        },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(Icons.Default.BookmarkAdd, contentDescription = "Save to Library", tint = colors.secondary, modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(
+                        onClick = {
+                            val bmp = previewBitmap ?: return@IconButton
+                            scope.launch {
+                                runCatching {
+                                    val png = withContext(Dispatchers.IO) {
+                                        WatchFaceLibraryRepository.renderBezelMockupPng(bmp, project.projectName)
+                                    }
+                                    WatchFaceLibraryRepository.shareFile(context, "${project.projectName}_mockup.png", png, "image/png")
+                                }.onFailure { showToastStatus("Share failed: ${it.message}") }
+                            }
+                        },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(Icons.Default.Share, contentDescription = "Share Mockup", tint = colors.primary, modifier = Modifier.size(18.dp))
                     }
                     IconButton(
                         enabled = undoStack.isNotEmpty(),
@@ -1377,6 +1410,34 @@ fun CloudDialEditorDialog(
                 }
             }
         }
+    }
+
+    pendingCropBitmap?.let { (srcBmp, targetKey, _) ->
+        ImageCropAdjustDialog(
+            sourceBitmap = srcBmp,
+            targetWidth = 240,
+            targetHeight = 280,
+            title = "CROP & ADJUST $targetKey",
+            onDismiss = {
+                pendingCropBitmap = null
+                srcBmp.recycle()
+            },
+            onApply = { croppedBmp ->
+                pendingCropBitmap = null
+                scope.launch {
+                    val png = withContext(Dispatchers.IO) {
+                        WatchFaceAssetStudio.bitmapToPng(croppedBmp).also {
+                            croppedBmp.recycle()
+                            srcBmp.recycle()
+                        }
+                    }
+                    val nextRoots = project.rootImages.toMutableMap()
+                    nextRoots[targetKey] = png
+                    pushProject(project.copy(rootImages = nextRoots))
+                    showToastStatus("Cropped & applied $targetKey!")
+                }
+            }
+        )
     }
 
     if (showRenameDialog) {

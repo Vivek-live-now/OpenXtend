@@ -1982,6 +1982,9 @@ class IdoBleManager(private val context: Context) {
             .joinToString(" ")
             .trim()
             .ifEmpty { replyText.trim() }
+            .let { raw ->
+                if (raw.length <= 220) raw else raw.take(217).substringBeforeLast(' ', raw.take(217)) + "..."
+            }
 
         val sendNative = useNativeV3 || (forceNative && !useBannerFallback)
         if (sendNative) {
@@ -1994,35 +1997,46 @@ class IdoBleManager(private val context: Context) {
                     flagIsContinue = flagIsContinue
                 )
                 val chunks = IdoV3Protocol.splitFrameForTx(frame, negotiatedMtu, f0TxMaxBytes)
-                val deferred = CompletableDeferred<VoiceReplyTxtResult?>()
-                pendingVoiceReplyAck = deferred
-                try {
-                    var allSent = true
-                    for ((idx, chunk) in chunks.withIndex()) {
-                        if (_connectionStatus.value != ConnectionStatus.CONNECTED) {
-                            allSent = false
+                var gotAck = false
+                for (attempt in 0..1) {
+                    val deferred = CompletableDeferred<VoiceReplyTxtResult?>()
+                    pendingVoiceReplyAck = deferred
+                    try {
+                        var allSent = true
+                        for ((idx, chunk) in chunks.withIndex()) {
+                            if (_connectionStatus.value != ConnectionStatus.CONNECTED) {
+                                allSent = false
+                                break
+                            }
+                            if (!writeNormalSuspended(chunk, timeoutMs = 2500L)) {
+                                allSent = false
+                                break
+                            }
+                            if (idx < chunks.lastIndex) delay(15)
+                        }
+                        if (!allSent) {
+                            if (attempt == 1) {
+                                _audioDebugState.value = _audioDebugState.value.copy(
+                                    lastStatusNote = "Failed sending V3 0x0016 (${chunks.size} chunk(s))"
+                                )
+                            }
+                            continue
+                        }
+                        val ack = withTimeoutOrNull(3000L) { deferred.await() }
+                        if (ack != null) {
+                            gotAck = true
+                            _watchInfo.value = _watchInfo.value.copy(lastSyncStatus = "Alexa: Replied on Watch")
                             break
                         }
-                        if (!writeNormalSuspended(chunk, timeoutMs = 2500L)) {
-                            allSent = false
-                            break
-                        }
-                        if (idx < chunks.lastIndex) delay(15)
+                    } finally {
+                        if (pendingVoiceReplyAck === deferred) pendingVoiceReplyAck = null
                     }
-                    if (!allSent) {
-                        _audioDebugState.value = _audioDebugState.value.copy(
-                            lastStatusNote = "Failed sending V3 0x0016 (${chunks.size} chunk(s))"
-                        )
-                        return@launch
-                    }
-                    val ack = withTimeoutOrNull(3000L) { deferred.await() }
-                    if (ack == null && pendingVoiceReplyAck === deferred) {
-                        _audioDebugState.value = _audioDebugState.value.copy(
-                            lastStatusNote = "Sent V3 0x0016 (${chunks.size} pkt, ${frame.size} B) — no ACK (timeout)"
-                        )
-                    }
-                } finally {
-                    if (pendingVoiceReplyAck === deferred) pendingVoiceReplyAck = null
+                    if (attempt == 0) delay(250L)
+                }
+                if (!gotAck) {
+                    _audioDebugState.value = _audioDebugState.value.copy(
+                        lastStatusNote = "Sent V3 0x0016 (${chunks.size} pkt, ${frame.size} B) — retried once, no ACK"
+                    )
                 }
             }
         }

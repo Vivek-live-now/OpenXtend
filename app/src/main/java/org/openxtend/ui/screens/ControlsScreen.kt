@@ -12,11 +12,15 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.content.Intent
+import org.openxtend.data.HealthHistoryRepository
+import org.openxtend.data.WatchFaceLibraryRepository
 import org.openxtend.model.WatchSettings
 import org.openxtend.ui.components.ThemeSelectorStrip
 import org.openxtend.ui.theme.*
@@ -77,6 +81,11 @@ fun ControlsScreen(
     onShutdownWatch: () -> Unit = {},
     onFactoryResetWatch: () -> Unit = {}
 ) {
+    val context = LocalContext.current
+    val historyRepo = remember { HealthHistoryRepository(context) }
+    var extras by remember { mutableStateOf(historyRepo.loadExtras()) }
+    var shortcuts by remember { mutableStateOf(historyRepo.loadShortcuts()) }
+    var showShortcutsDialog by remember { mutableStateOf(false) }
     var showRebootDialog by remember { mutableStateOf(false) }
     var showShutdownDialog by remember { mutableStateOf(false) }
     var showFactoryResetDialog by remember { mutableStateOf(false) }
@@ -627,9 +636,135 @@ fun ControlsScreen(
             }
         }
 
+        // 7. Ultimate boAt Wave Extras (Shortcuts, Auto-Brightness, Sports, Language, Backup)
+        item {
+            SectionCard(title = "SHORTCUTS, SPORTS & DEVICE EXTRAS") {
+                OutlinedButton(
+                    onClick = { showShortcutsDialog = true },
+                    border = BorderStroke(1.dp, AppTheme.colors.primary.copy(alpha = 0.7f)),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.ViewAgenda, null, tint = AppTheme.colors.primary, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Watch Shortcuts Order (${shortcuts.count { it.visible }} shown)", color = AppTheme.colors.primary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+                SectionDivider()
+                ControlSwitchRow(
+                    icon = Icons.Default.BrightnessAuto,
+                    title = "Auto Screen Brightness",
+                    subtitle = "Saved locally (fw 15 sync pending)",
+                    checked = extras.autoBrightnessEnabled,
+                    enabled = true,
+                    onCheckedChange = { v -> extras = extras.copy(autoBrightnessEnabled = v).also(historyRepo::saveExtras) }
+                )
+                Spacer(Modifier.height(8.dp))
+                OptionChipRow(
+                    options = listOf(1, 2, 3, 4, 5),
+                    selected = extras.brightnessLevel,
+                    labelFor = { "L$it" },
+                    enabled = true,
+                    onSelect = { lvl ->
+                        extras = extras.copy(brightnessLevel = lvl).also(historyRepo::saveExtras)
+                        if (isConnected) onChangeBrightness(lvl * 20)
+                    }
+                )
+                SectionDivider()
+                ControlSwitchRow(
+                    icon = Icons.Default.FavoriteBorder,
+                    title = "HR High Alert (${extras.hrWarningThresholdBpm} bpm)",
+                    subtitle = "Local phone alert (0x03 0x30 watch cmd blocked for safety)",
+                    checked = extras.hrWarningEnabled,
+                    enabled = true,
+                    onCheckedChange = { v -> extras = extras.copy(hrWarningEnabled = v).also(historyRepo::saveExtras) }
+                )
+                Slider(
+                    value = extras.hrWarningThresholdBpm.toFloat(),
+                    onValueChange = { bpm -> extras = extras.copy(hrWarningThresholdBpm = bpm.roundToInt()) },
+                    onValueChangeFinished = { historyRepo.saveExtras(extras) },
+                    valueRange = 110f..200f,
+                    enabled = extras.hrWarningEnabled
+                )
+                SectionDivider()
+                ControlSwitchRow(
+                    icon = Icons.Default.DirectionsRun,
+                    title = "Auto Sports Recognition",
+                    subtitle = "Saved locally • Default: ${extras.trainingType}",
+                    checked = extras.autoSportsEnabled,
+                    enabled = true,
+                    onCheckedChange = { v -> extras = extras.copy(autoSportsEnabled = v).also(historyRepo::saveExtras) }
+                )
+                SectionDivider()
+                Text("Device Language (local preference)", color = AppTheme.colors.textSecondary, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                Spacer(Modifier.height(6.dp))
+                OptionChipRow(
+                    options = listOf("English", "Hindi", "Spanish"),
+                    selected = extras.deviceLanguage,
+                    labelFor = { it },
+                    enabled = true,
+                    onSelect = { lang -> extras = extras.copy(deviceLanguage = lang).also(historyRepo::saveExtras) }
+                )
+                SectionDivider()
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            val json = historyRepo.exportBackupJson()
+                            WatchFaceLibraryRepository.shareFile(
+                                context,
+                                "openxtend_backup.json",
+                                json.toByteArray(),
+                                "application/json"
+                            )
+                        },
+                        border = BorderStroke(1.dp, AppTheme.colors.secondary),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.Backup, null, tint = AppTheme.colors.secondary, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Backup JSON", color = AppTheme.colors.secondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, historyRepo.buildHealthReportText(stepGoal))
+                            }
+                            context.startActivity(Intent.createChooser(intent, "Share Health Report"))
+                        },
+                        border = BorderStroke(1.dp, AppTheme.colors.primary),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.Share, null, tint = AppTheme.colors.primary, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Health Report", color = AppTheme.colors.primary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "OpenXtend v3.0.0 Ultimate Edition • 100% Local & Open Source",
+                    color = AppTheme.colors.textSecondary,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+        }
+
         item {
             Spacer(modifier = Modifier.height(8.dp))
         }
+    }
+
+    if (showShortcutsDialog) {
+        ShortcutsReorderDialog(
+            initial = shortcuts,
+            onSave = { next ->
+                shortcuts = next
+                historyRepo.saveShortcuts(next)
+            },
+            onDismiss = { showShortcutsDialog = false }
+        )
     }
 
     if (showRebootDialog) {

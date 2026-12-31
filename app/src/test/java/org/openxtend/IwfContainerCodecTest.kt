@@ -317,5 +317,7 @@ class IwfContainerCodecTest {
         assertFalse(pruned.subFolderImages.containsKey("orphan_font_1"))
         assertFalse(pruned.rootImages.containsKey("unused_old.png"))
         assertTrue(IwfContainerCodec.estimateCompiledLzBytes(pruned, true) > 0)
+        assertEquals(8, StudioTemplates.TEMPLATES.size)
+        assertEquals(8, org.openxtend.data.HealthHistoryRepository.DEFAULT_SHORTCUTS.size)
     }
 }

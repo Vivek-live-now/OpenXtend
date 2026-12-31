@@ -45,6 +45,9 @@ import org.openxtend.ble.BulkTransferState
 import org.openxtend.ble.IdoBulkTransferManager
 import org.openxtend.ble.TransferState
 import org.openxtend.ble.WatchDialEntry
+import org.openxtend.data.HealthHistoryRepository
+import org.openxtend.data.SavedFaceEntry
+import org.openxtend.data.WatchFaceLibraryRepository
 import org.openxtend.ui.components.CollapsibleSmartSection
 import org.openxtend.ui.components.FluidStatusBadge
 import org.openxtend.ui.theme.*
@@ -125,7 +128,11 @@ fun WatchFaceScreen(
     var adaptImportedToId206 by remember { mutableStateOf(true) }
     var importedPreviewBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var customPhotoBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var pendingMainPhotoCrop by remember { mutableStateOf<Bitmap?>(null) }
     var showFinalProjectOnHero by remember { mutableStateOf(true) }
+    val faceLibrary = remember { WatchFaceLibraryRepository(context) }
+    val historyRepo = remember { HealthHistoryRepository(context) }
+    var savedFaces by remember { mutableStateOf(faceLibrary.listFaces()) }
 
     LaunchedEffect(installedDials) {
         if (installedDials.isNotEmpty() && installedDials.none { it.name == selectedTargetSlot }) {
@@ -211,8 +218,8 @@ fun WatchFaceScreen(
         scope.launch {
             isWorking = true
             try {
-                val cropped = withContext(Dispatchers.IO) {
-                    val decoded = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val decoded = withContext(Dispatchers.IO) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                         val src = ImageDecoder.createSource(context.contentResolver, uri)
                         ImageDecoder.decodeBitmap(src) { decoder, _, _ ->
                             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
@@ -221,19 +228,8 @@ fun WatchFaceScreen(
                     } else {
                         context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
                     } ?: throw IllegalStateException("Unable to decode image")
-                    NativeIwfBuilder.cropPhotoTo240x280(decoded)
                 }
-                customPhotoBitmap = cropped
-                if (config.style == WatchFaceStyle.ANALOG_CLASSIC) {
-                    actionMessage = "Photo applied as Analog Classic background (240×280)!" to false
-                } else {
-                    if (config.style != WatchFaceStyle.PHOTO_WALLPAPER) {
-                        val photoPreset = presets.firstOrNull { it.style == WatchFaceStyle.PHOTO_WALLPAPER }
-                        config = photoPreset ?: config.copy(style = WatchFaceStyle.PHOTO_WALLPAPER)
-                    }
-                    probeNameMode = 5 // auto-select wallpaper.z (3rd slot)
-                    actionMessage = "Photo cropped to 240×280 for wallpaper.z (3rd slot)!" to false
-                }
+                pendingMainPhotoCrop = decoded
             } catch (e: Exception) {
                 actionMessage = "Photo load failed: ${e.message}" to true
             } finally {
@@ -1008,6 +1004,153 @@ fun WatchFaceScreen(
                                 fontFamily = FontFamily.Monospace,
                                 maxLines = 1
                             )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 8 Additional Editable Cloud-Dial Templates (16 total presets!)
+        SectionCard(title = "ULTIMATE TEMPLATES (+8 • TAP TO EDIT)") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                StudioTemplates.TEMPLATES.forEach { tmpl ->
+                    val accent = parseComposeColor(tmpl.accentHex, AppTheme.colors.primary)
+                    Surface(
+                        color = AppTheme.colors.surface,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, accent.copy(alpha = 0.65f)),
+                        modifier = Modifier
+                            .width(138.dp)
+                            .clickable {
+                                scope.launch {
+                                    isWorking = true
+                                    val built = withContext(Dispatchers.IO) {
+                                        StudioTemplates.buildTemplateProject(tmpl.id, customPhotoBitmap)
+                                    }
+                                    isWorking = false
+                                    importedProject = built
+                                    showFinalProjectOnHero = true
+                                    editorProject = built
+                                    historyRepo.incrementFacesDesigned()
+                                    actionMessage = "Opened '${tmpl.name}' in Ultimate Editor!" to false
+                                }
+                            }
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Box(modifier = Modifier.size(9.dp).clip(CircleShape).background(accent))
+                                Text(tmpl.name, color = AppTheme.colors.textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Text(tmpl.subtitle, color = AppTheme.colors.textSecondary, fontSize = 9.5.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Saved Watch Faces Library
+        if (savedFaces.isNotEmpty() || importedProject != null) {
+            SectionCard(title = "SAVED FACES LIBRARY (${savedFaces.size})") {
+                importedProject?.let { proj ->
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    val entry = withContext(Dispatchers.IO) {
+                                        faceLibrary.saveFace(proj, importedPreviewBitmap)
+                                    }
+                                    savedFaces = faceLibrary.listFaces()
+                                    historyRepo.incrementFacesDesigned()
+                                    actionMessage = "Saved '${entry.name}' to local Face Library!" to false
+                                }
+                            },
+                            border = BorderStroke(1.dp, AppTheme.colors.secondary),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.BookmarkAdd, null, tint = AppTheme.colors.secondary, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("Save Current", color = AppTheme.colors.secondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val bmp = importedPreviewBitmap ?: return@OutlinedButton
+                                scope.launch {
+                                    val png = withContext(Dispatchers.IO) {
+                                        WatchFaceLibraryRepository.renderBezelMockupPng(bmp, proj.projectName)
+                                    }
+                                    WatchFaceLibraryRepository.shareFile(context, "${proj.projectName}_mockup.png", png, "image/png")
+                                }
+                            },
+                            border = BorderStroke(1.dp, AppTheme.colors.primary),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.Share, null, tint = AppTheme.colors.primary, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("Share Mockup", color = AppTheme.colors.primary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    if (savedFaces.isNotEmpty()) Spacer(Modifier.height(8.dp))
+                }
+                if (savedFaces.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        savedFaces.forEach { entry ->
+                            val thumb = remember(entry.thumbPath) {
+                                runCatching { BitmapFactory.decodeFile(entry.thumbPath) }.getOrNull()
+                            }
+                            Surface(
+                                color = AppTheme.colors.surface,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, AppTheme.colors.border),
+                                modifier = Modifier.width(104.dp).clickable {
+                                    scope.launch {
+                                        val loaded = withContext(Dispatchers.IO) { faceLibrary.loadProject(entry) }
+                                        if (loaded != null) {
+                                            importedProject = loaded
+                                            showFinalProjectOnHero = true
+                                            actionMessage = "Loaded '${entry.name}' from Library!" to false
+                                        }
+                                    }
+                                }
+                            ) {
+                                Column(modifier = Modifier.padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    thumb?.let {
+                                        Image(bitmap = it.asImageBitmap(), contentDescription = entry.name, modifier = Modifier.width(72.dp).height(84.dp).clip(RoundedCornerShape(8.dp)))
+                                    }
+                                    Text(entry.name, color = AppTheme.colors.textPrimary, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        TextButton(
+                                            onClick = {
+                                                scope.launch {
+                                                    val loaded = withContext(Dispatchers.IO) { faceLibrary.loadProject(entry) }
+                                                    if (loaded != null) {
+                                                        importedProject = loaded
+                                                        showFinalProjectOnHero = true
+                                                        editorProject = loaded
+                                                    }
+                                                }
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                                        ) { Text("Edit", color = AppTheme.colors.primary, fontSize = 9.5.sp) }
+                                        TextButton(
+                                            onClick = {
+                                                faceLibrary.deleteFace(entry.id)
+                                                savedFaces = faceLibrary.listFaces()
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                                        ) { Text("Del", color = AppTheme.colors.red, fontSize = 9.5.sp) }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -2207,6 +2350,34 @@ fun WatchFaceScreen(
             )
         }
     }
+    pendingMainPhotoCrop?.let { srcBmp ->
+        ImageCropAdjustDialog(
+            sourceBitmap = srcBmp,
+            targetWidth = 240,
+            targetHeight = 280,
+            title = if (config.style == WatchFaceStyle.ANALOG_CLASSIC) "ANALOG PHOTO BG" else "CROP WATCH PHOTO",
+            onDismiss = {
+                pendingMainPhotoCrop = null
+                srcBmp.recycle()
+            },
+            onApply = { cropped ->
+                pendingMainPhotoCrop = null
+                srcBmp.recycle()
+                customPhotoBitmap = cropped
+                if (config.style == WatchFaceStyle.ANALOG_CLASSIC) {
+                    actionMessage = "Cropped photo applied as Analog Classic background!" to false
+                } else {
+                    if (config.style != WatchFaceStyle.PHOTO_WALLPAPER) {
+                        val photoPreset = presets.firstOrNull { it.style == WatchFaceStyle.PHOTO_WALLPAPER }
+                        config = photoPreset ?: config.copy(style = WatchFaceStyle.PHOTO_WALLPAPER)
+                    }
+                    probeNameMode = 5 // auto-select wallpaper.z (3rd slot)
+                    actionMessage = "Photo cropped & adjusted to 240×280 for wallpaper.z (3rd slot)!" to false
+                }
+            }
+        )
+    }
+
     editorProject?.let { editing ->
         CloudDialEditorDialog(
             initialProject = editing,

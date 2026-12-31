@@ -1073,12 +1073,12 @@ object IwfContainerCodec {
         adaptToId206: Boolean = true
     ): Int {
         val optimized = WatchFaceAssetStudio.pruneUnusedAssets(project)
-        val rawRootBytes = optimized.rootImages.values.sumOf { it.size * 3 }
+        val rawRootBytes = optimized.rootImages.values.sumOf { it.size * 2 }
         val rawSubBytes = optimized.subFolderImages.values.sumOf { m -> m.values.sumOf { it.size * 2 } }
-        val overhead = 24_000 // preview + JSON + TOC
+        val overhead = 20_000 // preview + JSON + TOC
         val rawEst = (rawRootBytes + rawSubBytes + overhead).coerceAtLeast(18_000)
-        // FastLZ RGB565 typically achieves ~35-50% size on ID206 faces
-        return (rawEst * 0.45f).roundToInt()
+        // Calibrated against live fw 15 hybrid Neon+Pixel compile (177,724 B actual)
+        return (rawEst * 0.28f).roundToInt()
     }
 
     fun compileProjectToNativeIwf(
