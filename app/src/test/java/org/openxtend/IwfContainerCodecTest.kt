@@ -213,8 +213,8 @@ class IwfContainerCodecTest {
 
         // 5. Full Cloud-Dial-Studio 29-widget catalog
         assertEquals(29, IwfContainerCodec.CLOUD_DIAL_WIDGETS.size)
-        assertTrue(IwfContainerCodec.CLOUD_DIAL_WIDGETS.any { it.type == "meter" })
-        assertTrue(IwfContainerCodec.CLOUD_DIAL_WIDGETS.any { it.type == "shortcut" })
+        assertTrue(IwfContainerCodec.CLOUD_DIAL_WIDGETS.any { it.key == "meter" })
+        assertTrue(IwfContainerCodec.CLOUD_DIAL_WIDGETS.any { it.key == "shortcut" })
 
         // 6. iwfVersion=2 rewrite (matching witch2.iwf.lz)
         val rawJson = """{"version":1,"clouddialversion":3,"preview":"preview.png","name":"t","bkground":"bg.png","item":[{"widget":"custom","type":"hour","x":250,"y":10,"w":40,"h":20,"font":"missing_font","fontnum":10}]}"""
