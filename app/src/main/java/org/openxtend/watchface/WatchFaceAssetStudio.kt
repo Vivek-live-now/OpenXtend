@@ -565,6 +565,93 @@ object WatchFaceAssetStudio {
         return bmp
     }
 
+    fun trimAndPadHorizontal(bmp: Bitmap, gapPx: Int = 1): Bitmap {
+        val w = bmp.width
+        val h = bmp.height
+        if (w <= 2 || h <= 2) return bmp
+        val pixels = IntArray(w * h)
+        bmp.getPixels(pixels, 0, w, 0, 0, w, h)
+        var minX = w
+        var maxX = -1
+        for (y in 0 until h) {
+            val row = y * w
+            for (x in 0 until w) {
+                if (Color.alpha(pixels[row + x]) > 20) {
+                    if (x < minX) minX = x
+                    if (x > maxX) maxX = x
+                }
+            }
+        }
+        if (maxX < minX) return bmp
+        val contentW = (maxX - minX + 1).coerceAtLeast(1)
+        val sidePad = (gapPx.coerceAtLeast(0) / 2f).roundToInt()
+        val extraRight = if (gapPx > 0 && gapPx % 2 == 1) 1 else 0
+        val outW = (contentW + sidePad * 2 + extraRight).coerceAtLeast(2)
+        val out = Bitmap.createBitmap(outW, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(out)
+        c.drawBitmap(bmp, android.graphics.Rect(minX, 0, maxX + 1, h), RectF(sidePad.toFloat(), 0f, (sidePad + contentW).toFloat(), h.toFloat()), null)
+        bmp.recycle()
+        return out
+    }
+
+    /**
+     * Trims excess transparent horizontal whitespace from an existing widget's font folder
+     * so imported/preset digits sit tightly together (fixes wide `8   6   %` gaps!).
+     */
+    fun tightenWidgetFontSpacing(
+        project: ImportedWatchProject,
+        widgetIndex: Int,
+        gapPx: Int = 1
+    ): ImportedWatchProject {
+        @Suppress("UNCHECKED_CAST")
+        val root = runCatching { IwfContainerCodec.parseJson(project.iwfJsonRaw) as? LinkedHashMap<String, Any?> }.getOrNull()
+            ?: return project
+        @Suppress("UNCHECKED_CAST")
+        val items = root["item"] as? MutableList<Any?> ?: return project
+        if (widgetIndex !in items.indices) return project
+        @Suppress("UNCHECKED_CAST")
+        val item = items[widgetIndex] as? MutableMap<String, Any?> ?: return project
+        val fontName = item["font"]?.toString().orEmpty()
+        if (fontName.isBlank()) return project
+        val folderKey = project.subFolderImages.keys.firstOrNull { it.equals(fontName, ignoreCase = true) } ?: return project
+        val srcGlyphs = project.subFolderImages[folderKey] ?: return project
+
+        val nextSubs = project.subFolderImages.mapValues { it.value.toMutableMap() }.toMutableMap()
+        val updatedGlyphs = linkedMapOf<String, ByteArray>()
+        val widths = mutableMapOf<String, Int>()
+        srcGlyphs.forEach { (stem, png) ->
+            val bmp = decodePng(png)
+            if (bmp != null) {
+                val tight = trimAndPadHorizontal(bmp, gapPx)
+                widths[stem] = tight.width
+                updatedGlyphs[stem] = bitmapToPng(tight)
+                tight.recycle()
+            } else {
+                updatedGlyphs[stem] = png
+            }
+        }
+        nextSubs[folderKey] = updatedGlyphs
+        // Recompute widget box width around its center
+        val sampleChars = when (item["type"]?.toString()) {
+            "time", "date" -> 5
+            "step" -> 5
+            "year" -> 4
+            "week", "month", "apm" -> 1
+            else -> 3
+        }
+        val avgW = widths["0"] ?: widths.values.firstOrNull() ?: 12
+        val newW = if (sampleChars == 1) (widths.values.maxOrNull() ?: avgW) else (avgW * sampleChars + 6).coerceIn(16, 236)
+        val oldX = (item["x"] as? Number)?.toInt() ?: 0
+        val oldW = (item["w"] as? Number)?.toInt() ?: newW
+        item["x"] = (oldX + (oldW - newW) / 2).coerceIn(-20, 236)
+        item["w"] = newW
+        return project.copy(
+            iwfJsonRaw = IwfContainerCodec.stringifyJson(root),
+            subFolderImages = nextSubs,
+            widgetSummaries = summarizeItems(items)
+        )
+    }
+
     fun applyFontToWidgets(
         project: ImportedWatchProject,
         widgetIndices: List<Int>,
@@ -575,7 +662,10 @@ object WatchFaceAssetStudio {
         strokeWidth: Float = 0f,
         glow: Boolean = false,
         customTypeface: Typeface? = null,
-        folderPrefix: String = "f_${style.id.take(4)}"
+        folderPrefix: String = "f_${style.id.take(4)}",
+        digitSpacingPx: Int = 1,
+        useExactHeight: Boolean = false,
+        keepCenter: Boolean = true
     ): ImportedWatchProject {
         @Suppress("UNCHECKED_CAST")
         val root = runCatching { IwfContainerCodec.parseJson(project.iwfJsonRaw) as? LinkedHashMap<String, Any?> }.getOrNull()
@@ -594,12 +684,16 @@ object WatchFaceAssetStudio {
             if (item["widget"]?.toString() != "custom") continue
             if (type in setOf("icon", "anima", "content", "shortcut", "bluetooth", "sleep", "multimeter", "redpoint")) continue
 
-            val baseHeight = when (type) {
-                "time", "hour", "hourhi", "hourlo", "min", "minhi", "minlo" -> glyphHeight.coerceIn(18, 86)
-                "second" -> (glyphHeight * 0.56f).roundToInt().coerceIn(12, 42)
-                else -> (glyphHeight * 0.42f).roundToInt().coerceIn(12, 30)
+            val baseHeight = if (useExactHeight) {
+                glyphHeight.coerceIn(10, 110)
+            } else {
+                when (type) {
+                    "time", "hour", "hourhi", "hourlo", "min", "minhi", "minlo" -> glyphHeight.coerceIn(18, 96)
+                    "second" -> (glyphHeight * 0.56f).roundToInt().coerceIn(12, 48)
+                    else -> (glyphHeight * 0.42f).roundToInt().coerceIn(12, 34)
+                }
             }
-            val pack = generateGlyphPackForType(
+            val rawPack = generateGlyphPackForType(
                 type = type,
                 style = style,
                 glyphHeight = baseHeight,
@@ -609,24 +703,39 @@ object WatchFaceAssetStudio {
                 glow = glow,
                 customTypeface = customTypeface
             )
-            if (pack.isEmpty()) continue
+            if (rawPack.isEmpty()) continue
+
+            // Trim excessive side padding cleanly & apply user's digitSpacingPx!
+            val pack = linkedMapOf<String, Bitmap>()
+            rawPack.forEach { (k, bmp) ->
+                pack[k] = trimAndPadHorizontal(bmp, digitSpacingPx)
+            }
 
             val fName = "${folderPrefix}_${type.take(5)}_${idx}"
             nextSubs[fName] = pack.mapValues { bitmapToPng(it.value) }.toMutableMap()
-            val sampleWidth = if (type in setOf("week", "month", "apm")) {
-                pack.values.firstOrNull()?.width ?: 44
-            } else {
-                val digitW = pack["0"]?.width ?: (baseHeight / 2)
-                val chars = when (type) {
-                    "time", "date" -> 5
-                    "step" -> 5
-                    "hour", "min", "second", "day", "heartrate", "battery", "weather" -> 3
-                    "year" -> 4
-                    else -> 3
-                }
-                digitW * chars
+            val realH = pack.values.maxOfOrNull { it.height } ?: baseHeight
+            val sampleWidth = when (type) {
+                "week", "month", "apm" -> (pack.values.maxOfOrNull { it.width } ?: 38) + 2
+                "battery" -> (pack["8"]?.width ?: 10) * 3 + (pack["10"]?.width ?: 10) + 4
+                "weather" -> (pack["2"]?.width ?: 10) * 2 + (pack["11"]?.width ?: 16) + 4
+                "date" -> (pack["2"]?.width ?: 10) * 4 + (pack["10"]?.width ?: 6) + 4
+                "time" -> (pack["0"]?.width ?: 16) * 4 + (pack["10"]?.width ?: 8) + 4
+                "step" -> (pack["0"]?.width ?: 10) * 5 + 4
+                "year" -> (pack["0"]?.width ?: 10) * 4 + 4
+                "hour", "min", "second", "day", "heartrate" -> (pack["0"]?.width ?: 14) * 2 + 6
+                else -> (pack["0"]?.width ?: 10) * 3 + 4
             }
             pack.values.forEach { it.recycle() }
+
+            val newW = sampleWidth.coerceIn(16, 236)
+            if (keepCenter) {
+                val oldX = (item["x"] as? Number)?.toInt() ?: 0
+                val oldY = (item["y"] as? Number)?.toInt() ?: 0
+                val oldW = (item["w"] as? Number)?.toInt() ?: newW
+                val oldH = (item["h"] as? Number)?.toInt() ?: realH
+                item["x"] = (oldX + (oldW - newW) / 2).coerceIn(-30, 236)
+                item["y"] = (oldY + (oldH - realH) / 2).coerceIn(-30, 276)
+            }
 
             item["font"] = fName
             item["fontnum"] = when (type) {
@@ -637,8 +746,8 @@ object WatchFaceAssetStudio {
                 "date", "distance", "battery", "time" -> 11
                 else -> 10
             }
-            item["h"] = baseHeight + if (glow) 2 else 0
-            item["w"] = sampleWidth.coerceIn(16, 236)
+            item["h"] = realH
+            item["w"] = newW
             item["fgcolor"] = String.format(Locale.US, "0xFF%06X", primaryColor and 0xFFFFFF)
             item["fgrender"] = "0x0"
             nextBpp[fName] = 16

@@ -111,6 +111,7 @@ import org.openxtend.ui.theme.AppTheme
 import org.openxtend.watchface.ImportedWatchProject
 import org.openxtend.watchface.IwfContainerCodec
 import org.openxtend.watchface.ProjectIssueLevel
+import org.openxtend.watchface.StudioFontStyle
 import org.openxtend.watchface.WatchFaceAssetStudio
 import java.io.File
 import kotlin.math.abs
@@ -165,6 +166,7 @@ fun CloudDialEditorDialog(
     // Canvas UX options (auto-lock full-screen watch/time layers to avoid accidental X=-2 drags!)
     var showGrid by remember { mutableStateOf(false) }
     var snapToCenter by remember { mutableStateOf(true) }
+    var showSelBox by remember { mutableStateOf(true) }
     var lockedIndices by remember {
         val root = runCatching { IwfContainerCodec.parseJson(initialProject.iwfJsonRaw) as? Map<*, *> }.getOrNull()
         val list = (root?.get("item") as? List<*>)?.mapNotNull { it as? Map<*, *> }.orEmpty()
@@ -177,6 +179,12 @@ fun CloudDialEditorDialog(
     var colorGlowOnBake by remember { mutableStateOf(false) }
     var useBakeGradient by remember { mutableStateOf(false) }
     var bakeGradientSec by remember { mutableIntStateOf(0xFFFB7185.toInt()) }
+
+    // Persistent Studio drafts (survive tab switches & auto-remember per widget!)
+    var fontDraft by remember { mutableStateOf(FontEditorDraft()) }
+    var perWidgetFontDrafts by remember { mutableStateOf<Map<Int, FontEditorDraft>>(emptyMap()) }
+    var copiedFontDraft by remember { mutableStateOf<FontEditorDraft?>(null) }
+    var analogDraft by remember { mutableStateOf(AnalogEditorDraft()) }
 
     // Custom font import state
     var customTypeface by remember { mutableStateOf<Typeface?>(null) }
@@ -368,6 +376,30 @@ fun CloudDialEditorDialog(
         IwfContainerCodec.validateProject(project, adaptToId206)
     }
 
+    LaunchedEffect(safeSelectedIdx) {
+        val saved = perWidgetFontDrafts[safeSelectedIdx]
+        if (saved != null) {
+            fontDraft = saved
+        } else if (selectedItem != null) {
+            val hSeed = ((selectedItem["h"] as? Number)?.toInt() ?: 46).coerceIn(10, 110)
+            val fgHex = selectedItem["fgcolor"]?.toString() ?: "0xFFFFFFFF"
+            val fgSeed = runCatching {
+                val c = fgHex.removePrefix("0x").removePrefix("0X").removePrefix("#")
+                val v = c.toLong(16)
+                if (c.length <= 6) (0xFF000000L or v).toInt() else v.toInt()
+            }.getOrDefault(AndroidColor.WHITE)
+            val fontName = selectedItem["font"]?.toString().orEmpty().lowercase()
+            val guessedStyle = StudioFontStyle.entries.firstOrNull {
+                fontName.contains(it.id.take(4))
+            } ?: fontDraft.style
+            fontDraft = fontDraft.copy(
+                style = guessedStyle,
+                glyphHeight = hSeed,
+                primaryColor = fgSeed
+            )
+        }
+    }
+
     fun commitRoot(newRoot: Map<String, Any?>, recordUndo: Boolean = true) {
         val nextJson = IwfContainerCodec.stringifyJson(newRoot)
         val nextItems = (newRoot["item"] as? List<*>)?.mapNotNull { it as? Map<*, *> }.orEmpty()
@@ -389,7 +421,7 @@ fun CloudDialEditorDialog(
         commitRoot(copy, recordUndo)
     }
 
-    LaunchedEffect(project, adaptToId206, safeSelectedIdx, activeTab, simHour, simMin, simSec, simSteps, simHr, simBat, simTemp, showGrid) {
+    LaunchedEffect(project, adaptToId206, safeSelectedIdx, activeTab, simHour, simMin, simSec, simSteps, simHr, simBat, simTemp, showGrid, showSelBox) {
         previewBitmap = withContext(Dispatchers.IO) {
             IwfContainerCodec.renderProjectPreviewBitmap(
                 project = project,
@@ -398,7 +430,7 @@ fun CloudDialEditorDialog(
                 heartRate = simHr,
                 batteryPercent = simBat,
                 tempC = simTemp,
-                selectedWidgetIndex = if (activeTab == EditorTab.CANVAS) safeSelectedIdx else -1,
+                selectedWidgetIndex = if (showSelBox && (activeTab == EditorTab.CANVAS || activeTab == EditorTab.FONTS)) safeSelectedIdx else -1,
                 previewHour = simHour,
                 previewMin = simMin,
                 previewSec = simSec,
@@ -584,19 +616,22 @@ fun CloudDialEditorDialog(
                                         .padding(14.dp),
                                     verticalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    // Canvas toolbar: Grid + Snap-to-center
+                                    // Canvas toolbar: Grid + Snap + Box + Live Tick
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            text = "Tap • Drag • Lock",
+                                            text = "Tap • Drag",
                                             color = colors.textSecondary,
                                             fontSize = 10.sp,
                                             fontFamily = FontFamily.Monospace
                                         )
-                                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                        Row(
+                                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
                                             FilterChip(
                                                 selected = showGrid,
                                                 onClick = { showGrid = !showGrid },
@@ -607,6 +642,11 @@ fun CloudDialEditorDialog(
                                                 selected = snapToCenter,
                                                 onClick = { snapToCenter = !snapToCenter },
                                                 label = { Text("Snap", fontSize = 9.5.sp, fontFamily = FontFamily.Monospace) }
+                                            )
+                                            FilterChip(
+                                                selected = showSelBox,
+                                                onClick = { showSelBox = !showSelBox },
+                                                label = { Text(if (showSelBox) "Box" else "Clean", fontSize = 9.5.sp, fontFamily = FontFamily.Monospace) }
                                             )
                                             FilterChip(
                                                 selected = simLiveTick,
@@ -732,13 +772,26 @@ fun CloudDialEditorDialog(
                                                 horizontalArrangement = Arrangement.SpaceBetween,
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                Text(
-                                                    text = "INSPECTOR: ${selectedItem["widget"]} / ${selectedItem["type"]}",
-                                                    color = colors.primary,
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    fontFamily = FontFamily.Monospace
-                                                )
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = "INSPECTOR: ${selectedItem["widget"]} / ${selectedItem["type"]}",
+                                                        color = colors.primary,
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        fontFamily = FontFamily.Monospace,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    val activeFontName = selectedItem["font"]?.toString().orEmpty()
+                                                    Text(
+                                                        text = if (activeFontName.isNotBlank()) "font=$activeFontName • ${iw}×${ih}" else "($ix,$iy) • ${iw}×${ih}",
+                                                        color = colors.textSecondary,
+                                                        fontSize = 9.5.sp,
+                                                        fontFamily = FontFamily.Monospace,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
                                                 Row {
                                                     IconButton(
                                                         onClick = {
@@ -1063,17 +1116,31 @@ fun CloudDialEditorDialog(
                                             }
                                             if (selectedItem["font"]?.toString()?.isNotBlank() == true) {
                                                 Spacer(Modifier.height(6.dp))
-                                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            val fname = selectedItem["font"]?.toString().orEmpty()
+                                                            val updated = WatchFaceAssetStudio.tightenWidgetFontSpacing(project, safeSelectedIdx, 1)
+                                                            pushProject(updated)
+                                                            showToastStatus("Tightened spacing on '$fname'!")
+                                                        },
+                                                        border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.8f)),
+                                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        modifier = Modifier.weight(0.9f)
+                                                    ) { Text("Tighten", fontSize = 10.sp, color = colors.amber, fontWeight = FontWeight.Bold) }
                                                     OutlinedButton(
                                                         onClick = { activeTab = EditorTab.FONTS },
+                                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
                                                         shape = RoundedCornerShape(8.dp),
-                                                        modifier = Modifier.weight(1f)
-                                                    ) { Text("Change Font →", fontSize = 10.5.sp, color = colors.primary) }
+                                                        modifier = Modifier.weight(1.1f)
+                                                    ) { Text("Font Studio →", fontSize = 10.sp, color = colors.primary) }
                                                     OutlinedButton(
                                                         onClick = { activeTab = EditorTab.ASSETS },
+                                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
                                                         shape = RoundedCornerShape(8.dp),
-                                                        modifier = Modifier.weight(1f)
-                                                    ) { Text("Edit Images →", fontSize = 10.5.sp, color = colors.secondary) }
+                                                        modifier = Modifier.weight(0.9f)
+                                                    ) { Text("Images →", fontSize = 10.sp, color = colors.secondary) }
                                                 }
                                             }
                                         }
@@ -1132,6 +1199,23 @@ fun CloudDialEditorDialog(
                             EditorTab.FONTS -> EditorFontsTab(
                                 project = project,
                                 selectedWidgetIndex = safeSelectedIdx,
+                                draft = fontDraft,
+                                onDraftChange = { next ->
+                                    fontDraft = next
+                                    perWidgetFontDrafts = perWidgetFontDrafts + (safeSelectedIdx to next)
+                                },
+                                copiedStyle = copiedFontDraft,
+                                onCopyStyle = { copied ->
+                                    copiedFontDraft = copied
+                                    showToastStatus("Copied ${copied.style.label} style (${copied.glyphHeight}px, gap ${copied.digitSpacingPx}px)")
+                                },
+                                onPasteStyle = {
+                                    val c = copiedFontDraft ?: return@EditorFontsTab
+                                    fontDraft = c
+                                    perWidgetFontDrafts = perWidgetFontDrafts + (safeSelectedIdx to c)
+                                    showToastStatus("Pasted ${c.style.label} style onto #$safeSelectedIdx")
+                                },
+                                liveFacePreview = previewBitmap,
                                 customTypeface = customTypeface,
                                 customFontName = customFontName,
                                 onImportTtf = { fontPickerLauncher.launch(arrayOf("*/*")) },
@@ -1141,6 +1225,8 @@ fun CloudDialEditorDialog(
 
                             EditorTab.ANALOG -> EditorAnalogTab(
                                 project = project,
+                                draft = analogDraft,
+                                onDraftChange = { analogDraft = it },
                                 onUpdateProject = { pushProject(it) },
                                 onPickBgPhoto = {
                                     val bgKey = (parsedRoot?.get("bkground") as? String).orEmpty().ifBlank { "bg.png" }

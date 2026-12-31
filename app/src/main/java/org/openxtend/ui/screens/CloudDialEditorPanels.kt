@@ -98,6 +98,40 @@ private val StudioPaletteSwatches = listOf(
     0xFF0A0E17.toInt() to Color(0xFF0A0E17)
 )
 
+internal data class FontEditorDraft(
+    val style: StudioFontStyle = StudioFontStyle.BOLD_SANS,
+    val useCustomTtf: Boolean = false,
+    val primaryColor: Int = 0xFFFFFFFF.toInt(),
+    val secondaryColor: Int = 0xFF22D3EE.toInt(),
+    val useGradient: Boolean = true,
+    val glow: Boolean = false,
+    val strokeWidth: Float = 0f,
+    val glyphHeight: Int = 46,
+    val digitSpacingPx: Int = 1
+)
+
+internal data class AnalogEditorDraft(
+    val dialStyle: AnalogDialStyle = AnalogDialStyle.ARABIC_12,
+    val hourStyle: AnalogHandStyle = AnalogHandStyle.DAUPHINE,
+    val minStyle: AnalogHandStyle = AnalogHandStyle.DAUPHINE,
+    val secStyle: AnalogHandStyle = AnalogHandStyle.LOLLIPOP,
+    val includeSecond: Boolean = true,
+    val stampOnExistingBg: Boolean = true,
+    val bgDimAlpha: Float = 0.25f,
+    val anchorX: Int = 120,
+    val anchorY: Int = 140,
+    val handLengthScale: Float = 1f,
+    val handThicknessScale: Float = 1f,
+    val clearDigitalLayers: Boolean = false,
+    val dialColor: Int = 0xFF22D3EE.toInt(),
+    val hourColor: Int = 0xFFFFFFFF.toInt(),
+    val minColor: Int = 0xFFFFFFFF.toInt(),
+    val secColor: Int = 0xFFFB7185.toInt(),
+    val capColor: Int = 0xFFFFD54F.toInt(),
+    val bgTop: Int = 0xFF141B2D.toInt(),
+    val bgBottom: Int = 0xFF05080F.toInt()
+)
+
 @Composable
 internal fun StudioColorRow(
     label: String,
@@ -757,13 +791,19 @@ internal fun EditorAssetsTab(
 }
 
 // -----------------------------------------------------------------------------
-// FONTS TAB: 8 Built-in Fonts + Custom TTF/OTF + Gradient + Glow
+// FONTS TAB: Built-in Fonts + Custom TTF/OTF + Gradient + Glow + Kerning
 // -----------------------------------------------------------------------------
 
 @Composable
 internal fun EditorFontsTab(
     project: ImportedWatchProject,
     selectedWidgetIndex: Int,
+    draft: FontEditorDraft,
+    onDraftChange: (FontEditorDraft) -> Unit,
+    copiedStyle: FontEditorDraft?,
+    onCopyStyle: (FontEditorDraft) -> Unit,
+    onPasteStyle: () -> Unit,
+    liveFacePreview: Bitmap?,
     customTypeface: Typeface?,
     customFontName: String?,
     onImportTtf: () -> Unit,
@@ -771,14 +811,15 @@ internal fun EditorFontsTab(
     onStatus: (String) -> Unit
 ) {
     val colors = AppTheme.colors
-    var chosenStyle by remember { mutableStateOf(StudioFontStyle.BOLD_SANS) }
-    var useCustomTtf by remember { mutableStateOf(false) }
-    var priColor by remember { mutableIntStateOf(0xFFFFFFFF.toInt()) }
-    var secColor by remember { mutableIntStateOf(0xFF22D3EE.toInt()) }
-    var useGradient by remember { mutableStateOf(true) }
-    var glow by remember { mutableStateOf(false) }
-    var strokeW by remember { mutableFloatStateOf(0f) }
-    var glyphHeight by remember { mutableIntStateOf(46) }
+    val chosenStyle = draft.style
+    val useCustomTtf = draft.useCustomTtf
+    val priColor = draft.primaryColor
+    val secColor = draft.secondaryColor
+    val useGradient = draft.useGradient
+    val glow = draft.glow
+    val strokeW = draft.strokeWidth
+    val glyphHeight = draft.glyphHeight
+    val digitSpacingPx = draft.digitSpacingPx
 
     val parsedRoot = remember(project.iwfJsonRaw) {
         runCatching { IwfContainerCodec.parseJson(project.iwfJsonRaw) as? Map<*, *> }.getOrNull()
@@ -786,6 +827,8 @@ internal fun EditorFontsTab(
     val items = remember(project.iwfJsonRaw) {
         (parsedRoot?.get("item") as? List<*>)?.mapNotNull { it as? Map<*, *> }.orEmpty()
     }
+    val selItem = items.getOrNull(selectedWidgetIndex)
+    val selHasFont = selItem?.get("font")?.toString()?.isNotBlank() == true
 
     Column(
         modifier = Modifier
@@ -794,6 +837,78 @@ internal fun EditorFontsTab(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // Compact Live Mini Watch Preview so tweaks are visible without switching tabs
+        if (liveFacePreview != null) {
+            SmartCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(96.dp)
+                            .height(112.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color.Black)
+                            .border(1.5.dp, colors.primary.copy(alpha = 0.65f), RoundedCornerShape(14.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(
+                            bitmap = liveFacePreview.asImageBitmap(),
+                            contentDescription = "Live face preview",
+                            contentScale = ContentScale.FillBounds,
+                            modifier = Modifier.matchParentSize()
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text(
+                            text = "LIVE PREVIEW",
+                            color = colors.primary,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Text(
+                            text = selItem?.let { "#$selectedWidgetIndex ${it["type"]} • ${it["w"]}×${it["h"]}" } ?: "No widget selected",
+                            color = colors.textPrimary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Settings auto-save per widget & persist across tabs.",
+                            color = colors.textSecondary,
+                            fontSize = 9.5.sp
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(
+                                onClick = { onCopyStyle(draft) },
+                                border = BorderStroke(1.dp, colors.secondary.copy(alpha = 0.8f)),
+                                shape = RoundedCornerShape(7.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier.height(28.dp)
+                            ) {
+                                Text("Copy Style", color = colors.secondary, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                            }
+                            OutlinedButton(
+                                onClick = onPasteStyle,
+                                enabled = copiedStyle != null,
+                                border = BorderStroke(1.dp, if (copiedStyle != null) colors.primary else colors.border),
+                                shape = RoundedCornerShape(7.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier.height(28.dp)
+                            ) {
+                                Text("Paste", color = if (copiedStyle != null) colors.primary else colors.textSecondary, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         SmartCard {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -801,7 +916,13 @@ internal fun EditorFontsTab(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("FONT STUDIO (8 BUILT-IN + TTF)", color = colors.primary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                    Text(
+                        "FONT STUDIO (${StudioFontStyle.entries.size} BUILT-IN + TTF)",
+                        color = colors.primary,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
                     Text("Bakes crisp RGB565 glyphs for boAt Xtend fw 15", color = colors.textSecondary, fontSize = 10.sp)
                 }
                 OutlinedButton(
@@ -819,7 +940,7 @@ internal fun EditorFontsTab(
                 Spacer(Modifier.height(6.dp))
                 FilterChip(
                     selected = useCustomTtf,
-                    onClick = { useCustomTtf = !useCustomTtf },
+                    onClick = { onDraftChange(draft.copy(useCustomTtf = !useCustomTtf)) },
                     label = { Text("Use custom font: ${customFontName ?: "imported.ttf"}", fontSize = 10.5.sp, fontFamily = FontFamily.Monospace) }
                 )
             }
@@ -846,8 +967,7 @@ internal fun EditorFontsTab(
                             modifier = Modifier
                                 .weight(1f)
                                 .clickable {
-                                    useCustomTtf = false
-                                    chosenStyle = st
+                                    onDraftChange(draft.copy(useCustomTtf = false, style = st))
                                 }
                         ) {
                             Column(
@@ -874,33 +994,54 @@ internal fun EditorFontsTab(
         }
 
         SmartCard {
-            Text("STYLE, GRADIENT & SIZE", color = colors.primary, fontSize = 11.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+            Text("STYLE, GRADIENT, SIZE & SPACING", color = colors.primary, fontSize = 11.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
             Spacer(Modifier.height(8.dp))
-            StudioColorRow("Top / Primary Color", priColor) { priColor = it }
+            StudioColorRow("Top / Primary Color", priColor) { onDraftChange(draft.copy(primaryColor = it)) }
             Spacer(Modifier.height(6.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("Vertical Gradient", color = colors.textPrimary, fontSize = 12.sp)
-                Switch(checked = useGradient, onCheckedChange = { useGradient = it }, colors = SwitchDefaults.colors(checkedTrackColor = colors.primary))
+                Switch(checked = useGradient, onCheckedChange = { onDraftChange(draft.copy(useGradient = it)) }, colors = SwitchDefaults.colors(checkedTrackColor = colors.primary))
             }
             if (useGradient) {
-                StudioColorRow("Bottom Color", secColor) { secColor = it }
+                StudioColorRow("Bottom Color", secColor) { onDraftChange(draft.copy(secondaryColor = it)) }
                 Spacer(Modifier.height(6.dp))
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("Neon Outer Glow", color = colors.textPrimary, fontSize = 12.sp)
-                Switch(checked = glow, onCheckedChange = { glow = it }, colors = SwitchDefaults.colors(checkedTrackColor = colors.secondary))
+                Switch(checked = glow, onCheckedChange = { onDraftChange(draft.copy(glow = it)) }, colors = SwitchDefaults.colors(checkedTrackColor = colors.secondary))
             }
-            Text("Time Digit Height: ${glyphHeight}px", color = colors.textSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+            Text("Digit Height (Exact for Selected): ${glyphHeight}px", color = colors.textSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
             Slider(
                 value = glyphHeight.toFloat(),
-                onValueChange = { glyphHeight = it.roundToInt() },
-                valueRange = 12f..110f,
+                onValueChange = { onDraftChange(draft.copy(glyphHeight = it.roundToInt())) },
+                valueRange = 10f..110f,
                 colors = SliderDefaults.colors(thumbColor = colors.primary, activeTrackColor = colors.primary)
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Digit Spacing (Kerning): ${digitSpacingPx}px", color = colors.textSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                Text(
+                    if (digitSpacingPx <= 1) "TIGHT" else if (digitSpacingPx <= 3) "NORMAL" else "WIDE",
+                    color = colors.secondary,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+            Slider(
+                value = digitSpacingPx.toFloat(),
+                onValueChange = { onDraftChange(draft.copy(digitSpacingPx = it.roundToInt())) },
+                valueRange = 0f..10f,
+                steps = 9,
+                colors = SliderDefaults.colors(thumbColor = colors.secondary, activeTrackColor = colors.secondary)
             )
             Text("Dark Outline Stroke: ${strokeW.roundToInt()}px", color = colors.textSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
             Slider(
                 value = strokeW,
-                onValueChange = { strokeW = it },
+                onValueChange = { onDraftChange(draft.copy(strokeWidth = it)) },
                 valueRange = 0f..5f,
                 colors = SliderDefaults.colors(thumbColor = colors.secondary, activeTrackColor = colors.secondary)
             )
@@ -909,28 +1050,51 @@ internal fun EditorFontsTab(
             val tf = if (useCustomTtf) customTypeface else null
             val sec = if (useGradient) secColor else priColor
 
-            Button(
-                onClick = {
-                    val updated = WatchFaceAssetStudio.applyFontToWidgets(
-                        project = project,
-                        widgetIndices = listOf(selectedWidgetIndex),
-                        style = chosenStyle,
-                        primaryColor = priColor,
-                        secondaryColor = sec,
-                        glyphHeight = glyphHeight,
-                        strokeWidth = strokeW,
-                        glow = glow,
-                        customTypeface = tf
-                    )
-                    onUpdateProject(updated)
-                    onStatus("Applied ${if (useCustomTtf) "Custom TTF" else chosenStyle.label} to widget #$selectedWidgetIndex")
-                },
-                enabled = selectedWidgetIndex in items.indices,
-                colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.background),
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Apply to Selected Widget (#$selectedWidgetIndex)", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = {
+                        val updated = WatchFaceAssetStudio.applyFontToWidgets(
+                            project = project,
+                            widgetIndices = listOf(selectedWidgetIndex),
+                            style = chosenStyle,
+                            primaryColor = priColor,
+                            secondaryColor = sec,
+                            glyphHeight = glyphHeight,
+                            strokeWidth = strokeW,
+                            glow = glow,
+                            customTypeface = tf,
+                            digitSpacingPx = digitSpacingPx,
+                            useExactHeight = true,
+                            keepCenter = true
+                        )
+                        onUpdateProject(updated)
+                        onStatus("Applied ${if (useCustomTtf) "Custom TTF" else chosenStyle.label} (${glyphHeight}px, gap ${digitSpacingPx}px) to #$selectedWidgetIndex")
+                    },
+                    enabled = selectedWidgetIndex in items.indices,
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.background),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1.6f)
+                ) {
+                    Text("Apply to #$selectedWidgetIndex", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(
+                    onClick = {
+                        val fontName = selItem?.get("font")?.toString().orEmpty()
+                        val updated = WatchFaceAssetStudio.tightenWidgetFontSpacing(
+                            project = project,
+                            widgetIndex = selectedWidgetIndex,
+                            gapPx = digitSpacingPx
+                        )
+                        onUpdateProject(updated)
+                        onStatus("Tightened spacing on '${fontName.ifBlank { "#$selectedWidgetIndex" }}' (gap=${digitSpacingPx}px)")
+                    },
+                    enabled = selHasFont,
+                    border = BorderStroke(1.dp, if (selHasFont) colors.secondary else colors.border),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Tighten", color = if (selHasFont) colors.secondary else colors.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
             }
             Spacer(Modifier.height(6.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -948,7 +1112,10 @@ internal fun EditorFontsTab(
                             glyphHeight = glyphHeight,
                             strokeWidth = strokeW,
                             glow = glow,
-                            customTypeface = tf
+                            customTypeface = tf,
+                            digitSpacingPx = digitSpacingPx,
+                            useExactHeight = false,
+                            keepCenter = true
                         )
                         onUpdateProject(updated)
                         onStatus("Applied ${if (useCustomTtf) "Custom TTF" else chosenStyle.label} to ${timeIdxs.size} time widget(s)")
@@ -973,7 +1140,10 @@ internal fun EditorFontsTab(
                             glyphHeight = glyphHeight,
                             strokeWidth = strokeW,
                             glow = glow,
-                            customTypeface = tf
+                            customTypeface = tf,
+                            digitSpacingPx = digitSpacingPx,
+                            useExactHeight = false,
+                            keepCenter = true
                         )
                         onUpdateProject(updated)
                         onStatus("Applied ${if (useCustomTtf) "Custom TTF" else chosenStyle.label} to ${dataIdxs.size} data widget(s)")
@@ -990,37 +1160,39 @@ internal fun EditorFontsTab(
 }
 
 // -----------------------------------------------------------------------------
-// ANALOG TAB: 7 Analog Dial Overlays + 7 Hour/Min/Sec Needle Styles
+// ANALOG TAB: Persistent Analog Dial Overlays & Hour/Min/Sec Needle Styles
 // -----------------------------------------------------------------------------
 
 @Composable
 internal fun EditorAnalogTab(
     project: ImportedWatchProject,
+    draft: AnalogEditorDraft,
+    onDraftChange: (AnalogEditorDraft) -> Unit,
     onUpdateProject: (ImportedWatchProject) -> Unit,
     onPickBgPhoto: () -> Unit,
     onStatus: (String) -> Unit
 ) {
     val colors = AppTheme.colors
-    var dialStyle by remember { mutableStateOf(AnalogDialStyle.MINIMAL_TICKS) }
-    var hourStyle by remember { mutableStateOf(AnalogHandStyle.DAUPHINE) }
-    var minStyle by remember { mutableStateOf(AnalogHandStyle.DAUPHINE) }
-    var secStyle by remember { mutableStateOf(AnalogHandStyle.LOLLIPOP) }
-    var includeSecond by remember { mutableStateOf(true) }
-    var stampOnExistingBg by remember { mutableStateOf(true) }
-    var bgDimAlpha by remember { mutableFloatStateOf(0.28f) }
-    var anchorX by remember { mutableIntStateOf(120) }
-    var anchorY by remember { mutableIntStateOf(140) }
-    var handLengthScale by remember { mutableFloatStateOf(1f) }
-    var handThicknessScale by remember { mutableFloatStateOf(1f) }
-    var clearDigitalLayers by remember { mutableStateOf(false) }
+    val dialStyle = draft.dialStyle
+    val hourStyle = draft.hourStyle
+    val minStyle = draft.minStyle
+    val secStyle = draft.secStyle
+    val includeSecond = draft.includeSecond
+    val stampOnExistingBg = draft.stampOnExistingBg
+    val bgDimAlpha = draft.bgDimAlpha
+    val anchorX = draft.anchorX
+    val anchorY = draft.anchorY
+    val handLengthScale = draft.handLengthScale
+    val handThicknessScale = draft.handThicknessScale
+    val clearDigitalLayers = draft.clearDigitalLayers
 
-    var dialColor by remember { mutableIntStateOf(0xFF22D3EE.toInt()) }
-    var hourColor by remember { mutableIntStateOf(0xFFFFFFFF.toInt()) }
-    var minColor by remember { mutableIntStateOf(0xFFFFFFFF.toInt()) }
-    var secColor by remember { mutableIntStateOf(0xFFFB7185.toInt()) }
-    var capColor by remember { mutableIntStateOf(0xFFFFD54F.toInt()) }
-    var bgTop by remember { mutableIntStateOf(0xFF141B2D.toInt()) }
-    var bgBottom by remember { mutableIntStateOf(0xFF05080F.toInt()) }
+    val dialColor = draft.dialColor
+    val hourColor = draft.hourColor
+    val minColor = draft.minColor
+    val secColor = draft.secColor
+    val capColor = draft.capColor
+    val bgTop = draft.bgTop
+    val bgBottom = draft.bgBottom
 
     val parsedRoot = remember(project.iwfJsonRaw) {
         runCatching { IwfContainerCodec.parseJson(project.iwfJsonRaw) as? Map<*, *> }.getOrNull()
@@ -1109,25 +1281,33 @@ internal fun EditorAnalogTab(
                 }
             }
             Spacer(Modifier.height(10.dp))
-            Text("DIAL FACE STYLE (7 STYLES)", color = colors.textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+            Text("DIAL FACE STYLE (${AnalogDialStyle.entries.size} STYLES)", color = colors.textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
             Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 AnalogDialStyle.entries.forEach { d ->
-                    FilterChip(selected = dialStyle == d, onClick = { dialStyle = d }, label = { Text(d.label, fontSize = 10.sp, fontFamily = FontFamily.Monospace) })
+                    FilterChip(selected = dialStyle == d, onClick = { onDraftChange(draft.copy(dialStyle = d)) }, label = { Text(d.label, fontSize = 10.sp, fontFamily = FontFamily.Monospace) })
                 }
             }
             Spacer(Modifier.height(6.dp))
-            StudioColorRow("Dial Accent Color", dialColor) { dialColor = it }
+            StudioColorRow("Dial Accent Color", dialColor) { onDraftChange(draft.copy(dialColor = it)) }
         }
 
         SmartCard {
-            Text("HAND / NEEDLE STYLES (7 STYLES)", color = colors.primary, fontSize = 11.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+            Text("HAND / NEEDLE STYLES (${AnalogHandStyle.entries.size} STYLES)", color = colors.primary, fontSize = 11.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
             Spacer(Modifier.height(6.dp))
             Text("One-tap matching set:", color = colors.textSecondary, fontSize = 9.5.sp, fontFamily = FontFamily.Monospace)
             Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 AnalogHandStyle.entries.forEach { hs ->
                     FilterChip(
                         selected = hourStyle == hs && minStyle == hs,
-                        onClick = { hourStyle = hs; minStyle = hs; secStyle = if (hs == AnalogHandStyle.BATON) AnalogHandStyle.LOLLIPOP else hs },
+                        onClick = {
+                            onDraftChange(
+                                draft.copy(
+                                    hourStyle = hs,
+                                    minStyle = hs,
+                                    secStyle = if (hs == AnalogHandStyle.BATON) AnalogHandStyle.LOLLIPOP else hs
+                                )
+                            )
+                        },
                         label = { Text(hs.label, fontSize = 10.sp, fontFamily = FontFamily.Monospace) }
                     )
                 }
@@ -1137,35 +1317,35 @@ internal fun EditorAnalogTab(
             Text("Hour Hand:", color = colors.textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
             Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 AnalogHandStyle.entries.forEach { hs ->
-                    FilterChip(selected = hourStyle == hs, onClick = { hourStyle = hs }, label = { Text(hs.label, fontSize = 9.5.sp) })
+                    FilterChip(selected = hourStyle == hs, onClick = { onDraftChange(draft.copy(hourStyle = hs)) }, label = { Text(hs.label, fontSize = 9.5.sp) })
                 }
             }
-            StudioColorRow("Hour Color", hourColor) { hourColor = it }
+            StudioColorRow("Hour Color", hourColor) { onDraftChange(draft.copy(hourColor = it)) }
 
             Spacer(Modifier.height(8.dp))
             Text("Minute Hand:", color = colors.textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
             Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 AnalogHandStyle.entries.forEach { hs ->
-                    FilterChip(selected = minStyle == hs, onClick = { minStyle = hs }, label = { Text(hs.label, fontSize = 9.5.sp) })
+                    FilterChip(selected = minStyle == hs, onClick = { onDraftChange(draft.copy(minStyle = hs)) }, label = { Text(hs.label, fontSize = 9.5.sp) })
                 }
             }
-            StudioColorRow("Minute Color", minColor) { minColor = it }
+            StudioColorRow("Minute Color", minColor) { onDraftChange(draft.copy(minColor = it)) }
 
             Spacer(Modifier.height(8.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("Include Second Hand", color = colors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                Switch(checked = includeSecond, onCheckedChange = { includeSecond = it })
+                Switch(checked = includeSecond, onCheckedChange = { onDraftChange(draft.copy(includeSecond = it)) })
             }
             if (includeSecond) {
                 Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     AnalogHandStyle.entries.forEach { hs ->
-                        FilterChip(selected = secStyle == hs, onClick = { secStyle = hs }, label = { Text(hs.label, fontSize = 9.5.sp) })
+                        FilterChip(selected = secStyle == hs, onClick = { onDraftChange(draft.copy(secStyle = hs)) }, label = { Text(hs.label, fontSize = 9.5.sp) })
                     }
                 }
-                StudioColorRow("Second Color", secColor) { secColor = it }
+                StudioColorRow("Second Color", secColor) { onDraftChange(draft.copy(secColor = it)) }
             }
             Spacer(Modifier.height(6.dp))
-            StudioColorRow("Center Hub Cap", capColor) { capColor = it }
+            StudioColorRow("Center Hub Cap", capColor) { onDraftChange(draft.copy(capColor = it)) }
 
             Spacer(Modifier.height(8.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -1173,7 +1353,7 @@ internal fun EditorAnalogTab(
                     Text("Stamp dial onto existing/photo BG", color = colors.textPrimary, fontSize = 11.5.sp)
                     Text("Keep Neko or your gallery photo behind analog hands", color = colors.textSecondary, fontSize = 9.5.sp)
                 }
-                Switch(checked = stampOnExistingBg, onCheckedChange = { stampOnExistingBg = it })
+                Switch(checked = stampOnExistingBg, onCheckedChange = { onDraftChange(draft.copy(stampOnExistingBg = it)) })
             }
             if (stampOnExistingBg) {
                 Spacer(Modifier.height(6.dp))
@@ -1188,24 +1368,24 @@ internal fun EditorAnalogTab(
                     Text("Pick Photo BG for Analog", color = colors.secondary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                 }
                 Text("BG Dim Scrim: ${(bgDimAlpha * 100).roundToInt()}%", color = colors.textSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
-                Slider(value = bgDimAlpha, onValueChange = { bgDimAlpha = it }, valueRange = 0f..1f)
+                Slider(value = bgDimAlpha, onValueChange = { onDraftChange(draft.copy(bgDimAlpha = it)) }, valueRange = 0f..1f)
             } else {
                 Spacer(Modifier.height(6.dp))
-                StudioColorRow("Dial BG Center", bgTop) { bgTop = it }
-                StudioColorRow("Dial BG Edge", bgBottom) { bgBottom = it }
+                StudioColorRow("Dial BG Center", bgTop) { onDraftChange(draft.copy(bgTop = it)) }
+                StudioColorRow("Dial BG Edge", bgBottom) { onDraftChange(draft.copy(bgBottom = it)) }
             }
 
             Spacer(Modifier.height(6.dp))
             Text("Hand Length: ${(handLengthScale * 100).roundToInt()}% • Thickness: ${(handThicknessScale * 100).roundToInt()}%", color = colors.textSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
-            Slider(value = handLengthScale, onValueChange = { handLengthScale = it }, valueRange = 0.4f..1.4f)
-            Slider(value = handThicknessScale, onValueChange = { handThicknessScale = it }, valueRange = 0.45f..1.8f)
+            Slider(value = handLengthScale, onValueChange = { onDraftChange(draft.copy(handLengthScale = it)) }, valueRange = 0.4f..1.4f)
+            Slider(value = handThicknessScale, onValueChange = { onDraftChange(draft.copy(handThicknessScale = it)) }, valueRange = 0.45f..1.8f)
             Text("Center Anchor: ($anchorX, $anchorY)", color = colors.textSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
-            Slider(value = anchorX.toFloat(), onValueChange = { anchorX = it.roundToInt() }, valueRange = 40f..200f)
-            Slider(value = anchorY.toFloat(), onValueChange = { anchorY = it.roundToInt() }, valueRange = 40f..240f)
+            Slider(value = anchorX.toFloat(), onValueChange = { onDraftChange(draft.copy(anchorX = it.roundToInt())) }, valueRange = 40f..200f)
+            Slider(value = anchorY.toFloat(), onValueChange = { onDraftChange(draft.copy(anchorY = it.roundToInt())) }, valueRange = 40f..240f)
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("Pure Analog (remove digital layers)", color = colors.textPrimary, fontSize = 11.5.sp)
-                Switch(checked = clearDigitalLayers, onCheckedChange = { clearDigitalLayers = it })
+                Switch(checked = clearDigitalLayers, onCheckedChange = { onDraftChange(draft.copy(clearDigitalLayers = it)) })
             }
 
             Spacer(Modifier.height(10.dp))
