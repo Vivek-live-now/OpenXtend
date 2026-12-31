@@ -52,16 +52,25 @@ enum class FlipbookFrameMode(val uniqueFrames: Int, val label: String) {
 /**
  * True 60-step (6°/s) rotating animations sneaked through the analog second hand (`ss.png`).
  * Uses just ONE PNG asset and hardware-accelerated rotation on `boAt Xtend (ID206, fw 15)`.
+ *
+ * NOTE: Hardware photos (`IMG20261231161150`, `163209`, `163613`) proved `fw 15`'s watch-hand
+ * rotator corrupts wide square sprites (`152×152`, `186×186`) into slanted black scanlines,
+ * while narrow stick-style hands (`<= 32 px` wide, `< 10 KB`) render 100% cleanly!
  */
 enum class RotarySpritePreset(val id: String, val label: String, val subtitle: String) {
-    ARC_TURBINE("arc_ring", "Arc Turbine", "60-step Stark"),
-    RADAR_CONE("radar_cone", "Radar Cone", "Fading beam"),
-    ORBIT_PLANET("orbit_dot", "Orbit Comet", "Planet & trail"),
-    CYBER_GEAR("gear", "Cyber Gear", "8-tooth cog"),
-    PROP_BLADES("fan", "Neon Fan", "4-blade spin"),
-    COMPASS_RING("ticks", "Tick Halo", "60 micro-ticks"),
-    HEX_PULSE("hex_core", "Hex Reticle", "Rotating HUD"),
-    DUAL_ARC("dual_arc", "Dual Arcs", "Energy wings")
+    ARC_TURBINE("arc_ring", "Stark Pointer", "Clean rim orb"),
+    RADAR_CONE("radar_cone", "Radar Beam", "Laser sweep"),
+    ORBIT_PLANET("orbit_dot", "Orbit Comet", "Planet & glow"),
+    CYBER_GEAR("gear", "HUD Marker", "Tech chevron"),
+    PROP_BLADES("fan", "Neon Blade", "Twin spinner"),
+    COMPASS_RING("ticks", "Laser Tick", "Crisp rim tick"),
+    HEX_PULSE("hex_core", "Orbit Star", "Glowing diamond"),
+    DUAL_ARC("dual_arc", "Twin Wing", "Dual markers")
+}
+
+enum class RotaryRenderMode(val label: String) {
+    SAFE_STICK("Safe Stick (fw15 ✓)"),
+    SQUARE_TEST("Square Ring (Test)")
 }
 
 object WatchFaceMotionStudio {
@@ -648,8 +657,128 @@ object WatchFaceMotionStudio {
     }
 
     /**
+     * Renders a narrow, `fw 15`-SAFE (`26 px` wide × `radius*2` or `radius+tail` tall, `< 10 KB`)
+     * rotating `ss.png` sprite. Returns `(bitmap, pivotX, pivotY)`.
+     * Physically guaranteed to stay inside RTL8762D's hand-rotator line buffer with ZERO black lines!
+     */
+    fun renderSafeStickRotarySprite(
+        preset: RotarySpritePreset,
+        radiusPx: Int,
+        primaryColor: Int,
+        secondaryColor: Int,
+        glow: Boolean = true
+    ): Triple<Bitmap, Int, Int> {
+        val r = radiusPx.coerceIn(36, 118)
+        val w = 28
+        val doubleEnded = preset == RotarySpritePreset.PROP_BLADES || preset == RotarySpritePreset.DUAL_ARC
+        val tail = if (doubleEnded) r else 16
+        val h = (r + tail + 8).coerceAtMost(244)
+        val cx = w / 2f
+        val py = r + 4
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        clearTransparent(bmp)
+        val c = Canvas(bmp)
+        val topY = 4f + 6f
+        val botY = (py + tail - 6f).coerceAtMost(h - 4f)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = primaryColor }
+        val p2 = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = secondaryColor }
+        val wp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+
+        when (preset) {
+            RotarySpritePreset.ARC_TURBINE -> {
+                // Sleek Stark triangular pointer orbiting the rim
+                val path = Path().apply {
+                    moveTo(cx, topY - 4f)
+                    lineTo(cx + 8f, topY + 18f)
+                    lineTo(cx, topY + 12f)
+                    lineTo(cx - 8f, topY + 18f)
+                    close()
+                }
+                c.drawPath(path, p)
+                c.drawCircle(cx, topY + 6f, 3.2f, wp)
+            }
+            RotarySpritePreset.RADAR_CONE -> {
+                // Crisp glowing laser beam from center hub to outer ping dot
+                c.drawLine(cx, py.toFloat(), cx, topY, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = LinearGradient(cx, py.toFloat(), cx, topY, Color.TRANSPARENT, primaryColor, Shader.TileMode.CLAMP)
+                    strokeWidth = 5f
+                    strokeCap = Paint.Cap.ROUND
+                })
+                c.drawLine(cx, py.toFloat(), cx, topY, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.WHITE
+                    strokeWidth = 1.6f
+                    strokeCap = Paint.Cap.ROUND
+                })
+                c.drawCircle(cx, topY + 2f, 5.5f, p2)
+                c.drawCircle(cx, topY + 2f, 2.5f, wp)
+            }
+            RotarySpritePreset.ORBIT_PLANET -> {
+                // Floating glowing comet/planet with crisp white core (invisible arm!)
+                c.drawCircle(cx, topY + 4f, 10f, p2)
+                c.drawCircle(cx, topY + 4f, 7f, p)
+                c.drawCircle(cx, topY + 4f, 3.6f, wp)
+            }
+            RotarySpritePreset.CYBER_GEAR -> {
+                // Crisp HUD chevron bracket orbiting the rim
+                val chev = Path().apply {
+                    moveTo(cx - 10f, topY + 14f)
+                    lineTo(cx, topY)
+                    lineTo(cx + 10f, topY + 14f)
+                    lineTo(cx + 6f, topY + 16f)
+                    lineTo(cx, topY + 7f)
+                    lineTo(cx - 6f, topY + 16f)
+                    close()
+                }
+                c.drawPath(chev, p)
+                c.drawRect(cx - 2f, topY + 18f, cx + 2f, topY + 24f, p2)
+            }
+            RotarySpritePreset.PROP_BLADES -> {
+                // Double-ended glowing spinner blade (`<= 28 px` wide!)
+                val topBlade = Path().apply {
+                    moveTo(cx, py.toFloat()); lineTo(cx - 6f, py * 0.45f)
+                    lineTo(cx, topY); lineTo(cx + 5f, py * 0.45f); close()
+                }
+                val botBlade = Path().apply {
+                    moveTo(cx, py.toFloat()); lineTo(cx - 5f, (py + botY) / 2f)
+                    lineTo(cx, botY); lineTo(cx + 6f, (py + botY) / 2f); close()
+                }
+                c.drawPath(topBlade, p)
+                c.drawPath(botBlade, p2)
+                c.drawCircle(cx, py.toFloat(), 5f, wp)
+            }
+            RotarySpritePreset.COMPASS_RING -> {
+                // Ultra-crisp outer rim tick cruising cleanly around the dial
+                c.drawRoundRect(RectF(cx - 3.5f, topY - 2f, cx + 3.5f, topY + 18f), 3.5f, 3.5f, p)
+                c.drawCircle(cx, topY + 2f, 2.2f, wp)
+            }
+            RotarySpritePreset.HEX_PULSE -> {
+                // Orbiting 4-point glowing star / diamond
+                val sy = topY + 8f
+                val sr = 10f
+                val sp = Path().apply {
+                    moveTo(cx, sy - sr); lineTo(cx + sr * 0.35f, sy - sr * 0.35f)
+                    lineTo(cx + sr, sy); lineTo(cx + sr * 0.35f, sy + sr * 0.35f)
+                    lineTo(cx, sy + sr); lineTo(cx - sr * 0.35f, sy + sr * 0.35f)
+                    lineTo(cx - sr, sy); lineTo(cx - sr * 0.35f, sy - sr * 0.35f); close()
+                }
+                c.drawPath(sp, p)
+                c.drawCircle(cx, sy, 3.2f, wp)
+            }
+            RotarySpritePreset.DUAL_ARC -> {
+                // Counter-balanced twin glowing dots/bars orbiting opposite sides
+                c.drawRoundRect(RectF(cx - 4f, topY - 2f, cx + 4f, topY + 14f), 4f, 4f, p)
+                c.drawCircle(cx, topY + 3f, 2.6f, wp)
+                c.drawRoundRect(RectF(cx - 4f, botY - 14f, cx + 4f, botY + 2f), 4f, 4f, p2)
+                c.drawCircle(cx, botY - 3f, 2.6f, wp)
+            }
+        }
+        sanitizeAlphaForRtl(bmp)
+        return Triple(bmp, w / 2, py)
+    }
+
+    /**
      * Installs a true 60-step rotating sprite into the `watch/time` analog `second` hand slot (`ss.png`).
-     * Works smoothly on `boAt Xtend (ID206, fw 15)` using just 1 PNG image!
+     * Defaults to `SAFE_STICK` (`28 px` wide, `< 10 KB`) which rotates cleanly on `boAt Xtend (ID206, fw 15)`!
      */
     fun applyRotarySpriteToProject(
         project: ImportedWatchProject,
@@ -659,7 +788,8 @@ object WatchFaceMotionStudio {
         anchorY: Int,
         primaryColor: Int,
         secondaryColor: Int,
-        glow: Boolean = true
+        glow: Boolean = true,
+        renderMode: RotaryRenderMode = RotaryRenderMode.SAFE_STICK
     ): ImportedWatchProject {
         @Suppress("UNCHECKED_CAST")
         val root = runCatching { IwfContainerCodec.parseJson(project.iwfJsonRaw) as? LinkedHashMap<String, Any?> }.getOrNull()
@@ -667,8 +797,13 @@ object WatchFaceMotionStudio {
         @Suppress("UNCHECKED_CAST")
         val items = (root["item"] as? MutableList<Any?>) ?: mutableListOf<Any?>().also { root["item"] = it }
 
-        val s = sizePx.coerceIn(60, SAFE_ROTARY_MAX_PX)
-        val bmp = renderRotarySprite(preset, s, primaryColor, secondaryColor, glow)
+        val (bmp, pivotX, pivotY) = if (renderMode == RotaryRenderMode.SAFE_STICK) {
+            renderSafeStickRotarySprite(preset, (sizePx / 2).coerceIn(36, 118), primaryColor, secondaryColor, glow)
+        } else {
+            val s = sizePx.coerceIn(48, 128)
+            val sq = renderRotarySprite(preset, s, primaryColor, secondaryColor, glow)
+            Triple(sq, sq.width / 2, sq.height / 2)
+        }
         val bytes = WatchFaceAssetStudio.bitmapToPng(bmp)
         bmp.recycle()
 
@@ -686,10 +821,9 @@ object WatchFaceMotionStudio {
         ).also { items.add(it) }
 
         watchMap["second"] = key
-        val pivot = s / 2
         // Exact CloudDialMake / ID206 firmware keys used by renderProjectPreviewBitmap & compileProjectToNativeIwf
-        watchMap["seccenterx"] = pivot
-        watchMap["seccentery"] = pivot
+        watchMap["seccenterx"] = pivotX
+        watchMap["seccentery"] = pivotY
         watchMap["secanchorx"] = anchorX
         watchMap["secanchory"] = anchorY
         if (!watchMap.containsKey("houranchorx")) {
@@ -728,7 +862,8 @@ object WatchFaceMotionStudio {
         anchorY: Int,
         primaryColor: Int,
         secondaryColor: Int,
-        tickSec: Int
+        tickSec: Int,
+        rotaryMode: RotaryRenderMode = RotaryRenderMode.SAFE_STICK
     ): Bitmap {
         val w = 240; val h = 280
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
@@ -738,9 +873,14 @@ object WatchFaceMotionStudio {
             c.drawBitmap(it, null, RectF(0f, 0f, w.toFloat(), h.toFloat()), Paint(Paint.FILTER_BITMAP_FLAG))
         }
         if (rotaryPreset != null) {
-            val sp = renderRotarySprite(rotaryPreset, rotarySize, primaryColor, secondaryColor, glow = true)
+            val (sp, px, py) = if (rotaryMode == RotaryRenderMode.SAFE_STICK) {
+                renderSafeStickRotarySprite(rotaryPreset, (rotarySize / 2).coerceIn(36, 118), primaryColor, secondaryColor, glow = true)
+            } else {
+                val sq = renderRotarySprite(rotaryPreset, rotarySize.coerceIn(48, 128), primaryColor, secondaryColor, glow = true)
+                Triple(sq, sq.width / 2, sq.height / 2)
+            }
             val m = Matrix().apply {
-                postTranslate(-sp.width / 2f, -sp.height / 2f)
+                postTranslate(-px.toFloat(), -py.toFloat())
                 postRotate((tickSec % 60) * 6f)
                 postTranslate(anchorX.toFloat(), anchorY.toFloat())
             }

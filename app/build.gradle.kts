@@ -11,8 +11,8 @@ android {
         applicationId = "org.openxtend"
         minSdk = 26
         targetSdk = 34
-        versionCode = 7
-        versionName = "3.3.1"
+        versionCode = 8
+        versionName = "3.3.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

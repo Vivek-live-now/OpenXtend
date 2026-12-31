@@ -1154,18 +1154,31 @@ object IwfContainerCodec {
             }
             hb.recycle()
         }
-        val finalIwfJson = if (handClampRatios.isNotEmpty() && rootObj != null) {
-            items.filter { it["widget"]?.toString() == "watch" }.forEach { wm ->
-                listOf(
-                    Triple("hour", "hourcenterx", "hourcentery"),
-                    Triple("minute", "mincenterx", "mincentery"),
-                    Triple("second", "seccenterx", "seccentery")
-                ).forEach { (hk, cxk, cyk) ->
-                    val fname = (wm[hk] as? String)?.lowercase(Locale.US) ?: return@forEach
-                    val ratio = handClampRatios[fname] ?: return@forEach
-                    (wm[cxk] as? Number)?.let { wm[cxk] = (it.toFloat() * ratio).roundToInt() }
-                    (wm[cyk] as? Number)?.let { wm[cyk] = (it.toFloat() * ratio).roundToInt() }
+        val flipSecItem = items.firstOrNull {
+            it["type"]?.toString() == "second" && it["font"]?.toString()?.startsWith("anim_") == true
+        }
+        val maskItem = items.firstOrNull {
+            it["type"]?.toString() == "icon" && it["bg"]?.toString()?.startsWith("anim_mask_") == true
+        }
+        val needsMaskSync = flipSecItem != null && maskItem != null
+        val finalIwfJson = if ((handClampRatios.isNotEmpty() || needsMaskSync) && rootObj != null) {
+            if (handClampRatios.isNotEmpty()) {
+                items.filter { it["widget"]?.toString() == "watch" }.forEach { wm ->
+                    listOf(
+                        Triple("hour", "hourcenterx", "hourcentery"),
+                        Triple("minute", "mincenterx", "mincentery"),
+                        Triple("second", "seccenterx", "seccentery")
+                    ).forEach { (hk, cxk, cyk) ->
+                        val fname = (wm[hk] as? String)?.lowercase(Locale.US) ?: return@forEach
+                        val ratio = handClampRatios[fname] ?: return@forEach
+                        (wm[cxk] as? Number)?.let { wm[cxk] = (it.toFloat() * ratio).roundToInt() }
+                        (wm[cyk] as? Number)?.let { wm[cyk] = (it.toFloat() * ratio).roundToInt() }
+                    }
                 }
+            }
+            if (needsMaskSync) {
+                maskItem!!["x"] = flipSecItem!!["x"]
+                maskItem["y"] = flipSecItem["y"]
             }
             stringifyJson(rootObj)
         } else rewrittenIwf
@@ -1227,10 +1240,12 @@ object IwfContainerCodec {
             val rawBlob = if (rawName.contains("_4bit", ignoreCase = true)) {
                 NativeIwfBuilder.encodeMono4Image(safeBmp.width, safeBmp.height, NativeIwfBuilder.bitmapToArgb(safeBmp))
             } else {
+                // Force opaque on flipbook BG-crop masks so they completely cover the tens digit on fw 15
+                val isFlipMask = cleanName.startsWith("anim_mask_", ignoreCase = true)
                 NativeIwfBuilder.encodeRawImage(
                     safeBmp.width, safeBmp.height,
                     NativeIwfBuilder.bitmapToArgb(safeBmp),
-                    forceOpaque = isBg
+                    forceOpaque = isBg || isFlipMask
                 )
             }
             addUnique(cleanName, rawBlob)

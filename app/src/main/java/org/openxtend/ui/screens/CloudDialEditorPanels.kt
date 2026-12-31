@@ -83,6 +83,7 @@ import org.openxtend.watchface.FontBadgeStyle
 import org.openxtend.watchface.FontGradientDir
 import org.openxtend.watchface.ImportedWatchProject
 import org.openxtend.watchface.IwfContainerCodec
+import org.openxtend.watchface.RotaryRenderMode
 import org.openxtend.watchface.RotarySpritePreset
 import org.openxtend.watchface.SecondFlipbookPreset
 import org.openxtend.watchface.StickerShape
@@ -155,8 +156,9 @@ internal data class MotionEditorDraft(
     val maskLeftDigit: Boolean = true,
     val maskColor: Int = 0xFF000000.toInt(),
     val useExperimentalSecondLo: Boolean = false,
-    val rotaryPreset: RotarySpritePreset = RotarySpritePreset.ARC_TURBINE,
-    val rotarySizePx: Int = 152,
+    val rotaryPreset: RotarySpritePreset = RotarySpritePreset.ORBIT_PLANET,
+    val rotaryMode: RotaryRenderMode = RotaryRenderMode.SAFE_STICK,
+    val rotarySizePx: Int = 188,
     val anchorX: Int = 120,
     val anchorY: Int = 140,
     val primaryColor: Int = 0xFF22D3EE.toInt(),
@@ -1721,6 +1723,7 @@ internal fun EditorMotionTab(
         draft.flipX,
         draft.flipY,
         draft.rotaryPreset,
+        draft.rotaryMode,
         draft.rotarySizePx,
         draft.anchorX,
         draft.anchorY,
@@ -1743,7 +1746,8 @@ internal fun EditorMotionTab(
                 anchorY = draft.anchorY,
                 primaryColor = draft.primaryColor,
                 secondaryColor = draft.secondaryColor,
-                tickSec = tickSec
+                tickSec = tickSec,
+                rotaryMode = draft.rotaryMode
             )
         }
     }
@@ -1821,14 +1825,31 @@ internal fun EditorMotionTab(
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace
             )
-            Text("True 6°/sec rotation on watch/time second hand — super light (~5 KB).", color = colors.textSecondary, fontSize = 9.5.sp)
-            Spacer(Modifier.height(8.dp))
+            Text("Use 'Safe Stick' (28 px wide, <10 KB) for ZERO black lines on boAt Xtend fw 15!", color = colors.textSecondary, fontSize = 9.5.sp)
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                RotaryRenderMode.entries.forEach { rm ->
+                    FilterChip(
+                        selected = draft.rotaryMode == rm,
+                        onClick = {
+                            val clampedSize = if (rm == RotaryRenderMode.SQUARE_TEST) draft.rotarySizePx.coerceIn(48, 128) else draft.rotarySizePx.coerceIn(80, 232)
+                            onDraftChange(draft.copy(rotaryMode = rm, rotarySizePx = clampedSize))
+                        },
+                        label = { Text(rm.label, fontSize = 9.5.sp, fontFamily = FontFamily.Monospace) }
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
             RotarySpritePreset.entries.chunked(2).forEach { row ->
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     row.forEach { preset ->
                         val active = draft.rotaryPreset == preset
-                        val thumb = remember(preset, draft.primaryColor, draft.secondaryColor) {
-                            WatchFaceMotionStudio.renderRotarySprite(preset, 64, draft.primaryColor, draft.secondaryColor, glow = false)
+                        val thumb = remember(preset, draft.rotaryMode, draft.primaryColor, draft.secondaryColor) {
+                            if (draft.rotaryMode == RotaryRenderMode.SAFE_STICK) {
+                                WatchFaceMotionStudio.renderSafeStickRotarySprite(preset, 42, draft.primaryColor, draft.secondaryColor, glow = false).first
+                            } else {
+                                WatchFaceMotionStudio.renderRotarySprite(preset, 64, draft.primaryColor, draft.secondaryColor, glow = false)
+                            }
                         }
                         Surface(
                             color = if (active) colors.secondary.copy(alpha = 0.14f) else colors.surface,
@@ -1854,8 +1875,13 @@ internal fun EditorMotionTab(
                 }
                 Spacer(Modifier.height(6.dp))
             }
-            Text("Diameter: ${draft.rotarySizePx}px (fw15 safe ≤160px • avoids u16 alpha wrap)", color = colors.textSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
-            Slider(value = draft.rotarySizePx.toFloat().coerceAtMost(160f), onValueChange = { onDraftChange(draft.copy(rotarySizePx = it.roundToInt().coerceAtMost(160))) }, valueRange = 64f..160f)
+            if (draft.rotaryMode == RotaryRenderMode.SAFE_STICK) {
+                Text("Orbit Diameter: ${draft.rotarySizePx}px (✓ 28px wide, ZERO black lines!)", color = colors.secondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                Slider(value = draft.rotarySizePx.toFloat().coerceIn(72f, 236f), onValueChange = { onDraftChange(draft.copy(rotarySizePx = it.roundToInt())) }, valueRange = 72f..236f)
+            } else {
+                Text("Square Ring Size: ${draft.rotarySizePx}px (⚠ test 48/64/80/96/120px)", color = colors.amber, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                Slider(value = draft.rotarySizePx.toFloat().coerceIn(48f, 128f), onValueChange = { onDraftChange(draft.copy(rotarySizePx = it.roundToInt())) }, valueRange = 48f..128f)
+            }
             Text("Spin Center Anchor: (${draft.anchorX}, ${draft.anchorY})", color = colors.textSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
             Slider(value = draft.anchorX.toFloat(), onValueChange = { onDraftChange(draft.copy(anchorX = it.roundToInt())) }, valueRange = 40f..200f)
             Slider(value = draft.anchorY.toFloat(), onValueChange = { onDraftChange(draft.copy(anchorY = it.roundToInt())) }, valueRange = 40f..240f)
@@ -1868,10 +1894,11 @@ internal fun EditorMotionTab(
                         anchorX = draft.anchorX,
                         anchorY = draft.anchorY,
                         primaryColor = draft.primaryColor,
-                        secondaryColor = draft.secondaryColor
+                        secondaryColor = draft.secondaryColor,
+                        renderMode = draft.rotaryMode
                     )
                     onUpdateProject(updated)
-                    onStatus("Installed 60-step '${draft.rotaryPreset.label}' on second hand!")
+                    onStatus("Installed 60-step '${draft.rotaryPreset.label}' (${draft.rotaryMode.label})!")
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.background),
                 shape = RoundedCornerShape(10.dp),
@@ -2007,7 +2034,8 @@ internal fun EditorMotionTab(
                         anchorX = draft.anchorX,
                         anchorY = draft.anchorY,
                         primaryColor = draft.primaryColor,
-                        secondaryColor = draft.secondaryColor
+                        secondaryColor = draft.secondaryColor,
+                        renderMode = draft.rotaryMode
                     )
                     updated = WatchFaceMotionStudio.applyFlipbookToProject(
                         project = updated,
