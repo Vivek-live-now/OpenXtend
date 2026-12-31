@@ -78,24 +78,52 @@ import org.openxtend.ui.theme.AppTheme
 import org.openxtend.watchface.AnalogDialStyle
 import org.openxtend.watchface.AnalogHandStyle
 import org.openxtend.watchface.BgPatternStyle
+import org.openxtend.watchface.FlipbookFrameMode
+import org.openxtend.watchface.FontBadgeStyle
+import org.openxtend.watchface.FontGradientDir
 import org.openxtend.watchface.ImportedWatchProject
 import org.openxtend.watchface.IwfContainerCodec
+import org.openxtend.watchface.RotarySpritePreset
+import org.openxtend.watchface.SecondFlipbookPreset
 import org.openxtend.watchface.StickerShape
 import org.openxtend.watchface.StudioFontStyle
 import org.openxtend.watchface.WatchFaceAssetStudio
+import org.openxtend.watchface.WatchFaceMotionStudio
+import org.openxtend.watchface.WordCaseStyle
+import java.util.Locale
 import kotlin.math.roundToInt
 
 private val StudioPaletteSwatches = listOf(
-    0xFFFFFFFF.toInt() to Color(0xFFFFFFFF),
-    0xFF22D3EE.toInt() to Color(0xFF22D3EE),
-    0xFF10B981.toInt() to Color(0xFF10B981),
-    0xFFF59E0B.toInt() to Color(0xFFF59E0B),
-    0xFFFFD54F.toInt() to Color(0xFFFFD54F),
-    0xFFFB7185.toInt() to Color(0xFFFB7185),
-    0xFFA78BFA.toInt() to Color(0xFFA78BFA),
-    0xFF60A5FA.toInt() to Color(0xFF60A5FA),
-    0xFFFB923C.toInt() to Color(0xFFFB923C),
-    0xFF0A0E17.toInt() to Color(0xFF0A0E17)
+    0xFFFFFFFF.toInt() to Color(0xFFFFFFFF), // Pure White
+    0xFFE2E8F0.toInt() to Color(0xFFE2E8F0), // Ice White
+    0xFFCBD5E1.toInt() to Color(0xFFCBD5E1), // Silver
+    0xFF94A3B8.toInt() to Color(0xFF94A3B8), // Titanium
+    0xFF22D3EE.toInt() to Color(0xFF22D3EE), // Arc Cyan
+    0xFF06B6D4.toInt() to Color(0xFF06B6D4), // Stark Cyan
+    0xFF00F0FF.toInt() to Color(0xFF00F0FF), // Neon Aqua
+    0xFF38BDF8.toInt() to Color(0xFF38BDF8), // Sky Blue
+    0xFF60A5FA.toInt() to Color(0xFF60A5FA), // Electric Blue
+    0xFF3B82F6.toInt() to Color(0xFF3B82F6), // Cobalt
+    0xFF6366F1.toInt() to Color(0xFF6366F1), // Indigo
+    0xFFA78BFA.toInt() to Color(0xFFA78BFA), // Lavender
+    0xFF8B5CF6.toInt() to Color(0xFF8B5CF6), // Violet
+    0xFFD946EF.toInt() to Color(0xFFD946EF), // Electric Magenta
+    0xFFEC4899.toInt() to Color(0xFFEC4899), // Hot Pink
+    0xFFFB7185.toInt() to Color(0xFFFB7185), // Neon Rose
+    0xFFFDA4AF.toInt() to Color(0xFFFDA4AF), // Kawaii Blush
+    0xFFEF4444.toInt() to Color(0xFFEF4444), // Crimson Red
+    0xFFFF3B30.toInt() to Color(0xFFFF3B30), // Stark Red
+    0xFFFB923C.toInt() to Color(0xFFFB923C), // Solar Orange
+    0xFFF59E0B.toInt() to Color(0xFFF59E0B), // Amber
+    0xFFFFD54F.toInt() to Color(0xFFFFD54F), // Iron Gold
+    0xFFFDE047.toInt() to Color(0xFFFDE047), // Neon Yellow
+    0xFFA3E635.toInt() to Color(0xFFA3E635), // Electric Lime
+    0xFF4ADE80.toInt() to Color(0xFF4ADE80), // Matrix Green
+    0xFF10B981.toInt() to Color(0xFF10B981), // Emerald
+    0xFF2DD4BF.toInt() to Color(0xFF2DD4BF), // Mint Teal
+    0xFFCD7F32.toInt() to Color(0xFFCD7F32), // Bronze
+    0xFFB76E79.toInt() to Color(0xFFB76E79), // Rose Gold
+    0xFF0A0E17.toInt() to Color(0xFF0A0E17)  // Obsidian
 )
 
 internal data class FontEditorDraft(
@@ -104,10 +132,38 @@ internal data class FontEditorDraft(
     val primaryColor: Int = 0xFFFFFFFF.toInt(),
     val secondaryColor: Int = 0xFF22D3EE.toInt(),
     val useGradient: Boolean = true,
+    val gradientDir: FontGradientDir = FontGradientDir.VERTICAL,
     val glow: Boolean = false,
     val strokeWidth: Float = 0f,
+    val strokeColor: Int = 0xFF080A10.toInt(),
+    val italicSkew: Float = 0f,
+    val dropShadow: Boolean = false,
+    val shadowOffsetPx: Float = 2f,
+    val badgeStyle: FontBadgeStyle = FontBadgeStyle.NONE,
+    val wordCase: WordCaseStyle = WordCaseStyle.UPPER,
+    val dateSeparator: String = "/",
     val glyphHeight: Int = 46,
     val digitSpacingPx: Int = 1
+)
+
+internal data class MotionEditorDraft(
+    val flipPreset: SecondFlipbookPreset = SecondFlipbookPreset.ARC_CORE,
+    val frameMode: FlipbookFrameMode = FlipbookFrameMode.TEN_FRAMES,
+    val flipSizePx: Int = 44,
+    val flipX: Int = 112,
+    val flipY: Int = 128,
+    val maskLeftDigit: Boolean = true,
+    val maskColor: Int = 0xFF000000.toInt(),
+    val useExperimentalSecondLo: Boolean = false,
+    val rotaryPreset: RotarySpritePreset = RotarySpritePreset.ARC_TURBINE,
+    val rotarySizePx: Int = 186,
+    val anchorX: Int = 120,
+    val anchorY: Int = 140,
+    val primaryColor: Int = 0xFF22D3EE.toInt(),
+    val secondaryColor: Int = 0xFF60A5FA.toInt(),
+    val fastPreview: Boolean = true,
+    val includeFlipInPreview: Boolean = true,
+    val includeRotaryInPreview: Boolean = true
 )
 
 internal data class AnalogEditorDraft(
@@ -139,20 +195,54 @@ internal fun StudioColorRow(
     onSelect: (Int) -> Unit
 ) {
     val colors = AppTheme.colors
+    var showCustomPicker by remember { mutableStateOf(false) }
+    val hexText = remember(selectedArgb) { String.format(Locale.US, "#%06X", selectedArgb and 0xFFFFFF) }
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Text(
-            text = label,
-            color = colors.textSecondary,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Bold,
-            fontFamily = FontFamily.Monospace
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = label,
+                color = colors.textSecondary,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace
+            )
+            Text(
+                text = hexText,
+                color = colors.primary,
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace,
+                modifier = Modifier.clickable { showCustomPicker = true }
+            )
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(7.dp)
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
+            // Custom Hex / RGB Picker chip
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(Color(selectedArgb or 0xFF000000.toInt()))
+                    .border(1.5.dp, colors.primary, CircleShape)
+                    .clickable { showCustomPicker = true },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    "+",
+                    color = if (AndroidColor.luminance(selectedArgb) > 0.5f) Color.Black else Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
             StudioPaletteSwatches.forEach { (argb, col) ->
                 val sel = (selectedArgb and 0xFFFFFF) == (argb and 0xFFFFFF)
                 Box(
@@ -170,13 +260,79 @@ internal fun StudioColorRow(
                         Icon(
                             Icons.Default.Check,
                             contentDescription = null,
-                            tint = if (argb == 0xFF0A0E17.toInt()) Color.White else Color.Black,
+                            tint = if (AndroidColor.luminance(argb) > 0.5f) Color.Black else Color.White,
                             modifier = Modifier.size(13.dp)
                         )
                     }
                 }
             }
         }
+    }
+
+    if (showCustomPicker) {
+        var rVal by remember(selectedArgb) { mutableIntStateOf(AndroidColor.red(selectedArgb)) }
+        var gVal by remember(selectedArgb) { mutableIntStateOf(AndroidColor.green(selectedArgb)) }
+        var bVal by remember(selectedArgb) { mutableIntStateOf(AndroidColor.blue(selectedArgb)) }
+        var hexDraft by remember(selectedArgb) { mutableStateOf(String.format(Locale.US, "%06X", selectedArgb and 0xFFFFFF)) }
+        val liveArgb = AndroidColor.rgb(rVal, gVal, bVal)
+        AlertDialog(
+            onDismissRequest = { showCustomPicker = false },
+            containerColor = colors.card,
+            title = { Text("Custom Color ($label)", color = colors.primary, fontSize = 14.sp, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(liveArgb))
+                            .border(1.dp, colors.border, RoundedCornerShape(10.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            String.format(Locale.US, "#%06X", liveArgb and 0xFFFFFF),
+                            color = if (AndroidColor.luminance(liveArgb) > 0.5f) Color.Black else Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                    OutlinedTextField(
+                        value = hexDraft,
+                        onValueChange = { raw ->
+                            val clean = raw.removePrefix("#").filter { it.isDigit() || it.lowercaseChar() in 'a'..'f' }.take(6).uppercase(Locale.US)
+                            hexDraft = clean
+                            if (clean.length == 6) {
+                                runCatching { clean.toInt(16) }.getOrNull()?.let { rgb ->
+                                    rVal = (rgb shr 16) and 0xFF
+                                    gVal = (rgb shr 8) and 0xFF
+                                    bVal = rgb and 0xFF
+                                }
+                            }
+                        },
+                        label = { Text("Hex (RRGGBB)", fontSize = 10.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text("R: $rVal", color = Color(0xFFFB7185), fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                    Slider(value = rVal.toFloat(), onValueChange = { rVal = it.roundToInt(); hexDraft = String.format(Locale.US, "%02X%02X%02X", rVal, gVal, bVal) }, valueRange = 0f..255f)
+                    Text("G: $gVal", color = Color(0xFF4ADE80), fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                    Slider(value = gVal.toFloat(), onValueChange = { gVal = it.roundToInt(); hexDraft = String.format(Locale.US, "%02X%02X%02X", rVal, gVal, bVal) }, valueRange = 0f..255f)
+                    Text("B: $bVal", color = Color(0xFF60A5FA), fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                    Slider(value = bVal.toFloat(), onValueChange = { bVal = it.roundToInt(); hexDraft = String.format(Locale.US, "%02X%02X%02X", rVal, gVal, bVal) }, valueRange = 0f..255f)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { onSelect(liveArgb); showCustomPicker = false }) {
+                    Text("Apply", color = colors.primary, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCustomPicker = false }) {
+                    Text("Cancel", color = colors.textSecondary)
+                }
+            }
+        )
     }
 }
 
@@ -951,13 +1107,18 @@ internal fun EditorFontsTab(
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     rowStyles.forEach { st ->
                         val active = !useCustomTtf && chosenStyle == st
-                        val previewBmp = remember(st, priColor, secColor, useGradient, glow) {
+                        val previewBmp = remember(st, priColor, secColor, useGradient, glow, draft.gradientDir, draft.italicSkew, draft.dropShadow, draft.badgeStyle) {
                             WatchFaceAssetStudio.renderFontPreviewBitmap(
                                 style = st,
                                 primaryColor = priColor,
                                 secondaryColor = if (useGradient) secColor else priColor,
                                 glow = glow,
-                                sampleText = "09:43"
+                                sampleText = "23:45",
+                                gradientDir = if (useGradient) draft.gradientDir else FontGradientDir.SOLID,
+                                italicSkew = draft.italicSkew,
+                                strokeColor = draft.strokeColor,
+                                dropShadow = draft.dropShadow,
+                                badgeStyle = draft.badgeStyle
                             )
                         }
                         Surface(
@@ -994,21 +1155,73 @@ internal fun EditorFontsTab(
         }
 
         SmartCard {
-            Text("STYLE, GRADIENT, SIZE & SPACING", color = colors.primary, fontSize = 11.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+            Text("STYLE, GRADIENT, FORMATTING & SPACING", color = colors.primary, fontSize = 11.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
             Spacer(Modifier.height(8.dp))
             StudioColorRow("Top / Primary Color", priColor) { onDraftChange(draft.copy(primaryColor = it)) }
             Spacer(Modifier.height(6.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Vertical Gradient", color = colors.textPrimary, fontSize = 12.sp)
+                Text("Gradient Fill", color = colors.textPrimary, fontSize = 12.sp)
                 Switch(checked = useGradient, onCheckedChange = { onDraftChange(draft.copy(useGradient = it)) }, colors = SwitchDefaults.colors(checkedTrackColor = colors.primary))
             }
             if (useGradient) {
-                StudioColorRow("Bottom Color", secColor) { onDraftChange(draft.copy(secondaryColor = it)) }
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FontGradientDir.entries.filter { it != FontGradientDir.SOLID }.forEach { gd ->
+                        FilterChip(
+                            selected = draft.gradientDir == gd,
+                            onClick = { onDraftChange(draft.copy(gradientDir = gd)) },
+                            label = { Text(gd.label, fontSize = 10.sp, fontFamily = FontFamily.Monospace) }
+                        )
+                    }
+                }
+                StudioColorRow("Secondary / End Color", secColor) { onDraftChange(draft.copy(secondaryColor = it)) }
                 Spacer(Modifier.height(6.dp))
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("Neon Outer Glow", color = colors.textPrimary, fontSize = 12.sp)
                 Switch(checked = glow, onCheckedChange = { onDraftChange(draft.copy(glow = it)) }, colors = SwitchDefaults.colors(checkedTrackColor = colors.secondary))
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Drop Shadow", color = colors.textPrimary, fontSize = 12.sp)
+                Switch(checked = draft.dropShadow, onCheckedChange = { onDraftChange(draft.copy(dropShadow = it)) }, colors = SwitchDefaults.colors(checkedTrackColor = colors.primary))
+            }
+            if (draft.dropShadow) {
+                Text("Shadow Offset: ${draft.shadowOffsetPx.roundToInt()}px", color = colors.textSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                Slider(value = draft.shadowOffsetPx, onValueChange = { onDraftChange(draft.copy(shadowOffsetPx = it)) }, valueRange = 1f..6f)
+            }
+            Spacer(Modifier.height(4.dp))
+            Text("BADGE / FRAME STYLE", color = colors.textSecondary, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FontBadgeStyle.entries.forEach { bs ->
+                    FilterChip(
+                        selected = draft.badgeStyle == bs,
+                        onClick = { onDraftChange(draft.copy(badgeStyle = bs)) },
+                        label = { Text(bs.label, fontSize = 10.sp, fontFamily = FontFamily.Monospace) }
+                    )
+                }
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("WORD CASE", color = colors.textSecondary, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        WordCaseStyle.entries.forEach { wc ->
+                            FilterChip(
+                                selected = draft.wordCase == wc,
+                                onClick = { onDraftChange(draft.copy(wordCase = wc)) },
+                                label = { Text(wc.label, fontSize = 9.5.sp, fontFamily = FontFamily.Monospace) }
+                            )
+                        }
+                    }
+                }
+            }
+            Text("DATE SEPARATOR", color = colors.textSecondary, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("/", "-", ".", ":").forEach { sep ->
+                    FilterChip(
+                        selected = draft.dateSeparator == sep,
+                        onClick = { onDraftChange(draft.copy(dateSeparator = sep)) },
+                        label = { Text(sep, fontSize = 11.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace) }
+                    )
+                }
             }
             Text("Digit Height (Exact for Selected): ${glyphHeight}px", color = colors.textSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
             Slider(
@@ -1038,17 +1251,28 @@ internal fun EditorFontsTab(
                 steps = 9,
                 colors = SliderDefaults.colors(thumbColor = colors.secondary, activeTrackColor = colors.secondary)
             )
-            Text("Dark Outline Stroke: ${strokeW.roundToInt()}px", color = colors.textSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+            Text("Italic Slant: ${(draft.italicSkew * 100).roundToInt()}%", color = colors.textSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+            Slider(
+                value = draft.italicSkew,
+                onValueChange = { onDraftChange(draft.copy(italicSkew = it)) },
+                valueRange = -0.30f..0.35f,
+                colors = SliderDefaults.colors(thumbColor = colors.primary, activeTrackColor = colors.primary)
+            )
+            Text("Outline Stroke: ${strokeW.roundToInt()}px", color = colors.textSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
             Slider(
                 value = strokeW,
                 onValueChange = { onDraftChange(draft.copy(strokeWidth = it)) },
-                valueRange = 0f..5f,
+                valueRange = 0f..6f,
                 colors = SliderDefaults.colors(thumbColor = colors.secondary, activeTrackColor = colors.secondary)
             )
+            if (strokeW > 0f || chosenStyle == StudioFontStyle.CUTE_ROUND) {
+                StudioColorRow("Outline Stroke Color", draft.strokeColor) { onDraftChange(draft.copy(strokeColor = it)) }
+            }
 
             Spacer(Modifier.height(6.dp))
             val tf = if (useCustomTtf) customTypeface else null
             val sec = if (useGradient) secColor else priColor
+            val gDir = if (useGradient) draft.gradientDir else FontGradientDir.SOLID
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
@@ -1065,7 +1289,15 @@ internal fun EditorFontsTab(
                             customTypeface = tf,
                             digitSpacingPx = digitSpacingPx,
                             useExactHeight = true,
-                            keepCenter = true
+                            keepCenter = true,
+                            gradientDir = gDir,
+                            italicSkew = draft.italicSkew,
+                            strokeColor = draft.strokeColor,
+                            dropShadow = draft.dropShadow,
+                            shadowOffsetPx = draft.shadowOffsetPx,
+                            badgeStyle = draft.badgeStyle,
+                            wordCase = draft.wordCase,
+                            dateSeparator = draft.dateSeparator
                         )
                         onUpdateProject(updated)
                         onStatus("Applied ${if (useCustomTtf) "Custom TTF" else chosenStyle.label} (${glyphHeight}px, gap ${digitSpacingPx}px) to #$selectedWidgetIndex")
@@ -1115,7 +1347,15 @@ internal fun EditorFontsTab(
                             customTypeface = tf,
                             digitSpacingPx = digitSpacingPx,
                             useExactHeight = false,
-                            keepCenter = true
+                            keepCenter = true,
+                            gradientDir = gDir,
+                            italicSkew = draft.italicSkew,
+                            strokeColor = draft.strokeColor,
+                            dropShadow = draft.dropShadow,
+                            shadowOffsetPx = draft.shadowOffsetPx,
+                            badgeStyle = draft.badgeStyle,
+                            wordCase = draft.wordCase,
+                            dateSeparator = draft.dateSeparator
                         )
                         onUpdateProject(updated)
                         onStatus("Applied ${if (useCustomTtf) "Custom TTF" else chosenStyle.label} to ${timeIdxs.size} time widget(s)")
@@ -1143,7 +1383,15 @@ internal fun EditorFontsTab(
                             customTypeface = tf,
                             digitSpacingPx = digitSpacingPx,
                             useExactHeight = false,
-                            keepCenter = true
+                            keepCenter = true,
+                            gradientDir = gDir,
+                            italicSkew = draft.italicSkew,
+                            strokeColor = draft.strokeColor,
+                            dropShadow = draft.dropShadow,
+                            shadowOffsetPx = draft.shadowOffsetPx,
+                            badgeStyle = draft.badgeStyle,
+                            wordCase = draft.wordCase,
+                            dateSeparator = draft.dateSeparator
                         )
                         onUpdateProject(updated)
                         onStatus("Applied ${if (useCustomTtf) "Custom TTF" else chosenStyle.label} to ${dataIdxs.size} data widget(s)")
@@ -1421,6 +1669,368 @@ internal fun EditorAnalogTab(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text("Apply Analog Dial & Needles to Face", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+
+// -----------------------------------------------------------------------------
+// MOTION TAB: Second-Hand Animation Studio ("Fake Anima" for boAt Xtend fw 15)
+//   - 12 Flipbook Presets (custom/second 10-frame / 5x2 / 2-frame loops + custom images)
+//   - 8 Rotary 60-Step Sprites (watch/time ss.png — 1 PNG, 6°/sec live hardware spin!)
+// -----------------------------------------------------------------------------
+
+@Composable
+internal fun EditorMotionTab(
+    project: ImportedWatchProject,
+    draft: MotionEditorDraft,
+    onDraftChange: (MotionEditorDraft) -> Unit,
+    onPickCustomFrames: () -> Unit,
+    onUpdateProject: (ImportedWatchProject) -> Unit,
+    onStatus: (String) -> Unit
+) {
+    val colors = AppTheme.colors
+    var tickSec by remember { mutableIntStateOf(0) }
+    LaunchedEffect(draft.fastPreview) {
+        while (true) {
+            kotlinx.coroutines.delay(if (draft.fastPreview) 320L else 1000L)
+            tickSec = (tickSec + 1) % 60
+        }
+    }
+
+    val parsedRoot = remember(project.iwfJsonRaw) {
+        runCatching { IwfContainerCodec.parseJson(project.iwfJsonRaw) as? Map<*, *> }.getOrNull()
+    }
+    val bgName = (parsedRoot?.get("bkground") as? String).orEmpty()
+    val existingBgBmp = remember(project.rootImages, bgName) {
+        val raw = if (bgName.isBlank()) null else project.rootImages.entries.firstOrNull {
+            it.key.equals(bgName, ignoreCase = true) ||
+                IwfContainerCodec.stripCloudDialSuffix(it.key).equals(IwfContainerCodec.stripCloudDialSuffix(bgName), ignoreCase = true)
+        }?.value
+        raw?.let { WatchFaceAssetStudio.decodePng(it) }
+    }
+
+    var motionPreview by remember { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(
+        tickSec,
+        existingBgBmp,
+        draft.flipPreset,
+        draft.frameMode,
+        draft.flipSizePx,
+        draft.flipX,
+        draft.flipY,
+        draft.rotaryPreset,
+        draft.rotarySizePx,
+        draft.anchorX,
+        draft.anchorY,
+        draft.primaryColor,
+        draft.secondaryColor,
+        draft.includeFlipInPreview,
+        draft.includeRotaryInPreview
+    ) {
+        motionPreview = withContext(Dispatchers.IO) {
+            WatchFaceMotionStudio.renderMotionPreviewFrame(
+                bgBitmap = existingBgBmp,
+                flipbookPreset = if (draft.includeFlipInPreview) draft.flipPreset else null,
+                frameMode = draft.frameMode,
+                flipSize = draft.flipSizePx,
+                flipX = draft.flipX,
+                flipY = draft.flipY,
+                rotaryPreset = if (draft.includeRotaryInPreview) draft.rotaryPreset else null,
+                rotarySize = draft.rotarySizePx,
+                anchorX = draft.anchorX,
+                anchorY = draft.anchorY,
+                primaryColor = draft.primaryColor,
+                secondaryColor = draft.secondaryColor,
+                tickSec = tickSec
+            )
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        SmartCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "MOTION STUDIO (LIVE ON FW 15)",
+                        color = colors.primary,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Text("Sneaks real animation through second digit & ss.png!", color = colors.textSecondary, fontSize = 9.5.sp)
+                }
+                FilterChip(
+                    selected = draft.fastPreview,
+                    onClick = { onDraftChange(draft.copy(fastPreview = !draft.fastPreview)) },
+                    label = { Text(if (draft.fastPreview) "3× Sim" else "1 FPS", fontSize = 9.5.sp, fontFamily = FontFamily.Monospace) }
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Box(
+                    modifier = Modifier
+                        .width(174.dp)
+                        .height(203.dp)
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(Color.Black)
+                        .border(2.dp, colors.primary.copy(alpha = 0.7f), RoundedCornerShape(24.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    motionPreview?.let {
+                        Image(bitmap = it.asImageBitmap(), contentDescription = "Live motion preview", contentScale = ContentScale.FillBounds, modifier = Modifier.matchParentSize())
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = draft.includeRotaryInPreview,
+                    onClick = { onDraftChange(draft.copy(includeRotaryInPreview = !draft.includeRotaryInPreview)) },
+                    label = { Text("Preview 60° Spin", fontSize = 9.5.sp, fontFamily = FontFamily.Monospace) }
+                )
+                FilterChip(
+                    selected = draft.includeFlipInPreview,
+                    onClick = { onDraftChange(draft.copy(includeFlipInPreview = !draft.includeFlipInPreview)) },
+                    label = { Text("Preview Flipbook", fontSize = 9.5.sp, fontFamily = FontFamily.Monospace) }
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            StudioColorRow("Motion Primary Color", draft.primaryColor) { onDraftChange(draft.copy(primaryColor = it)) }
+            Spacer(Modifier.height(6.dp))
+            StudioColorRow("Motion Secondary Color", draft.secondaryColor) { onDraftChange(draft.copy(secondaryColor = it)) }
+        }
+
+        // ENGINE A: 60-Step Rotating Sprite via ss.png
+        SmartCard {
+            Text(
+                "1. 60-STEP ROTARY SPRITE (ss.png • 1 IMAGE!)",
+                color = colors.secondary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace
+            )
+            Text("True 6°/sec rotation on watch/time second hand — super light (~5 KB).", color = colors.textSecondary, fontSize = 9.5.sp)
+            Spacer(Modifier.height(8.dp))
+            RotarySpritePreset.entries.chunked(2).forEach { row ->
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    row.forEach { preset ->
+                        val active = draft.rotaryPreset == preset
+                        val thumb = remember(preset, draft.primaryColor, draft.secondaryColor) {
+                            WatchFaceMotionStudio.renderRotarySprite(preset, 64, draft.primaryColor, draft.secondaryColor, glow = false)
+                        }
+                        Surface(
+                            color = if (active) colors.secondary.copy(alpha = 0.14f) else colors.surface,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(if (active) 1.5.dp else 1.dp, if (active) colors.secondary else colors.border),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { onDraftChange(draft.copy(rotaryPreset = preset)) }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Image(bitmap = thumb.asImageBitmap(), contentDescription = preset.label, modifier = Modifier.size(34.dp))
+                                Column {
+                                    Text(preset.label, color = if (active) colors.secondary else colors.textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                                    Text(preset.subtitle, color = colors.textSecondary, fontSize = 9.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+            }
+            Text("Diameter: ${draft.rotarySizePx}px", color = colors.textSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+            Slider(value = draft.rotarySizePx.toFloat(), onValueChange = { onDraftChange(draft.copy(rotarySizePx = it.roundToInt())) }, valueRange = 64f..240f)
+            Text("Spin Center Anchor: (${draft.anchorX}, ${draft.anchorY})", color = colors.textSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+            Slider(value = draft.anchorX.toFloat(), onValueChange = { onDraftChange(draft.copy(anchorX = it.roundToInt())) }, valueRange = 40f..200f)
+            Slider(value = draft.anchorY.toFloat(), onValueChange = { onDraftChange(draft.copy(anchorY = it.roundToInt())) }, valueRange = 40f..240f)
+            Button(
+                onClick = {
+                    val updated = WatchFaceMotionStudio.applyRotarySpriteToProject(
+                        project = project,
+                        preset = draft.rotaryPreset,
+                        sizePx = draft.rotarySizePx,
+                        anchorX = draft.anchorX,
+                        anchorY = draft.anchorY,
+                        primaryColor = draft.primaryColor,
+                        secondaryColor = draft.secondaryColor
+                    )
+                    onUpdateProject(updated)
+                    onStatus("Installed 60-step '${draft.rotaryPreset.label}' on second hand!")
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.background),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Apply 60-Step Rotary Sprite (${draft.rotaryPreset.label})", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        // ENGINE B: 10-Frame Flipbook via custom/second
+        SmartCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "2. FLIPBOOK SPRITE (custom/second • 12 PRESETS)",
+                        color = colors.primary,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Text("Loops 0..9 every second! Pick 10F, 5F×2, or 2F blink.", color = colors.textSecondary, fontSize = 9.5.sp)
+                }
+                OutlinedButton(
+                    onClick = onPickCustomFrames,
+                    border = BorderStroke(1.dp, colors.amber),
+                    shape = RoundedCornerShape(8.dp),
+                    contentPadding = PaddingValues(horizontal = 7.dp, vertical = 3.dp)
+                ) {
+                    Text("My Frames", color = colors.amber, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlipbookFrameMode.entries.forEach { fm ->
+                    FilterChip(
+                        selected = draft.frameMode == fm,
+                        onClick = { onDraftChange(draft.copy(frameMode = fm)) },
+                        label = { Text(fm.label, fontSize = 10.sp, fontFamily = FontFamily.Monospace) }
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            SecondFlipbookPreset.entries.chunked(2).forEach { row ->
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    row.forEach { preset ->
+                        val active = draft.flipPreset == preset
+                        val thumb = remember(preset, draft.primaryColor, draft.secondaryColor) {
+                            WatchFaceMotionStudio.renderFlipbookFrame(preset, 1, 10, 48, draft.primaryColor, draft.secondaryColor, glow = false)
+                        }
+                        Surface(
+                            color = if (active) colors.primary.copy(alpha = 0.14f) else colors.surface,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(if (active) 1.5.dp else 1.dp, if (active) colors.primary else colors.border),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { onDraftChange(draft.copy(flipPreset = preset)) }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Image(bitmap = thumb.asImageBitmap(), contentDescription = preset.label, modifier = Modifier.size(30.dp))
+                                Column {
+                                    Text(preset.label, color = if (active) colors.primary else colors.textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                                    Text(preset.subtitle, color = colors.textSecondary, fontSize = 9.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+            }
+            Text("Sprite Size: ${draft.flipSizePx}px • Pos: (${draft.flipX}, ${draft.flipY})", color = colors.textSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+            Slider(value = draft.flipSizePx.toFloat(), onValueChange = { onDraftChange(draft.copy(flipSizePx = it.roundToInt())) }, valueRange = 24f..110f)
+            Slider(value = draft.flipX.toFloat(), onValueChange = { onDraftChange(draft.copy(flipX = it.roundToInt())) }, valueRange = 0f..210f)
+            Slider(value = draft.flipY.toFloat(), onValueChange = { onDraftChange(draft.copy(flipY = it.roundToInt())) }, valueRange = 0f..250f)
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Mask left (tens) digit", color = colors.textPrimary, fontSize = 11.5.sp)
+                    Text("Hides duplicate 0..5 sprite using a solid patch", color = colors.textSecondary, fontSize = 9.5.sp)
+                }
+                Switch(checked = draft.maskLeftDigit, onCheckedChange = { onDraftChange(draft.copy(maskLeftDigit = it)) })
+            }
+            if (draft.maskLeftDigit && !draft.useExperimentalSecondLo) {
+                StudioColorRow("Mask Patch Color", draft.maskColor) { onDraftChange(draft.copy(maskColor = it)) }
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Experimental: secondlo probe", color = colors.textPrimary, fontSize = 11.5.sp)
+                    Text("Tests native single-digit 0..9 on fw 15 (no mask)", color = colors.textSecondary, fontSize = 9.5.sp)
+                }
+                Switch(checked = draft.useExperimentalSecondLo, onCheckedChange = { onDraftChange(draft.copy(useExperimentalSecondLo = it)) })
+            }
+            Spacer(Modifier.height(8.dp))
+            Button(
+                onClick = {
+                    val updated = WatchFaceMotionStudio.applyFlipbookToProject(
+                        project = project,
+                        preset = draft.flipPreset,
+                        frameMode = draft.frameMode,
+                        sizePx = draft.flipSizePx,
+                        posX = draft.flipX,
+                        posY = draft.flipY,
+                        primaryColor = draft.primaryColor,
+                        secondaryColor = draft.secondaryColor,
+                        glow = true,
+                        maskLeftDigit = draft.maskLeftDigit,
+                        maskColor = draft.maskColor,
+                        useExperimentalSecondLo = draft.useExperimentalSecondLo
+                    )
+                    onUpdateProject(updated)
+                    onStatus("Installed '${draft.flipPreset.label}' (${draft.frameMode.label}) flipbook!")
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.background),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Apply Flipbook (${draft.flipPreset.label})", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+            }
+            Spacer(Modifier.height(6.dp))
+            OutlinedButton(
+                onClick = {
+                    var updated = WatchFaceMotionStudio.applyRotarySpriteToProject(
+                        project = project,
+                        preset = draft.rotaryPreset,
+                        sizePx = draft.rotarySizePx,
+                        anchorX = draft.anchorX,
+                        anchorY = draft.anchorY,
+                        primaryColor = draft.primaryColor,
+                        secondaryColor = draft.secondaryColor
+                    )
+                    updated = WatchFaceMotionStudio.applyFlipbookToProject(
+                        project = updated,
+                        preset = draft.flipPreset,
+                        frameMode = draft.frameMode,
+                        sizePx = draft.flipSizePx,
+                        posX = draft.flipX,
+                        posY = draft.flipY,
+                        primaryColor = draft.primaryColor,
+                        secondaryColor = draft.secondaryColor,
+                        glow = true,
+                        maskLeftDigit = draft.maskLeftDigit,
+                        maskColor = draft.maskColor,
+                        useExperimentalSecondLo = draft.useExperimentalSecondLo
+                    )
+                    onUpdateProject(updated)
+                    onStatus("COMBO Applied! 60-step spin + ${draft.frameMode.label} flipbook!")
+                },
+                border = BorderStroke(1.dp, colors.amber),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Apply BOTH (Combo: 60° Spin + Flipbook!)", color = colors.amber, fontSize = 11.sp, fontWeight = FontWeight.Bold)
             }
         }
     }

@@ -30,6 +30,10 @@ import kotlin.random.Random
  */
 enum class StudioFontStyle(val id: String, val label: String, val subtitle: String) {
     BOLD_SANS("bold_sans", "Bold Sans", "Crisp modern"),
+    HUD_MICRO_DOT("stark_dot", "Stark Dot", "HD LED grid"),
+    MICRO_BLOCK("stark_grid", "Stark Grid", "Halftone block"),
+    HUD_BEVEL_LCD("hud_bevel", "HUD Bevel", "Sharp 7-seg"),
+    WIDE_SCIFI("wide_cyber", "Wide Cyber", "Stark wide"),
     CONDENSED_TALL("condensed", "Condensed", "Sport tall"),
     ROUNDED_MODERN("rounded", "Rounded", "Soft thick"),
     MINIMAL_THIN("thin", "Minimal", "Sleek light"),
@@ -38,7 +42,31 @@ enum class StudioFontStyle(val id: String, val label: String, val subtitle: Stri
     RETRO_PIXEL("pixel", "Pixel 5×7", "8-bit arcade"),
     NEON_OUTLINE("neon", "Neon Line", "Hollow glow"),
     GOTHIC_SLAB("slab", "Heavy Slab", "Sport block"),
-    DOT_MATRIX("dots", "LED Matrix", "Dot grid")
+    DOT_MATRIX("dots", "LED Matrix", "Dot grid"),
+    STENCIL_TECH("stencil", "Stencil", "Tactical cut"),
+    DOUBLE_OUTLINE("double", "Double Line", "Dual hollow"),
+    SPORT_ITALIC("italic", "Sport Italic", "Fast slant"),
+    CUTE_ROUND("cute", "Cute Round", "Soft playful")
+}
+
+enum class FontGradientDir(val id: String, val label: String) {
+    VERTICAL("v", "Vertical"),
+    HORIZONTAL("h", "Horizontal"),
+    DIAGONAL("d", "Diagonal"),
+    SOLID("s", "Solid")
+}
+
+enum class FontBadgeStyle(val id: String, val label: String) {
+    NONE("none", "None"),
+    ROUNDED_PILL("pill", "Pill BG"),
+    HUD_BORDER("hud", "Border"),
+    UNDERLINE("underline", "Underline")
+}
+
+enum class WordCaseStyle(val id: String, val label: String) {
+    UPPER("upper", "WED"),
+    TITLE("title", "Wed"),
+    LOWER("lower", "wed")
 }
 
 enum class StickerShape(val id: String, val label: String) {
@@ -533,8 +561,71 @@ object WatchFaceAssetStudio {
     }
 
     // -------------------------------------------------------------------------
-    // Font Studio (8 crisp styles + custom TTF/OTF)
+    // Font Studio (18 crisp styles + custom TTF/OTF + rich formatting)
     // -------------------------------------------------------------------------
+
+    private fun makeGradientShader(
+        w: Float,
+        h: Float,
+        primaryColor: Int,
+        secondaryColor: Int,
+        dir: FontGradientDir
+    ): Shader? = when (dir) {
+        FontGradientDir.SOLID -> null
+        FontGradientDir.HORIZONTAL -> LinearGradient(0f, 0f, w, 0f, primaryColor, secondaryColor, Shader.TileMode.CLAMP)
+        FontGradientDir.DIAGONAL -> LinearGradient(0f, 0f, w, h, primaryColor, secondaryColor, Shader.TileMode.CLAMP)
+        FontGradientDir.VERTICAL -> LinearGradient(0f, 0f, 0f, h, primaryColor, secondaryColor, Shader.TileMode.CLAMP)
+    }
+
+    private fun applyGlyphDecorations(
+        bmp: Bitmap,
+        badgeStyle: FontBadgeStyle,
+        primaryColor: Int,
+        secondaryColor: Int,
+        dropShadow: Boolean,
+        shadowOffsetPx: Float
+    ): Bitmap {
+        if (badgeStyle == FontBadgeStyle.NONE && !dropShadow) return bmp
+        val pad = if (dropShadow) shadowOffsetPx.roundToInt().coerceAtLeast(1) else 0
+        val w = bmp.width + pad
+        val h = bmp.height + pad + (if (badgeStyle == FontBadgeStyle.UNDERLINE) 4 else 0)
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(out)
+        val rect = RectF(1f, 1f, bmp.width - 1f, bmp.height - 1f)
+        when (badgeStyle) {
+            FontBadgeStyle.ROUNDED_PILL -> {
+                c.drawRoundRect(rect, min(rect.width(), rect.height()) * 0.25f, min(rect.width(), rect.height()) * 0.25f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(145, 10, 16, 28)
+                })
+            }
+            FontBadgeStyle.HUD_BORDER -> {
+                c.drawRoundRect(rect, 4f, 4f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(85, 8, 14, 26)
+                })
+                c.drawRoundRect(rect, 4f, 4f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = secondaryColor
+                    style = Paint.Style.STROKE
+                    strokeWidth = 1.6f
+                    alpha = 200
+                })
+            }
+            FontBadgeStyle.UNDERLINE -> {
+                c.drawRoundRect(RectF(2f, bmp.height.toFloat(), (bmp.width - 2).toFloat(), (bmp.height + 2.5f)), 2f, 2f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = secondaryColor
+                })
+            }
+            FontBadgeStyle.NONE -> Unit
+        }
+        if (dropShadow) {
+            val sp = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+                colorFilter = android.graphics.PorterDuffColorFilter(Color.argb(190, 0, 0, 0), android.graphics.PorterDuff.Mode.SRC_IN)
+            }
+            c.drawBitmap(bmp, shadowOffsetPx, shadowOffsetPx, sp)
+        }
+        c.drawBitmap(bmp, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG))
+        bmp.recycle()
+        return out
+    }
 
     fun renderFontPreviewBitmap(
         style: StudioFontStyle,
@@ -542,7 +633,12 @@ object WatchFaceAssetStudio {
         secondaryColor: Int = primaryColor,
         glow: Boolean = false,
         customTypeface: Typeface? = null,
-        sampleText: String = "09:43"
+        sampleText: String = "23:45",
+        gradientDir: FontGradientDir = FontGradientDir.VERTICAL,
+        italicSkew: Float = 0f,
+        strokeColor: Int = Color.rgb(8, 10, 16),
+        dropShadow: Boolean = false,
+        badgeStyle: FontBadgeStyle = FontBadgeStyle.NONE
     ): Bitmap {
         val w = 132
         val h = 44
@@ -551,8 +647,23 @@ object WatchFaceAssetStudio {
         c.drawColor(Color.rgb(12, 16, 24))
         val glyphs = mutableListOf<Bitmap>()
         for (ch in sampleText) {
-            val g = renderSingleGlyph(ch.toString(), style, 30, primaryColor, secondaryColor, strokeWidth = 0f, glow = glow, customTypeface = customTypeface)
-            glyphs.add(g)
+            val g = renderSingleGlyph(
+                ch = ch.toString(),
+                style = style,
+                height = 30,
+                primaryColor = primaryColor,
+                secondaryColor = secondaryColor,
+                strokeWidth = 0f,
+                glow = glow,
+                customTypeface = customTypeface,
+                gradientDir = gradientDir,
+                italicSkew = italicSkew,
+                strokeColor = strokeColor,
+                dropShadow = dropShadow,
+                shadowOffsetPx = 2f,
+                badgeStyle = badgeStyle
+            )
+            glyphs.add(trimAndPadHorizontal(g, 1))
         }
         val totalW = glyphs.sumOf { it.width }
         var curX = ((w - totalW) / 2f).coerceAtLeast(2f)
@@ -665,7 +776,15 @@ object WatchFaceAssetStudio {
         folderPrefix: String = "f_${style.id.take(4)}",
         digitSpacingPx: Int = 1,
         useExactHeight: Boolean = false,
-        keepCenter: Boolean = true
+        keepCenter: Boolean = true,
+        gradientDir: FontGradientDir = FontGradientDir.VERTICAL,
+        italicSkew: Float = 0f,
+        strokeColor: Int = Color.rgb(8, 10, 16),
+        dropShadow: Boolean = false,
+        shadowOffsetPx: Float = 2f,
+        badgeStyle: FontBadgeStyle = FontBadgeStyle.NONE,
+        wordCase: WordCaseStyle = WordCaseStyle.UPPER,
+        dateSeparator: String = "/"
     ): ImportedWatchProject {
         @Suppress("UNCHECKED_CAST")
         val root = runCatching { IwfContainerCodec.parseJson(project.iwfJsonRaw) as? LinkedHashMap<String, Any?> }.getOrNull()
@@ -701,7 +820,15 @@ object WatchFaceAssetStudio {
                 secondaryColor = secondaryColor,
                 strokeWidth = strokeWidth,
                 glow = glow,
-                customTypeface = customTypeface
+                customTypeface = customTypeface,
+                gradientDir = gradientDir,
+                italicSkew = italicSkew,
+                strokeColor = strokeColor,
+                dropShadow = dropShadow,
+                shadowOffsetPx = shadowOffsetPx,
+                badgeStyle = badgeStyle,
+                wordCase = wordCase,
+                dateSeparator = dateSeparator
             )
             if (rawPack.isEmpty()) continue
 
@@ -765,6 +892,12 @@ object WatchFaceAssetStudio {
         )
     }
 
+    private fun formatWordCase(raw: String, mode: WordCaseStyle): String = when (mode) {
+        WordCaseStyle.UPPER -> raw.uppercase(Locale.US)
+        WordCaseStyle.LOWER -> raw.lowercase(Locale.US)
+        WordCaseStyle.TITLE -> raw.lowercase(Locale.US).replaceFirstChar { it.uppercaseChar() }
+    }
+
     private fun generateGlyphPackForType(
         type: String,
         style: StudioFontStyle,
@@ -773,7 +906,15 @@ object WatchFaceAssetStudio {
         secondaryColor: Int,
         strokeWidth: Float,
         glow: Boolean,
-        customTypeface: Typeface?
+        customTypeface: Typeface?,
+        gradientDir: FontGradientDir = FontGradientDir.VERTICAL,
+        italicSkew: Float = 0f,
+        strokeColor: Int = Color.rgb(8, 10, 16),
+        dropShadow: Boolean = false,
+        shadowOffsetPx: Float = 2f,
+        badgeStyle: FontBadgeStyle = FontBadgeStyle.NONE,
+        wordCase: WordCaseStyle = WordCaseStyle.UPPER,
+        dateSeparator: String = "/"
     ): LinkedHashMap<String, Bitmap> {
         val out = linkedMapOf<String, Bitmap>()
         when (type) {
@@ -783,7 +924,10 @@ object WatchFaceAssetStudio {
                     "en_thur" to "THU", "en_fri" to "FRI", "en_sat" to "SAT", "en_sun" to "SUN"
                 )
                 days.forEach { (k, label) ->
-                    out[k] = renderWordGlyph(label, style, glyphHeight, primaryColor, secondaryColor, glow, customTypeface)
+                    out[k] = renderWordGlyph(
+                        formatWordCase(label, wordCase), style, glyphHeight, primaryColor, secondaryColor, glow, customTypeface,
+                        gradientDir, italicSkew, dropShadow, shadowOffsetPx, badgeStyle
+                    )
                 }
             }
             "month" -> {
@@ -793,12 +937,21 @@ object WatchFaceAssetStudio {
                     "en_sept" to "SEP", "en_oct" to "OCT", "en_nov" to "NOV", "en_dec" to "DEC"
                 )
                 months.forEach { (k, label) ->
-                    out[k] = renderWordGlyph(label, style, glyphHeight, primaryColor, secondaryColor, glow, customTypeface)
+                    out[k] = renderWordGlyph(
+                        formatWordCase(label, wordCase), style, glyphHeight, primaryColor, secondaryColor, glow, customTypeface,
+                        gradientDir, italicSkew, dropShadow, shadowOffsetPx, badgeStyle
+                    )
                 }
             }
             "apm" -> {
-                val am = renderWordGlyph("AM", style, glyphHeight, primaryColor, secondaryColor, glow, customTypeface)
-                val pm = renderWordGlyph("PM", style, glyphHeight, primaryColor, secondaryColor, glow, customTypeface)
+                val am = renderWordGlyph(
+                    formatWordCase("AM", wordCase), style, glyphHeight, primaryColor, secondaryColor, glow, customTypeface,
+                    gradientDir, italicSkew, dropShadow, shadowOffsetPx, badgeStyle
+                )
+                val pm = renderWordGlyph(
+                    formatWordCase("PM", wordCase), style, glyphHeight, primaryColor, secondaryColor, glow, customTypeface,
+                    gradientDir, italicSkew, dropShadow, shadowOffsetPx, badgeStyle
+                )
                 out["en_am"] = am
                 out["en_pm"] = pm
                 out["am"] = am.copy(Bitmap.Config.ARGB_8888, false)
@@ -806,20 +959,26 @@ object WatchFaceAssetStudio {
             }
             else -> {
                 for (d in 0..9) {
-                    out[d.toString()] = renderSingleGlyph(d.toString(), style, glyphHeight, primaryColor, secondaryColor, strokeWidth, glow, customTypeface)
+                    out[d.toString()] = renderSingleGlyph(
+                        d.toString(), style, glyphHeight, primaryColor, secondaryColor, strokeWidth, glow, customTypeface,
+                        gradientDir, italicSkew, strokeColor, dropShadow, shadowOffsetPx, badgeStyle
+                    )
                 }
                 val sep = when (type) {
                     "time" -> ":"
-                    "date" -> "/"
+                    "date" -> dateSeparator.ifBlank { "/" }
                     "battery" -> "%"
                     "distance" -> "."
                     "weather" -> "-"
                     else -> ":"
                 }
-                out["10"] = renderSingleGlyph(sep, style, glyphHeight, primaryColor, secondaryColor, strokeWidth, glow, customTypeface)
+                out["10"] = renderSingleGlyph(
+                    sep, style, glyphHeight, primaryColor, secondaryColor, strokeWidth, glow, customTypeface,
+                    gradientDir, italicSkew, strokeColor, dropShadow, shadowOffsetPx, badgeStyle
+                )
                 if (type == "weather") {
-                    out["11"] = renderWordGlyph("°C", style, glyphHeight, primaryColor, secondaryColor, glow, customTypeface)
-                    out["12"] = renderWordGlyph("°F", style, glyphHeight, primaryColor, secondaryColor, glow, customTypeface)
+                    out["11"] = renderWordGlyph("°C", style, glyphHeight, primaryColor, secondaryColor, glow, customTypeface, gradientDir, italicSkew, dropShadow, shadowOffsetPx, badgeStyle)
+                    out["12"] = renderWordGlyph("°F", style, glyphHeight, primaryColor, secondaryColor, glow, customTypeface, gradientDir, italicSkew, dropShadow, shadowOffsetPx, badgeStyle)
                 }
             }
         }
@@ -829,17 +988,81 @@ object WatchFaceAssetStudio {
     private fun typefaceFor(style: StudioFontStyle, custom: Typeface?): Typeface {
         if (custom != null) return Typeface.create(custom, Typeface.BOLD)
         return when (style) {
-            StudioFontStyle.BOLD_SANS -> Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            StudioFontStyle.BOLD_SANS,
+            StudioFontStyle.NEON_OUTLINE,
+            StudioFontStyle.DOUBLE_OUTLINE,
+            StudioFontStyle.STENCIL_TECH -> Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            StudioFontStyle.HUD_MICRO_DOT,
+            StudioFontStyle.MICRO_BLOCK,
+            StudioFontStyle.WIDE_SCIFI -> Typeface.create("sans-serif-black", Typeface.BOLD)
             StudioFontStyle.CONDENSED_TALL -> Typeface.create("sans-serif-condensed", Typeface.BOLD)
-            StudioFontStyle.ROUNDED_MODERN -> Typeface.create("sans-serif-medium", Typeface.BOLD)
+            StudioFontStyle.SPORT_ITALIC -> Typeface.create("sans-serif-condensed", Typeface.BOLD_ITALIC)
+            StudioFontStyle.ROUNDED_MODERN,
+            StudioFontStyle.CUTE_ROUND -> Typeface.create("sans-serif-medium", Typeface.BOLD)
             StudioFontStyle.MINIMAL_THIN -> Typeface.create("sans-serif-light", Typeface.NORMAL)
-            StudioFontStyle.SERIF_CLASSIC -> Typeface.create(Typeface.SERIF, Typeface.BOLD)
+            StudioFontStyle.SERIF_CLASSIC,
             StudioFontStyle.GOTHIC_SLAB -> Typeface.create(Typeface.SERIF, Typeface.BOLD)
             StudioFontStyle.LCD_DIGITAL,
+            StudioFontStyle.HUD_BEVEL_LCD,
             StudioFontStyle.RETRO_PIXEL,
             StudioFontStyle.DOT_MATRIX -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-            StudioFontStyle.NEON_OUTLINE -> Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         }
+    }
+
+    /**
+     * Renders any glyph (`0-9`, `°C`, `WED`, etc.) as a high-density Stark HUD micro-dot
+     * or halftone square-block matrix (directly inspired by `1619678444_dd4d499530.png`).
+     */
+    private fun renderMicroMatrixMask(
+        src: Bitmap,
+        height: Int,
+        primaryColor: Int,
+        secondaryColor: Int,
+        glow: Boolean,
+        asCircles: Boolean,
+        gradientDir: FontGradientDir
+    ): Bitmap {
+        val rows = 11
+        val cell = (height.toFloat() / rows).coerceAtLeast(2.2f)
+        val cols = (src.width.toFloat() / src.height.toFloat() * rows).roundToInt().coerceIn(2, 42)
+        val pad = if (glow) 4 else 1
+        val w = (cols * cell).roundToInt() + pad * 2
+        val h = (rows * cell).roundToInt() + pad * 2
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(out)
+        val shader = makeGradientShader(w.toFloat(), h.toFloat(), primaryColor, secondaryColor, gradientDir)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            if (shader != null) this.shader = shader else this.color = primaryColor
+        }
+        val gap = (cell * (if (asCircles) 0.16f else 0.19f)).coerceAtLeast(0.55f)
+        val gp = if (glow) Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = primaryColor
+            maskFilter = BlurMaskFilter(2.2f, BlurMaskFilter.Blur.NORMAL)
+            alpha = 165
+        } else null
+        val sampled = Bitmap.createScaledBitmap(src, cols, rows, true)
+        for (ry in 0 until rows) {
+            for (rx in 0 until cols) {
+                val a = Color.alpha(sampled.getPixel(rx, ry))
+                if (a > 90) {
+                    val l = pad + rx * cell + gap / 2f
+                    val t = pad + ry * cell + gap / 2f
+                    val r = l + cell - gap
+                    val b = t + cell - gap
+                    if (asCircles) {
+                        val cr = min(r - l, b - t) / 2f
+                        gp?.let { c.drawCircle((l + r) / 2f, (t + b) / 2f, cr * 1.08f, it) }
+                        c.drawCircle((l + r) / 2f, (t + b) / 2f, cr, p)
+                    } else {
+                        val rect = RectF(l, t, r, b)
+                        gp?.let { c.drawRect(rect, it) }
+                        c.drawRect(rect, p)
+                    }
+                }
+            }
+        }
+        sampled.recycle()
+        return out
     }
 
     private fun renderWordGlyph(
@@ -849,14 +1072,21 @@ object WatchFaceAssetStudio {
         primaryColor: Int,
         secondaryColor: Int,
         glow: Boolean,
-        customTypeface: Typeface?
+        customTypeface: Typeface?,
+        gradientDir: FontGradientDir = FontGradientDir.VERTICAL,
+        italicSkew: Float = 0f,
+        dropShadow: Boolean = false,
+        shadowOffsetPx: Float = 2f,
+        badgeStyle: FontBadgeStyle = FontBadgeStyle.NONE
     ): Bitmap {
         val tf = typefaceFor(style, customTypeface)
         val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = tf
             textSize = height * 0.78f
             textAlign = Paint.Align.CENTER
-            letterSpacing = 0.04f
+            letterSpacing = if (style == StudioFontStyle.WIDE_SCIFI) 0.14f else 0.04f
+            textScaleX = if (style == StudioFontStyle.WIDE_SCIFI) 1.24f else if (style == StudioFontStyle.CONDENSED_TALL) 0.85f else 1f
+            textSkewX = if (style == StudioFontStyle.SPORT_ITALIC && italicSkew == 0f) -0.22f else -italicSkew
         }
         val tw = p.measureText(text).roundToInt().coerceAtLeast(10)
         val pad = if (glow) 6 else 2
@@ -866,7 +1096,14 @@ object WatchFaceAssetStudio {
         val c = Canvas(bmp)
         val fm = p.fontMetrics
         val baseline = (h - fm.bottom - fm.top) / 2f
-        val grad = LinearGradient(0f, 0f, 0f, h.toFloat(), primaryColor, secondaryColor, Shader.TileMode.CLAMP)
+        if (style == StudioFontStyle.HUD_MICRO_DOT || style == StudioFontStyle.MICRO_BLOCK) {
+            p.color = Color.WHITE
+            c.drawText(text, w / 2f, baseline, p)
+            val mat = renderMicroMatrixMask(bmp, height, primaryColor, secondaryColor, glow, style == StudioFontStyle.HUD_MICRO_DOT, gradientDir)
+            bmp.recycle()
+            return applyGlyphDecorations(mat, badgeStyle, primaryColor, secondaryColor, dropShadow, shadowOffsetPx)
+        }
+        val shader = makeGradientShader(w.toFloat(), h.toFloat(), primaryColor, secondaryColor, gradientDir)
         if (glow) {
             val gp = Paint(p).apply {
                 color = primaryColor
@@ -875,9 +1112,9 @@ object WatchFaceAssetStudio {
             }
             c.drawText(text, w / 2f, baseline, gp)
         }
-        p.shader = grad
+        if (shader != null) p.shader = shader else p.color = primaryColor
         c.drawText(text, w / 2f, baseline, p)
-        return bmp
+        return applyGlyphDecorations(bmp, badgeStyle, primaryColor, secondaryColor, dropShadow, shadowOffsetPx)
     }
 
     private fun renderSingleGlyph(
@@ -888,16 +1125,27 @@ object WatchFaceAssetStudio {
         secondaryColor: Int,
         strokeWidth: Float,
         glow: Boolean,
-        customTypeface: Typeface?
+        customTypeface: Typeface?,
+        gradientDir: FontGradientDir = FontGradientDir.VERTICAL,
+        italicSkew: Float = 0f,
+        strokeColor: Int = Color.rgb(8, 10, 16),
+        dropShadow: Boolean = false,
+        shadowOffsetPx: Float = 2f,
+        badgeStyle: FontBadgeStyle = FontBadgeStyle.NONE
     ): Bitmap {
-        if (style == StudioFontStyle.LCD_DIGITAL && (ch.length == 1 && (ch[0] in '0'..'9' || ch in setOf(":", "/", "-", ".", "%")))) {
-            return renderSevenSegmentGlyph(ch[0], height, primaryColor, secondaryColor, glow)
+        if ((style == StudioFontStyle.LCD_DIGITAL || style == StudioFontStyle.HUD_BEVEL_LCD) &&
+            (ch.length == 1 && (ch[0] in '0'..'9' || ch in setOf(":", "/", "-", ".", "%")))
+        ) {
+            val raw = renderSevenSegmentGlyph(ch[0], height, primaryColor, secondaryColor, glow, beveled = (style == StudioFontStyle.HUD_BEVEL_LCD), gradientDir = gradientDir)
+            return applyGlyphDecorations(raw, badgeStyle, primaryColor, secondaryColor, dropShadow, shadowOffsetPx)
         }
         if (style == StudioFontStyle.RETRO_PIXEL && (ch.length == 1 && ch[0] in PIXEL_5X7)) {
-            return renderPixelGlyph(ch[0], height, primaryColor, secondaryColor, glow, asDots = false)
+            val raw = renderPixelGlyph(ch[0], height, primaryColor, secondaryColor, glow, asDots = false)
+            return applyGlyphDecorations(raw, badgeStyle, primaryColor, secondaryColor, dropShadow, shadowOffsetPx)
         }
         if (style == StudioFontStyle.DOT_MATRIX && (ch.length == 1 && ch[0] in PIXEL_5X7)) {
-            return renderPixelGlyph(ch[0], height, primaryColor, secondaryColor, glow, asDots = true)
+            val raw = renderPixelGlyph(ch[0], height, primaryColor, secondaryColor, glow, asDots = true)
+            return applyGlyphDecorations(raw, badgeStyle, primaryColor, secondaryColor, dropShadow, shadowOffsetPx)
         }
 
         val isNarrow = ch in setOf(":", ".", "/", "-")
@@ -907,16 +1155,32 @@ object WatchFaceAssetStudio {
             typeface = tf
             textSize = height * (if (style == StudioFontStyle.CONDENSED_TALL) 1.05f else 0.94f)
             textAlign = Paint.Align.CENTER
+            textScaleX = when (style) {
+                StudioFontStyle.WIDE_SCIFI -> 1.24f
+                StudioFontStyle.HUD_MICRO_DOT, StudioFontStyle.MICRO_BLOCK -> 1.06f
+                else -> 1f
+            }
+            textSkewX = if (style == StudioFontStyle.SPORT_ITALIC && italicSkew == 0f) -0.22f else -italicSkew
         }
         val measured = p.measureText(ch).roundToInt()
-        val w = (if (isNarrow) maxOf(measured + 4, (height * 0.28f).roundToInt()) else maxOf(measured + 4, (height * 0.58f).roundToInt())) + pad * 2
+        val extraSkew = (kotlin.math.abs(p.textSkewX) * height * 0.35f).roundToInt()
+        val w = (if (isNarrow) maxOf(measured + 4, (height * 0.28f).roundToInt()) else maxOf(measured + 4, (height * 0.58f).roundToInt())) + pad * 2 + extraSkew
         val h = height + pad
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         val fm = p.fontMetrics
         val baseline = (h - fm.bottom - fm.top) / 2f
-        val grad = LinearGradient(0f, pad.toFloat(), 0f, (h - pad).toFloat(), primaryColor, secondaryColor, Shader.TileMode.CLAMP)
 
+        // HD Micro-Dot / Micro-Block matrix sampled from bold glyph!
+        if (style == StudioFontStyle.HUD_MICRO_DOT || style == StudioFontStyle.MICRO_BLOCK) {
+            p.color = Color.WHITE
+            c.drawText(ch, w / 2f, baseline, p)
+            val mat = renderMicroMatrixMask(bmp, height, primaryColor, secondaryColor, glow, style == StudioFontStyle.HUD_MICRO_DOT, gradientDir)
+            bmp.recycle()
+            return applyGlyphDecorations(mat, badgeStyle, primaryColor, secondaryColor, dropShadow, shadowOffsetPx)
+        }
+
+        val shader = makeGradientShader(w.toFloat(), h.toFloat(), primaryColor, secondaryColor, gradientDir)
         if (glow) {
             val gp = Paint(p).apply {
                 color = primaryColor
@@ -925,34 +1189,82 @@ object WatchFaceAssetStudio {
             }
             c.drawText(ch, w / 2f, baseline, gp)
         }
-        if (style == StudioFontStyle.NEON_OUTLINE) {
-            p.style = Paint.Style.STROKE
-            p.strokeWidth = maxOf(1.8f, height * 0.06f)
-            p.strokeJoin = Paint.Join.ROUND
-            p.shader = grad
-            c.drawText(ch, w / 2f, baseline, p)
-        } else if (style == StudioFontStyle.GOTHIC_SLAB) {
-            val sp = Paint(p).apply {
-                this.style = Paint.Style.FILL_AND_STROKE
-                this.strokeWidth = maxOf(1.4f, height * 0.045f)
-                this.strokeJoin = Paint.Join.MITER
-                this.shader = grad
+        when (style) {
+            StudioFontStyle.NEON_OUTLINE -> {
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = maxOf(1.8f, height * 0.06f)
+                p.strokeJoin = Paint.Join.ROUND
+                if (shader != null) p.shader = shader else p.color = primaryColor
+                c.drawText(ch, w / 2f, baseline, p)
             }
-            c.drawText(ch, w / 2f, baseline, sp)
-        } else {
-            if (strokeWidth > 0f) {
-                val sp = Paint(p).apply {
+            StudioFontStyle.DOUBLE_OUTLINE -> {
+                val outerP = Paint(p).apply {
                     this.style = Paint.Style.STROKE
-                    this.strokeWidth = strokeWidth
+                    this.strokeWidth = maxOf(3.4f, height * 0.11f)
                     this.strokeJoin = Paint.Join.ROUND
-                    color = Color.argb(220, 8, 10, 16)
+                    if (shader != null) this.shader = shader else this.color = primaryColor
+                }
+                c.drawText(ch, w / 2f, baseline, outerP)
+                val innerCut = Paint(p).apply {
+                    this.style = Paint.Style.STROKE
+                    this.strokeWidth = maxOf(1.4f, height * 0.045f)
+                    this.strokeJoin = Paint.Join.ROUND
+                    this.color = Color.rgb(8, 12, 20)
+                }
+                c.drawText(ch, w / 2f, baseline, innerCut)
+            }
+            StudioFontStyle.STENCIL_TECH -> {
+                if (strokeWidth > 0f) {
+                    val sp = Paint(p).apply {
+                        this.style = Paint.Style.STROKE
+                        this.strokeWidth = strokeWidth
+                        this.color = strokeColor
+                    }
+                    c.drawText(ch, w / 2f, baseline, sp)
+                }
+                if (shader != null) p.shader = shader else p.color = primaryColor
+                c.drawText(ch, w / 2f, baseline, p)
+                // Clean tactical horizontal stencil cut
+                val cutH = (height * 0.055f).coerceAtLeast(1.8f)
+                c.drawRect(0f, h / 2f - cutH / 2f, w.toFloat(), h / 2f + cutH / 2f, Paint().apply {
+                    xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.CLEAR)
+                })
+            }
+            StudioFontStyle.GOTHIC_SLAB -> {
+                val sp = Paint(p).apply {
+                    this.style = Paint.Style.FILL_AND_STROKE
+                    this.strokeWidth = maxOf(1.4f, height * 0.045f)
+                    this.strokeJoin = Paint.Join.MITER
+                    if (shader != null) this.shader = shader else this.color = primaryColor
                 }
                 c.drawText(ch, w / 2f, baseline, sp)
             }
-            p.shader = grad
-            c.drawText(ch, w / 2f, baseline, p)
+            StudioFontStyle.CUTE_ROUND -> {
+                val sp = Paint(p).apply {
+                    this.style = Paint.Style.STROKE
+                    this.strokeWidth = maxOf(3.0f, height * 0.095f)
+                    this.strokeJoin = Paint.Join.ROUND
+                    this.color = strokeColor
+                }
+                c.drawText(ch, w / 2f, baseline, sp)
+                if (shader != null) p.shader = shader else p.color = primaryColor
+                c.drawText(ch, w / 2f, baseline, p)
+            }
+            else -> {
+                if (strokeWidth > 0f) {
+                    val sp = Paint(p).apply {
+                        this.style = Paint.Style.STROKE
+                        this.strokeWidth = strokeWidth
+                        this.strokeJoin = Paint.Join.ROUND
+                        color = strokeColor
+                    }
+                    c.drawText(ch, w / 2f, baseline, sp)
+                }
+                if (shader != null) p.shader = shader else p.color = primaryColor
+                c.drawText(ch, w / 2f, baseline, p)
+            }
         }
-        return bmp
+        return applyGlyphDecorations(bmp, badgeStyle, primaryColor, secondaryColor, dropShadow, shadowOffsetPx)
     }
 
     private fun renderSevenSegmentGlyph(
@@ -960,7 +1272,9 @@ object WatchFaceAssetStudio {
         height: Int,
         primaryColor: Int,
         secondaryColor: Int,
-        glow: Boolean
+        glow: Boolean,
+        beveled: Boolean = false,
+        gradientDir: FontGradientDir = FontGradientDir.VERTICAL
     ): Bitmap {
         val pad = if (glow) 5 else 2
         val isSep = ch == ':' || ch == '.'
@@ -968,9 +1282,9 @@ object WatchFaceAssetStudio {
         val h = height + pad
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
-        val grad = LinearGradient(0f, pad.toFloat(), 0f, (h - pad).toFloat(), primaryColor, secondaryColor, Shader.TileMode.CLAMP)
+        val shader = makeGradientShader(w.toFloat(), h.toFloat(), primaryColor, secondaryColor, gradientDir)
         val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = grad
+            if (shader != null) this.shader = shader else this.color = primaryColor
             style = Paint.Style.FILL
         }
         val gp = if (glow) Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -996,7 +1310,7 @@ object WatchFaceAssetStudio {
         }
         if (ch == '/' || ch == '%') {
             val lineP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = grad
+                if (shader != null) this.shader = shader else this.color = primaryColor
                 strokeWidth = (height * 0.09f).coerceAtLeast(2f)
                 strokeCap = Paint.Cap.ROUND
             }
@@ -1019,13 +1333,13 @@ object WatchFaceAssetStudio {
             '-' -> 0b0000001
             else -> 0
         }
-        val t = (height * 0.13f).coerceAtLeast(2.5f)
+        val t = (height * 0.135f).coerceAtLeast(2.5f)
         val x0 = pad.toFloat()
         val x1 = (w - pad).toFloat()
         val y0 = pad.toFloat()
         val y1 = (h - pad).toFloat()
         val ym = (y0 + y1) / 2f
-        val gap = 1.6f
+        val gap = if (beveled) 1.9f else 1.6f
         val segs = listOf(
             RectF(x0 + t * 0.6f, y0, x1 - t * 0.6f, y0 + t),                // a
             RectF(x1 - t, y0 + t * 0.6f, x1, ym - gap),                     // b
@@ -1038,8 +1352,25 @@ object WatchFaceAssetStudio {
         segs.forEachIndexed { idx, rect ->
             val on = (mask and (1 shl (6 - idx))) != 0
             if (on) {
-                gp?.let { c.drawRoundRect(rect, t / 2f, t / 2f, it) }
-                c.drawRoundRect(rect, t / 2f, t / 2f, p)
+                if (beveled) {
+                    val chm = min(rect.width(), rect.height()) * 0.42f
+                    val path = Path().apply {
+                        if (rect.width() > rect.height()) {
+                            moveTo(rect.left + chm, rect.top); lineTo(rect.right - chm, rect.top)
+                            lineTo(rect.right, rect.centerY()); lineTo(rect.right - chm, rect.bottom)
+                            lineTo(rect.left + chm, rect.bottom); lineTo(rect.left, rect.centerY()); close()
+                        } else {
+                            moveTo(rect.centerX(), rect.top); lineTo(rect.right, rect.top + chm)
+                            lineTo(rect.right, rect.bottom - chm); lineTo(rect.centerX(), rect.bottom)
+                            lineTo(rect.left, rect.bottom - chm); lineTo(rect.left, rect.top + chm); close()
+                        }
+                    }
+                    gp?.let { c.drawPath(path, it) }
+                    c.drawPath(path, p)
+                } else {
+                    gp?.let { c.drawRoundRect(rect, t / 2f, t / 2f, it) }
+                    c.drawRoundRect(rect, t / 2f, t / 2f, p)
+                }
             }
         }
         return bmp

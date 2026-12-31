@@ -1516,6 +1516,8 @@ object IwfContainerCodec {
             "minhi" -> (min / 10).toString()
             "minlo" -> (min % 10).toString()
             "second" -> String.format(Locale.US, "%02d", sec)
+            "secondhi" -> (sec / 10).toString()
+            "secondlo" -> (sec % 10).toString()
             "date" -> "12/30"
             "day" -> "30"
             "year" -> "2026"
