@@ -1081,13 +1081,6 @@ fun WatchFaceScreen(
                             }
                         }
                     }
-                    StudioToggleChip(
-                        label = "Center Vertical Stacked (55)",
-                        selected = config.wallpaperGridLocation == 55,
-                        accent = AccentGreen,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = { config = config.copy(wallpaperGridLocation = 55) }
-                    )
                 }
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
@@ -1335,9 +1328,9 @@ fun WatchFaceScreen(
                         )
                         Text(
                             text = if (config.style == WatchFaceStyle.SAIYAN_AURA) {
-                                "Experimental (turn=0 loop, bmp) — OFF keeps static SSJ Gold"
+                                "fw 15 confirmed static on frame 0 (turn=0/1 tested) — OFF keeps SSJ Gold"
                             } else {
-                                "Experimental (turn=0 loop, bmp; static frame 0 if fw 15 ignores anima)"
+                                "fw 15 confirmed static on frame 0 (turn=0/1 tested; keeps static artwork)"
                             },
                             color = TextSecondary,
                             fontSize = 10.sp

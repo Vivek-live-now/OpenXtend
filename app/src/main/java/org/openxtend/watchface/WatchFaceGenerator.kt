@@ -846,11 +846,10 @@ object WatchFaceGenerator {
             canvas.drawText(label.ifBlank { "PICK PHOTO" }, size / 2f, size * 0.50f, subtle)
         }
 
-        // Overlay firmware-faithful V3 0x0032 time + sub-widget at the chosen 3x3 grid location (1..9, 55)
-        val loc = config.wallpaperGridLocation
-        val isVertical = (loc == 55)
-        val col = if (isVertical) 1 else ((loc - 1).coerceIn(0, 8) % 3) // 0=left, 1=center, 2=right
-        val row = if (isVertical) 1 else ((loc - 1).coerceIn(0, 8) / 3) // 0=top, 1=mid, 2=bottom
+        // Overlay firmware-faithful V3 0x0032 time + sub-widget at the chosen 3x3 grid location (1..9)
+        val loc = config.wallpaperGridLocation.coerceIn(1, 9)
+        val col = (loc - 1) % 3 // 0=left, 1=center, 2=right
+        val row = (loc - 1) / 3 // 0=top, 1=mid, 2=bottom
         val align = when (col) {
             0 -> Paint.Align.LEFT
             2 -> Paint.Align.RIGHT
@@ -872,7 +871,7 @@ object WatchFaceGenerator {
             else -> dateText.take(6) // e.g. "THU 31"
         }
 
-        val timePaint = textPaint((if (isVertical) 46f else 36f) * s, primary, bold, true).apply {
+        val timePaint = textPaint(36f * s, primary, bold, true).apply {
             textAlign = align
             setShadowLayer(4f * s, 1f * s, 1.5f * s, Color.argb(185, 0, 0, 0))
         }
@@ -881,25 +880,16 @@ object WatchFaceGenerator {
             setShadowLayer(3f * s, 1f * s, 1f * s, Color.argb(185, 0, 0, 0))
         }
 
-        if (isVertical) {
-            val midY = size / 2f
-            canvas.drawText(hourText, anchorX, midY - 6f * s, timePaint)
-            canvas.drawText(minText, anchorX, midY + 42f * s, timePaint)
-            if (!config.wallpaperHideWidget) {
-                canvas.drawText(widgetText, anchorX, midY + 66f * s, subPaint)
-            }
-        } else {
-            val baseSubY = when (row) {
-                0 -> 36f * s
-                1 -> size / 2f - 10f * s
-                else -> size - 58f * s
-            }
-            val baseTimeY = baseSubY + 38f * s
-            if (!config.wallpaperHideWidget) {
-                canvas.drawText(widgetText, anchorX, baseSubY, subPaint)
-            }
-            canvas.drawText(timeText, anchorX, baseTimeY, timePaint)
+        val baseSubY = when (row) {
+            0 -> 36f * s
+            1 -> size / 2f - 10f * s
+            else -> size - 58f * s
         }
+        val baseTimeY = baseSubY + 38f * s
+        if (!config.wallpaperHideWidget) {
+            canvas.drawText(widgetText, anchorX, baseSubY, subPaint)
+        }
+        canvas.drawText(timeText, anchorX, baseTimeY, timePaint)
         @Suppress("UNUSED_VARIABLE")
         val unused = secText + amPm + tempC
     }
