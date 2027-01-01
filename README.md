@@ -26,6 +26,12 @@
 | :---: | :---: | :---: | :---: |
 | <img src="docs/images/app-presets-templates.jpg" width="210" alt="Watch face presets, Ultimate templates, and local library" /> | <img src="docs/images/app-gemini-ai.jpg" width="210" alt="Gemini AI voice history and 0x11 mSBC status" /> | <img src="docs/images/app-controls.jpg" width="210" alt="Hardware controls with safety-guarded 0x03 0x27 timeout" /> | <img src="docs/images/app-alerts.jpg" width="210" alt="Notification bridge test pipeline and per-app filters" /> |
 
+### JARVIS Extreme AI (`v3.7.1`)
+
+| Live Actions & `V3 0x0016` ACK | Free Live Web Search & Follow-Ups | Multi-Turn Persona & Hinglish Wit |
+| :---: | :---: | :---: |
+| <img src="docs/images/app-jarvis-actions.jpg" width="240" alt="Instant WhatsApp launch, Wi-Fi settings, live Jan 1 headlines, and V3 0x0016 ACK" /> | <img src="docs/images/app-jarvis-web.jpg" width="240" alt="Free DuckDuckGo + Google News RSS cricket score and multi-turn Q&A" /> | <img src="docs/images/app-jarvis-wit.jpg" width="240" alt="JARVIS persona with Hinglish humor, name memory, and calculus on wrist" /> |
+
 ---
 
 ## Why OpenXtend?
@@ -39,7 +45,8 @@ The official `com.boat.Xtend.two` ("boAt Wave") app and the OEM `VeryFit` app de
 * **Zero Cloud Dependency:** Runs 100% locally on your phone (optional user-supplied Gemini API key only for voice AI). No logins, no tracking, no OEM servers.
 * **Instant Time, Format & Weather Sync:** Synchronizes RTC clock (`03 01`), 12h/24h format (`03 11`, 17-byte struct), and live weather (`0A 01` + `0A 02`) directly over BLE.
 * **Live Telemetry & Health History:** Battery % and cell voltage (`mV`), steps, live HR (`02 A0`), V3 `0x0004` sync for Heart Rate (`0x03`), Stress (`0x02`), SpO2 (`0x01`), and Sleep (`0x07`), concentric **Activity Rings** (with **Active Move kcal** separated from raw watch **BMR + Active** total), 24-hour step bars, sparkline trend cards, Training workout tracker, Profile/Goals/Badges, Watch Shortcuts, and local JSON backup.
-* **Native Watch Voice / AI (`0x11` mSBC + `V3 0x0016`):** Captures the watch's live 16 kHz HFP wideband **mSBC** mic stream (`11 02`), decodes it in pure Kotlin (`MsbcDecoder`), transcribes/answers via Gemini with quota-saving controls (`GeminiQuotaSaver`), and renders replies **directly on the native Alexa watch screen** via `V3 0x0016`.
+* **JARVIS Extreme AI (`0x11` mSBC + `V3 0x0016` + 26 Safe Tools):** Captures the watch's live 16 kHz HFP wideband **mSBC** mic stream (`11 02`), decodes it in pure Kotlin (`MsbcDecoder`), and renders replies **directly on the native Alexa watch screen** via `V3 0x0016`. Includes **26 allowlisted watch/phone tools** (multi-tool batching), **multi-turn memory** (3-min TTL), **persona/language/name** (`JARVIS`, `Hinglish`, `Hindi`, `Coach`, `Tactical`, `Custom`), **Memory Bank notes**, **One-Phrase Modes** (`Sleep`/`Focus`/`Gym`/`Morning`), **Smart Home HTTP(S) Webhooks**, **native `RemoteInput` quick-reply**, **Calendar event reading**, **16-app launcher** (instant via Overlay + notification fallback), **offline fast-path (0 API calls)**, **Google Search grounding**, and automatic zero-quota **DuckDuckGo + Google News RSS** live web search fallback.
+* **Verified Watch Alarms & Find My Phone:** Byte-exact **V3 `0x000E` / `0x000F`** 10-slot alarms (with live readback & ACK verification) and hardware-fixed **`07 02`** Find My Phone polarity (`00` start / `01` stop, loop/vibrator cleanup with zero echo loops).
 * **Direct Notifications & Hardware Controls:** Native `NotificationListenerService` converts WhatsApp, Telegram, Signal, SMS, Instagram, and incoming call alerts into iDO `0x05` packets; controls cover Raise-to-Wake (`03 28`), Music Control (`03 2A`), Brightness (`03 32`), Wrist Hand (`03 22`), Continuous HR/SpO2/Stress (`03 25`/`03 44`/`03 45`), Reminders (`03 20`/`03 60`), DND (`03 29`), Find My Watch (`06 04`), Reboot (`F0 01`), Shutdown (`F0 03`), and clean **Exit App & Auto-Stop on Disconnect**.
 * **On-Device Watch Face Studio (`240×280` ID206):**
   * **19 Ready-to-Edit Presets & Templates:** 8 Studio presets (`Neko Peek`, `Saiyan Aura`, `Mochi Beam`, `Photo Dial`, `Cyber OLED`, `Minimal Analog`, `Fitness HUD`, `Solar Amber`) + 11 Ultimate templates (`J.A.R.V.I.S.`, `Arabic 1–12`, `Neon Hybrid`, `LED Matrix Pro`, `Roman Gold`, `Diver Night`, `Chrono Sport`, `LCD Retro`, `Bauhaus Dots`, `Hollow Neon`, `Clean Blank`).
@@ -86,6 +93,8 @@ OpenXtend communicates with the watch using the **Realtek / iDO BLE Protocol**:
 | **Brightness** | `03 32 ...` | 12-byte brightness / auto-brightness config |
 | **Weather Sync** | `03 2D AA ...`, `0A 01` (18 B), `0A 02` (20 B) | Enables & pushes current + 3-day forecast & city |
 | **Find Watch** | `06 04 [00/01]` | Triggers watch vibration motor (replaces legacy `03 21`) |
+| **Watch Alarms (V3)** | V3 `0x000E` (set) / `0x000F` (get) | 10-slot alarms (`status=0x55` active / `0xAA` hidden, `repeat` bit0=ON) |
+| **Find Phone (Watch→Phone)** | RX `07 02` (`00`=start, `01`=stop) / `03 26` | Synchronized looping ringtone + vibrator with debounce |
 | **Incoming Call** | `05 01 01 01 00 [len] [Name...]` | Shows caller name on watch screen |
 | **End Call** | `05 02 01` | Dismisses incoming call alert |
 | **Alerts / Fallback** | `05 03 [chunks] [idx] [type] [len]...` | WhatsApp/Telegram/SMS/Instagram alerts |
@@ -109,8 +118,11 @@ OpenXtend/
 │   │   ├── MainActivity.kt                  # Jetpack Compose UI shell & tabs
 │   │   ├── OpenXtendApp.kt                  # Application lifecycle & service launcher
 │   │   ├── ai/
-│   │   │   ├── GeminiService.kt             # Audio transcription & AI replies
-│   │   │   └── GeminiQuotaSaver.kt          # Rate/quota protection helpers
+│   │   │   ├── GeminiService.kt             # Audio/text AI, multi-turn & Search grounding
+│   │   │   ├── GeminiQuotaSaver.kt          # Quota protection & 0-API fast-path router
+│   │   │   ├── WatchVoiceActions.kt         # 26 allowlisted watch/phone/JARVIS tools
+│   │   │   ├── JarvisStore.kt               # Persona, memory, notes, modes & webhooks
+│   │   │   └── FreeWebSearch.kt             # Zero-quota DDG + Google News RSS fallback
 │   │   ├── ble/
 │   │   │   ├── IdoGattAttributes.kt         # UUID constants
 │   │   │   ├── IdoBleManager.kt             # Scanner, FIFO queue & V3/D1 flows
