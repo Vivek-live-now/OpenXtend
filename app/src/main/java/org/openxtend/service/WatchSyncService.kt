@@ -9,6 +9,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
@@ -24,11 +25,13 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.provider.AlarmClock
+import android.provider.CalendarContract
 import android.provider.MediaStore
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.view.KeyEvent
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -51,7 +54,9 @@ import org.openxtend.ai.JarvisDefaults
 import org.openxtend.ai.JarvisStore
 import org.openxtend.ai.PhoneAppTarget
 import org.openxtend.ai.PhoneMediaCommand
+import org.openxtend.ai.PhoneRingerMode
 import org.openxtend.ai.ReminderKind
+import org.openxtend.ai.SystemPanelTarget
 import org.openxtend.ai.WatchVoiceAction
 import org.openxtend.ai.WatchVoiceActions
 import org.openxtend.ai.WatchVoiceContext
@@ -391,9 +396,8 @@ class WatchSyncService : Service() {
         } else ""
 
         val notifSummary = if (cfg.includeNotifications) {
-            WatchSettingsRepository.notificationHistory.value.take(5).joinToString(" | ") {
-                "${it.appName} ${it.title}: ${it.text.take(45)}"
-            }
+            val list = NotificationCollectorService.recentNotifications.value.take(5)
+            list.joinToString(" | ") { "${it.appName} ${it.title}: ${it.text.take(45)}" }
         } else ""
 
         return WatchVoiceContext(
@@ -590,7 +594,18 @@ class WatchSyncService : Service() {
             is WatchVoiceAction.SetPhoneTimer -> launchPhoneTimer(action.seconds, action.label)
             is WatchVoiceAction.SetPhoneAlarm -> launchPhoneAlarm(action.hour, action.minute, action.label)
             is WatchVoiceAction.GetNotifications -> formatRecentNotifications(action.count)
+            is WatchVoiceAction.ReplyLastNotification -> NotificationCollectorService.sendQuickReply(applicationContext, action.message, action.sender)
+            is WatchVoiceAction.SetRingerMode -> executeSetRingerMode(action.mode)
+            is WatchVoiceAction.OpenSystemPanel -> launchSystemPanel(action.panel)
+            is WatchVoiceAction.GetCalendarEvents -> readUpcomingCalendarEvents(action.daysAhead)
             is WatchVoiceAction.OpenPhoneApp -> launchPhoneApp(action.app)
+            is WatchVoiceAction.WebSearch -> {
+                val res = geminiService.askWebSearch(action.query, buildVoiceContext())
+                res.fold(
+                    onSuccess = { it },
+                    onFailure = { "Search failed: ${it.message?.take(120) ?: "unavailable"}" }
+                )
+            }
 
             // Memory, Modes & Smart Home Tools
             is WatchVoiceAction.SaveNote -> {
@@ -747,9 +762,101 @@ class WatchSyncService : Service() {
     }
 
     private fun formatRecentNotifications(count: Int): String {
-        val items = WatchSettingsRepository.notificationHistory.value.take(count.coerceIn(1, 10))
+        val items = NotificationCollectorService.recentNotifications.value.take(count.coerceIn(1, 10))
         if (items.isEmpty()) return "No recent notifications."
         return items.joinToString(" | ") { "${it.appName} ${it.title}: ${it.text.take(40)}" }.take(215)
+    }
+
+    private fun executeSetRingerMode(mode: PhoneRingerMode): String {
+        val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        return try {
+            when (mode) {
+                PhoneRingerMode.NORMAL -> {
+                    audio.ringerMode = AudioManager.RINGER_MODE_NORMAL
+                    "Phone ringer set to Normal."
+                }
+                PhoneRingerMode.VIBRATE -> {
+                    audio.ringerMode = AudioManager.RINGER_MODE_VIBRATE
+                    "Phone set to Vibrate."
+                }
+                PhoneRingerMode.SILENT -> {
+                    if (!nm.isNotificationPolicyAccessGranted) {
+                        val intent = Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        runCatching { startActivity(intent) }
+                        "Grant Do Not Disturb access on phone for Silent mode."
+                    } else {
+                        audio.ringerMode = AudioManager.RINGER_MODE_SILENT
+                        "Phone set to Silent."
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            "Couldn't change ringer mode: ${e.message?.take(40)}"
+        }
+    }
+
+    private fun launchSystemPanel(panel: SystemPanelTarget): String {
+        return try {
+            val intent = when (panel) {
+                SystemPanelTarget.WIFI -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)
+                } else Intent(Settings.ACTION_WIFI_SETTINGS)
+                SystemPanelTarget.BLUETOOTH -> Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
+                SystemPanelTarget.HOTSPOT -> Intent(Settings.ACTION_WIRELESS_SETTINGS)
+                SystemPanelTarget.AIRPLANE -> Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS)
+                SystemPanelTarget.DISPLAY -> Intent(Settings.ACTION_DISPLAY_SETTINGS)
+                SystemPanelTarget.SOUND -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    Intent(Settings.Panel.ACTION_VOLUME)
+                } else Intent(Settings.ACTION_SOUND_SETTINGS)
+                SystemPanelTarget.BATTERY -> Intent(Intent.ACTION_POWER_USAGE_SUMMARY)
+                SystemPanelTarget.NOTIFICATIONS -> Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                }
+            }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+            "Opened ${panel.label} settings."
+        } catch (e: Exception) {
+            "Couldn't open ${panel.label} settings."
+        }
+    }
+
+    private fun readUpcomingCalendarEvents(daysAhead: Int): String {
+        if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) {
+            return "Grant Calendar permission in JARVIS settings to read events."
+        }
+        return try {
+            val startMs = System.currentTimeMillis()
+            val endMs = startMs + daysAhead.coerceIn(1, 14) * 24L * 60L * 60L * 1000L
+            val builder = CalendarContract.Instances.CONTENT_URI.buildUpon()
+            android.content.ContentUris.appendId(builder, startMs)
+            android.content.ContentUris.appendId(builder, endMs)
+            val projection = arrayOf(
+                CalendarContract.Instances.TITLE,
+                CalendarContract.Instances.BEGIN
+            )
+            val timeFmt = java.text.SimpleDateFormat("EEE h:mm a", java.util.Locale.getDefault())
+            val lines = mutableListOf<String>()
+            contentResolver.query(
+                builder.build(),
+                projection,
+                null,
+                null,
+                "${CalendarContract.Instances.BEGIN} ASC"
+            )?.use { cursor ->
+                while (cursor.moveToNext() && lines.size < 4) {
+                    val title = cursor.getString(0)?.trim().orEmpty().ifEmpty { "Event" }
+                    val begin = cursor.getLong(1)
+                    lines.add("${timeFmt.format(java.util.Date(begin))}: ${title.take(30)}")
+                }
+            }
+            if (lines.isEmpty()) "No calendar events in the next $daysAhead day(s)." else lines.joinToString(" | ")
+        } catch (e: Exception) {
+            "Couldn't read calendar: ${e.message?.take(40)}"
+        }
     }
 
     private fun launchPhoneApp(app: PhoneAppTarget): String {
@@ -759,6 +866,15 @@ class WatchSyncService : Service() {
                 PhoneAppTarget.MAPS -> packageManager.getLaunchIntentForPackage("com.google.android.apps.maps")
                 PhoneAppTarget.SPOTIFY -> packageManager.getLaunchIntentForPackage("com.spotify.music")
                 PhoneAppTarget.YOUTUBE -> packageManager.getLaunchIntentForPackage("com.google.android.youtube")
+                PhoneAppTarget.YT_MUSIC -> packageManager.getLaunchIntentForPackage("com.google.android.apps.youtube.music")
+                PhoneAppTarget.WHATSAPP -> packageManager.getLaunchIntentForPackage("com.whatsapp")
+                PhoneAppTarget.TELEGRAM -> packageManager.getLaunchIntentForPackage("org.telegram.messenger")
+                PhoneAppTarget.INSTAGRAM -> packageManager.getLaunchIntentForPackage("com.instagram.android")
+                PhoneAppTarget.CHROME -> packageManager.getLaunchIntentForPackage("com.android.chrome")
+                PhoneAppTarget.GMAIL -> packageManager.getLaunchIntentForPackage("com.google.android.gm")
+                PhoneAppTarget.MESSAGES -> packageManager.getLaunchIntentForPackage("com.google.android.apps.messaging")
+                    ?: Intent(Intent.ACTION_MAIN).apply { addCategory(Intent.CATEGORY_APP_MESSAGING) }
+                PhoneAppTarget.PHONE -> Intent(Intent.ACTION_DIAL)
                 PhoneAppTarget.CLOCK -> Intent(AlarmClock.ACTION_SHOW_ALARMS)
                 PhoneAppTarget.SETTINGS -> Intent(Settings.ACTION_SETTINGS)
                 PhoneAppTarget.CALCULATOR -> Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_CALCULATOR)

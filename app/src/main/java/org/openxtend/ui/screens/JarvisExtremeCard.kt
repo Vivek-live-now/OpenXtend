@@ -1,6 +1,13 @@
 package org.openxtend.ui.screens
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -47,6 +54,15 @@ fun JarvisExtremeCard(
     var newHookMethod by remember { mutableStateOf("POST") }
     var newHookToken by remember { mutableStateOf("") }
     var showAddWebhook by remember { mutableStateOf(false) }
+    var hasCalendarPerm by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    val calendarPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        hasCalendarPerm = granted
+        onStatusFeedback(if (granted) "Calendar access granted." else "Calendar permission denied.")
+    }
 
     fun updateCfg(updated: org.openxtend.ai.JarvisConfig) {
         cfg = updated
@@ -76,7 +92,7 @@ fun JarvisExtremeCard(
                             fontFamily = FontFamily.Monospace
                         )
                         val badges = buildList {
-                            add("21 TOOLS")
+                            add("26 TOOLS")
                             if (cfg.multiTurnEnabled) add("MEM")
                             if (cfg.offlineFastPathEnabled) add("FAST")
                             if (cfg.searchGroundingEnabled) add("SEARCH")
@@ -233,6 +249,41 @@ fun JarvisExtremeCard(
                     }
                     JarvisToggleRow("Recent Notifications Digest", cfg.includeNotifications) {
                         updateCfg(cfg.copy(includeNotifications = it))
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                if (!hasCalendarPerm) {
+                                    calendarPermLauncher.launch(Manifest.permission.READ_CALENDAR)
+                                } else {
+                                    onStatusFeedback("Calendar access already granted.")
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.CalendarMonth, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(if (hasCalendarPerm) "Calendar OK" else "Grant Calendar", fontSize = 10.5.sp)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.VolumeOff, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Silent Access", fontSize = 10.5.sp)
+                        }
                     }
 
                     HorizontalDivider(color = AppTheme.colors.border)

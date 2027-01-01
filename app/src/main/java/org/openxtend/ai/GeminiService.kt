@@ -173,14 +173,11 @@ class GeminiService(private val context: Context) {
         val wantsSearchDirect = cfg.searchGroundingEnabled && GeminiQuotaSaver.looksLikeLiveWebQuery(prompt)
 
         val result = if (wantsSearchDirect) {
-            runWithFallbackTurn(apiKey) { model ->
-                queryModelText(model, apiKey, prompt, watchContext, includeTools = false, useSearchGrounding = true, history = history)
-            }
+            askWebSearch(prompt, watchContext).map { GeminiTurnResult.TextReply(it, grounded = true) }
         } else {
-            val first = runWithFallbackTurn(apiKey) { model ->
-                queryModelText(model, apiKey, prompt, watchContext, includeTools = useTools, useSearchGrounding = cfg.searchGroundingEnabled && !useTools, history = history)
+            runWithFallbackTurn(apiKey) { model ->
+                queryModelText(model, apiKey, prompt, watchContext, includeTools = useTools, useSearchGrounding = false, history = history)
             }
-            first
         }
 
         val turn = result.getOrNull()
@@ -245,7 +242,10 @@ class GeminiService(private val context: Context) {
         val ctxSnippet = WatchVoiceActions.buildContextSnippet(watchContext)
         val personaInstruction = WatchVoiceActions.buildPersonaInstruction(watchContext)
         val toolHint = if (useTools) {
-            "If the user requests one or more watch, phone, note, mode, or smart-home actions (you may call MULTIPLE functions in one turn for requests like 'good night' or 'gym mode'), call the matching function(s) directly. "
+            val searchHint = if (cfg.searchGroundingEnabled) {
+                "For ANY real-time/live web info (news, cricket/sports scores, stock prices, latest events, even in Hindi/Hinglish), call web_search(query). "
+            } else ""
+            "If the user requests one or more watch, phone, reply, calendar, note, mode, or smart-home actions (you may call MULTIPLE functions in one turn), call the matching function(s) directly. $searchHint"
         } else ""
         val promptInstruction =
             "The user spoke into their smartwatch microphone. Current local date and time: $nowText. $ctxSnippet$toolHint" +
@@ -258,22 +258,25 @@ class GeminiService(private val context: Context) {
         }
         val turn = result.getOrNull()
 
-        // If user enabled Search grounding & Gemini returned a plain text answer that sounds like a live web query, re-ask with Search!
+        // Fallback safety net: if user enabled Search grounding & Gemini apologized about missing live data,
+        // automatically run grounded web_search on the transcribed question!
         val finalResult = if (
             cfg.searchGroundingEnabled &&
             turn is GeminiTurnResult.TextReply &&
-            GeminiQuotaSaver.looksLikeLiveWebQuery(turn.text)
+            (GeminiQuotaSaver.looksLikeLiveWebQuery(turn.text) ||
+                turn.text.contains("don't possess", true) ||
+                turn.text.contains("don't have access", true) ||
+                turn.text.contains("cannot access live", true) ||
+                turn.text.contains("real-time", true))
         ) {
             val heard = turn.text.lineSequence().firstOrNull { it.startsWith("Heard:", true) }?.substringAfter(":")?.trim().orEmpty()
             if (heard.isNotBlank()) {
-                val grounded = runWithFallbackTurn(apiKey) { model ->
-                    queryModelText(model, apiKey, heard, watchContext, includeTools = false, useSearchGrounding = true, history = history)
-                }
-                grounded.getOrNull()?.let { g ->
-                    if (g is GeminiTurnResult.TextReply) {
-                        Result.success(GeminiTurnResult.TextReply("Heard: $heard\n${g.text}", grounded = true))
-                    } else grounded
-                } ?: result
+                askWebSearch(heard, watchContext).fold(
+                    onSuccess = { webAns ->
+                        Result.success(GeminiTurnResult.TextReply("Heard: $heard\n$webAns", grounded = true))
+                    },
+                    onFailure = { result }
+                )
             } else result
         } else result
 
@@ -296,6 +299,63 @@ class GeminiService(private val context: Context) {
             putCachedReply(audioCache, audioHash, finalTurn.text)
         }
         finalResult
+    }
+
+    /**
+     * Dedicated live Google Search grounding call routed to Search-capable Flash models first.
+     * Never silently drops `google_search` on HTTP 400 — tries the next candidate instead.
+     */
+    suspend fun askWebSearch(
+        query: String,
+        watchContext: WatchVoiceContext? = null
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val cfg = jarvisStore.loadConfig()
+        if (!cfg.searchGroundingEnabled) {
+            return@withContext Result.failure(Exception("Enable Google Search Grounding in JARVIS settings first."))
+        }
+        val apiKey = getApiKey()
+        if (apiKey.isBlank()) {
+            return@withContext Result.failure(Exception("Gemini API key is not configured."))
+        }
+        val prefs = prefsForToday()
+        val now = System.currentTimeMillis()
+        val candidates = GeminiQuotaSaver.SEARCH_MODEL_CANDIDATES.filter {
+            !isModelCoolingDown(prefs, "search_$it", now)
+        }.ifEmpty {
+            GeminiQuotaSaver.SEARCH_MODEL_CANDIDATES
+        }
+        val history = if (cfg.multiTurnEnabled) JarvisStore.conversationMemory.snapshot() else emptyList()
+        var lastError: String = "Search grounding unavailable on current models/quota."
+        for (model in candidates) {
+            val res = queryModelText(
+                modelName = model,
+                apiKey = apiKey,
+                prompt = query,
+                watchContext = watchContext,
+                includeTools = false,
+                useSearchGrounding = true,
+                history = history
+            )
+            val reply = (res.turn as? GeminiTurnResult.TextReply)?.text ?: res.text
+            if (!reply.isNullOrBlank()) {
+                recordApiCallSuccess(prefs, model)
+                lastCallSourceNote = "$model • SEARCH"
+                return@withContext Result.success(reply)
+            }
+            if (GeminiQuotaSaver.isNonRetryableAuthError(res.httpCode)) {
+                return@withContext Result.failure(Exception(res.errorMessage.ifBlank { "Invalid Gemini API key (${res.httpCode})." }))
+            }
+            val cooldownMs = if (res.httpCode == 400) {
+                24L * 60 * 60 * 1000
+            } else {
+                GeminiQuotaSaver.extractRetryCooldownMs(res.httpCode, res.errorBody)
+            }
+            if (cooldownMs > 0L) {
+                prefs.edit().putLong(KEY_COOLDOWN_PREFIX + "search_$model", now + cooldownMs).apply()
+            }
+            lastError = res.errorMessage.ifBlank { "Search failed ($model HTTP ${res.httpCode})" }
+        }
+        Result.failure(Exception(lastError))
     }
 
     private fun runWithFallbackTurn(
@@ -420,7 +480,7 @@ class GeminiService(private val context: Context) {
             val ctxSnippet = WatchVoiceActions.buildContextSnippet(watchContext)
             val personaInstruction = WatchVoiceActions.buildPersonaInstruction(watchContext)
             val toolHint = if (includeTools) {
-                "If the user requests one or more watch, phone, note, mode, or webhook actions, call the matching function(s) directly (multiple calls allowed in one turn). "
+                "If the user requests one or more watch, phone, reply, calendar, web search, note, mode, or webhook actions, call the matching function(s) directly (multiple calls allowed in one turn). "
             } else ""
             val systemText =
                 "You are a smartwatch AI assistant. Current local date and time: $nowText. $ctxSnippet$toolHint$personaInstruction"
@@ -450,8 +510,9 @@ class GeminiService(private val context: Context) {
             client.newCall(request).execute().use { response ->
                 val responseString = response.body?.string() ?: ""
                 if (!response.isSuccessful) {
-                    if (response.code == 400 && (includeTools || useSearchGrounding)) {
-                        Log.w(TAG, "Model $modelName rejected tools/search (400), retrying plain text...")
+                    // Never silently strip google_search on HTTP 400 — let caller try the next Search-capable model!
+                    if (response.code == 400 && includeTools && !useSearchGrounding) {
+                        Log.w(TAG, "Model $modelName rejected tools (400), retrying plain text...")
                         return queryModelText(modelName, apiKey, prompt, watchContext, includeTools = false, useSearchGrounding = false, history = history)
                     }
                     return HttpModelResult(

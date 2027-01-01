@@ -35,6 +35,18 @@ object GeminiQuotaSaver {
         "gemini-2.0-flash"
     )
 
+    /**
+     * Ordered for Google Search Grounding (`{"google_search": {}}`), which is reliably supported
+     * on Flash models first (some Flash-Lite builds reject or refuse `google_search`).
+     */
+    val SEARCH_MODEL_CANDIDATES: List<String> = listOf(
+        "gemini-2.5-flash",
+        "gemini-flash-latest",
+        "gemini-2.0-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-flash-lite-latest"
+    )
+
     const val MIN_AUDIO_DURATION_MS = 400L
     const val MIN_AUDIO_PEAK_AMPLITUDE = 120
 
@@ -231,6 +243,37 @@ object GeminiQuotaSaver {
                 WatchVoiceAction.ActivateMode("Gym")
             "morning mode", "good morning mode" ->
                 WatchVoiceAction.ActivateMode("Morning")
+            "silent mode", "phone silent", "silence phone" ->
+                WatchVoiceAction.SetRingerMode(PhoneRingerMode.SILENT)
+            "vibrate mode", "phone vibrate", "set vibrate" ->
+                WatchVoiceAction.SetRingerMode(PhoneRingerMode.VIBRATE)
+            "ring mode", "normal mode", "unmute phone" ->
+                WatchVoiceAction.SetRingerMode(PhoneRingerMode.NORMAL)
+            "wifi settings", "open wifi", "wi-fi settings" ->
+                WatchVoiceAction.OpenSystemPanel(SystemPanelTarget.WIFI)
+            "bluetooth settings", "open bluetooth" ->
+                WatchVoiceAction.OpenSystemPanel(SystemPanelTarget.BLUETOOTH)
+            "hotspot settings", "open hotspot" ->
+                WatchVoiceAction.OpenSystemPanel(SystemPanelTarget.HOTSPOT)
+            "display settings", "brightness settings" ->
+                WatchVoiceAction.OpenSystemPanel(SystemPanelTarget.DISPLAY)
+            "sound settings", "volume settings" ->
+                WatchVoiceAction.OpenSystemPanel(SystemPanelTarget.SOUND)
+            "battery settings" ->
+                WatchVoiceAction.OpenSystemPanel(SystemPanelTarget.BATTERY)
+            "calendar", "my calendar", "upcoming events", "my schedule" ->
+                WatchVoiceAction.GetCalendarEvents(2)
+            "open whatsapp" -> WatchVoiceAction.OpenPhoneApp(PhoneAppTarget.WHATSAPP)
+            "open telegram" -> WatchVoiceAction.OpenPhoneApp(PhoneAppTarget.TELEGRAM)
+            "open instagram" -> WatchVoiceAction.OpenPhoneApp(PhoneAppTarget.INSTAGRAM)
+            "open camera" -> WatchVoiceAction.OpenPhoneApp(PhoneAppTarget.CAMERA)
+            "open maps" -> WatchVoiceAction.OpenPhoneApp(PhoneAppTarget.MAPS)
+            "open chrome" -> WatchVoiceAction.OpenPhoneApp(PhoneAppTarget.CHROME)
+            "open gmail" -> WatchVoiceAction.OpenPhoneApp(PhoneAppTarget.GMAIL)
+            "open youtube" -> WatchVoiceAction.OpenPhoneApp(PhoneAppTarget.YOUTUBE)
+            "open youtube music", "open yt music" -> WatchVoiceAction.OpenPhoneApp(PhoneAppTarget.YT_MUSIC)
+            "open spotify" -> WatchVoiceAction.OpenPhoneApp(PhoneAppTarget.SPOTIFY)
+            "open settings" -> WatchVoiceAction.OpenPhoneApp(PhoneAppTarget.SETTINGS)
             else -> null
         }
     }

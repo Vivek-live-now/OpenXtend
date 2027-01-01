@@ -15,6 +15,8 @@ import org.openxtend.ai.JarvisPersona
 import org.openxtend.ai.JarvisWebhook
 import org.openxtend.ai.PhoneAppTarget
 import org.openxtend.ai.PhoneMediaCommand
+import org.openxtend.ai.PhoneRingerMode
+import org.openxtend.ai.SystemPanelTarget
 import org.openxtend.ai.WatchVoiceAction
 import org.openxtend.ai.WatchVoiceActions
 import org.openxtend.ai.WatchVoiceContext
@@ -88,7 +90,12 @@ class JarvisExtremeTest {
             .findAll(WatchVoiceActions.TOOLS_JSON)
             .map { it.groupValues[1] }
             .toList()
-        assertEquals(21, names.size)
+        assertEquals(26, names.size)
+        assertTrue("web_search" in names)
+        assertTrue("reply_last_notification" in names)
+        assertTrue("set_ringer_mode" in names)
+        assertTrue("open_system_panel" in names)
+        assertTrue("get_calendar_events" in names)
         assertTrue("control_phone_media" in names)
         assertTrue("set_flashlight" in names)
         assertTrue("get_phone_battery" in names)
@@ -138,6 +145,35 @@ class JarvisExtremeTest {
             WatchVoiceAction.TriggerWebhook("bedroom lights"),
             WatchVoiceActions.parseFunctionCall("trigger_webhook", mapOf("name" to "bedroom lights"))
         )
+        assertEquals(
+            WatchVoiceAction.WebSearch("live cricket score"),
+            WatchVoiceActions.parseFunctionCall("web_search", mapOf("query" to "live cricket score"))
+        )
+        assertEquals(
+            WatchVoiceAction.SetRingerMode(PhoneRingerMode.VIBRATE),
+            WatchVoiceActions.parseFunctionCall("set_ringer_mode", mapOf("mode" to "VIBRATE"))
+        )
+        assertEquals(
+            WatchVoiceAction.OpenSystemPanel(SystemPanelTarget.WIFI),
+            WatchVoiceActions.parseFunctionCall("open_system_panel", mapOf("panel" to "WIFI"))
+        )
+        assertEquals(
+            WatchVoiceAction.ReplyLastNotification("On my way", "Mom"),
+            WatchVoiceActions.parseFunctionCall("reply_last_notification", mapOf("message" to "On my way", "sender" to "Mom"))
+        )
+        assertEquals(
+            WatchVoiceAction.GetCalendarEvents(3),
+            WatchVoiceActions.parseFunctionCall("get_calendar_events", mapOf("days_ahead" to 3))
+        )
+        assertEquals(
+            WatchVoiceAction.SetRingerMode(PhoneRingerMode.SILENT),
+            GeminiQuotaSaver.tryMatchFastAction("silent mode")
+        )
+        assertEquals(
+            WatchVoiceAction.OpenSystemPanel(SystemPanelTarget.BLUETOOTH),
+            GeminiQuotaSaver.tryMatchFastAction("open bluetooth")
+        )
+        assertTrue(GeminiQuotaSaver.SEARCH_MODEL_CANDIDATES.first().contains("2.5-flash"))
     }
 
     @Test

@@ -1,6 +1,11 @@
 package org.openxtend.service
 
 import android.app.Notification
+import android.app.PendingIntent
+import android.app.RemoteInput
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
@@ -8,6 +13,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import org.openxtend.data.WatchSettingsRepository
 import org.openxtend.model.ConnectionStatus
 import org.openxtend.model.NotificationApp
 
@@ -20,14 +26,27 @@ class NotificationCollectorService : NotificationListenerService() {
         val text: String
     )
 
+    data class ReplyTarget(
+        val timestampMs: Long,
+        val appName: String,
+        val sender: String,
+        val packageName: String,
+        val pendingIntent: PendingIntent,
+        val remoteInput: RemoteInput
+    )
+
     companion object {
         private const val TAG = "NotificationCollector"
         private const val DEDUP_WINDOW_MS = 3_000L
         private const val DEDUP_PRUNE_AGE_MS = 10_000L
         private const val MAX_RECENT_NOTIFICATIONS = 25
+        private const val MAX_REPLY_TARGETS = 10
 
         private val _recentNotifications = MutableStateFlow<List<ForwardedNotification>>(emptyList())
         val recentNotifications: StateFlow<List<ForwardedNotification>> = _recentNotifications.asStateFlow()
+
+        private val replyTargetsLock = Any()
+        private val replyTargets = mutableListOf<ReplyTarget>()
 
         @Volatile
         var isAppAllowed: ((NotificationApp) -> Boolean)? = null
@@ -48,10 +67,57 @@ class NotificationCollectorService : NotificationListenerService() {
             _recentNotifications.update { current ->
                 (listOf(entry) + current).take(MAX_RECENT_NOTIFICATIONS)
             }
+            WatchSettingsRepository.recordNotification(appName, title, text, timestampMs)
         }
 
         fun clearRecentNotifications() {
             _recentNotifications.value = emptyList()
+            WatchSettingsRepository.clearNotificationHistory()
+            synchronized(replyTargetsLock) {
+                replyTargets.clear()
+            }
+        }
+
+        private fun recordReplyTarget(target: ReplyTarget) {
+            synchronized(replyTargetsLock) {
+                replyTargets.removeAll { it.packageName == target.packageName && it.sender.equals(target.sender, ignoreCase = true) }
+                replyTargets.add(0, target)
+                while (replyTargets.size > MAX_REPLY_TARGETS) {
+                    replyTargets.removeAt(replyTargets.lastIndex)
+                }
+            }
+        }
+
+        fun sendQuickReply(context: Context, message: String, senderHint: String = ""): String {
+            val cleanMsg = message.trim()
+            if (cleanMsg.isEmpty()) return "Reply message was empty."
+            val target = synchronized(replyTargetsLock) {
+                if (senderHint.isBlank()) {
+                    replyTargets.firstOrNull()
+                } else {
+                    val hint = senderHint.trim()
+                    replyTargets.firstOrNull {
+                        it.sender.contains(hint, ignoreCase = true) ||
+                            it.appName.contains(hint, ignoreCase = true)
+                    }
+                }
+            } ?: return if (senderHint.isBlank()) {
+                "No replyable notification found."
+            } else {
+                "No replyable message from '$senderHint'."
+            }
+
+            return try {
+                val fillIn = Intent()
+                val bundle = Bundle().apply {
+                    putCharSequence(target.remoteInput.resultKey, cleanMsg)
+                }
+                RemoteInput.addResultsToIntent(arrayOf(target.remoteInput), fillIn, bundle)
+                target.pendingIntent.send(context, 0, fillIn)
+                "Replied to ${target.sender.ifBlank { target.appName }}: $cleanMsg"
+            } catch (e: Exception) {
+                "Couldn't send reply: ${e.message?.take(40) ?: "expired"}"
+            }
         }
 
         private fun isDuplicateAndRecord(pkg: String, title: String, text: String, nowMs: Long): Boolean {
@@ -81,10 +147,10 @@ class NotificationCollectorService : NotificationListenerService() {
         val packageName = sbn.packageName ?: return
         if (packageName == this.packageName) return
 
-        val extras = sbn.notification?.extras ?: return
+        val notification = sbn.notification ?: return
+        val extras = notification.extras ?: return
 
-        // Skip ongoing/foreground service and group-summary notifications
-        val flags = sbn.notification.flags
+        val flags = notification.flags
         if ((flags and Notification.FLAG_ONGOING_EVENT) != 0 ||
             (flags and Notification.FLAG_GROUP_SUMMARY) != 0
         ) return
@@ -107,12 +173,41 @@ class NotificationCollectorService : NotificationListenerService() {
             return
         }
 
+        val app = mapPackageToApp(packageName)
+
+        // Capture RemoteInput for native quick-reply (WhatsApp, Telegram, SMS, Signal, etc.)
+        notification.actions?.firstOrNull { action ->
+            action.actionIntent != null && !action.remoteInputs.isNullOrEmpty()
+        }?.let { action ->
+            val ri = action.remoteInputs?.firstOrNull()
+            val pendingIntent = action.actionIntent
+            if (ri != null && pendingIntent != null) {
+                recordReplyTarget(
+                    ReplyTarget(
+                        timestampMs = nowMs,
+                        appName = app.title,
+                        sender = title,
+                        packageName = packageName,
+                        pendingIntent = pendingIntent,
+                        remoteInput = ri
+                    )
+                )
+            }
+        }
+
+        // Always record into recent history so JARVIS "Any messages?" works reliably
+        recordForwardedNotification(
+            appName = app.title,
+            title = title,
+            text = text,
+            timestampMs = nowMs
+        )
+
         if (isDndActive?.invoke() == true) {
-            Log.d(TAG, "DND active; suppressing notification: [$packageName] $title")
+            Log.d(TAG, "DND active; suppressing watch forward: [$packageName] $title")
             return
         }
 
-        val app = mapPackageToApp(packageName)
         if (isAppAllowed?.invoke(app) == false) {
             Log.d(TAG, "App filter blocked ${app.title} ($packageName)")
             return
@@ -122,16 +217,10 @@ class NotificationCollectorService : NotificationListenerService() {
 
         val bleManager = WatchSyncService.instance?.bleManager ?: return
         if (bleManager.connectionStatus.value != ConnectionStatus.CONNECTED) {
-            Log.d(TAG, "Watch disconnected; skipping notification [$packageName] $title")
+            Log.d(TAG, "Watch disconnected; skipping BLE push [$packageName] $title")
             return
         }
         bleManager.pushNotification(app.typeId, title, text)
-        recordForwardedNotification(
-            appName = app.title,
-            title = title,
-            text = text,
-            timestampMs = nowMs
-        )
     }
 
     private fun mapPackageToApp(pkg: String): NotificationApp {

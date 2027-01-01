@@ -40,10 +40,35 @@ enum class PhoneAppTarget(val label: String) {
     MAPS("Maps"),
     SPOTIFY("Spotify"),
     YOUTUBE("YouTube"),
+    YT_MUSIC("YouTube Music"),
+    WHATSAPP("WhatsApp"),
+    TELEGRAM("Telegram"),
+    INSTAGRAM("Instagram"),
+    CHROME("Chrome"),
+    GMAIL("Gmail"),
+    MESSAGES("Messages"),
+    PHONE("Phone"),
     CLOCK("Clock"),
     SETTINGS("Settings"),
     CALCULATOR("Calculator"),
     CALENDAR("Calendar")
+}
+
+enum class PhoneRingerMode(val label: String) {
+    NORMAL("Normal"),
+    VIBRATE("Vibrate"),
+    SILENT("Silent")
+}
+
+enum class SystemPanelTarget(val label: String) {
+    WIFI("Wi-Fi"),
+    BLUETOOTH("Bluetooth"),
+    HOTSPOT("Hotspot"),
+    AIRPLANE("Airplane Mode"),
+    DISPLAY("Display"),
+    SOUND("Sound"),
+    BATTERY("Battery"),
+    NOTIFICATIONS("Notifications")
 }
 
 /**
@@ -80,14 +105,19 @@ sealed class WatchVoiceAction {
     object FindWatch : WatchVoiceAction()
     object SyncWatch : WatchVoiceAction()
 
-    // Phone control tools (7)
+    // Phone control tools (12)
     data class ControlPhoneMedia(val command: PhoneMediaCommand) : WatchVoiceAction()
     data class SetFlashlight(val enabled: Boolean) : WatchVoiceAction()
     object GetPhoneBattery : WatchVoiceAction()
     data class SetPhoneTimer(val seconds: Int, val label: String = "") : WatchVoiceAction()
     data class SetPhoneAlarm(val hour: Int, val minute: Int, val label: String = "") : WatchVoiceAction()
     data class GetNotifications(val count: Int = 5) : WatchVoiceAction()
+    data class ReplyLastNotification(val message: String, val sender: String = "") : WatchVoiceAction()
+    data class SetRingerMode(val mode: PhoneRingerMode) : WatchVoiceAction()
+    data class OpenSystemPanel(val panel: SystemPanelTarget) : WatchVoiceAction()
+    data class GetCalendarEvents(val daysAhead: Int = 2) : WatchVoiceAction()
     data class OpenPhoneApp(val app: PhoneAppTarget) : WatchVoiceAction()
+    data class WebSearch(val query: String) : WatchVoiceAction()
 
     // Memory, Modes & Smart Home tools (5)
     data class SaveNote(val text: String) : WatchVoiceAction()
@@ -309,10 +339,65 @@ object WatchVoiceActions {
           "properties": {
             "app": {
               "type": "STRING",
-              "enum": ["CAMERA", "MAPS", "SPOTIFY", "YOUTUBE", "CLOCK", "SETTINGS", "CALCULATOR", "CALENDAR"]
+              "enum": ["CAMERA", "MAPS", "SPOTIFY", "YOUTUBE", "YT_MUSIC", "WHATSAPP", "TELEGRAM", "INSTAGRAM", "CHROME", "GMAIL", "MESSAGES", "PHONE", "CLOCK", "SETTINGS", "CALCULATOR", "CALENDAR"]
             }
           },
           "required": ["app"]
+        }
+      },
+      {
+        "name": "reply_last_notification",
+        "description": "Send a quick reply to the latest replyable phone notification (WhatsApp, Telegram, SMS, etc.). Only call when user explicitly asks to reply.",
+        "parameters": {
+          "type": "OBJECT",
+          "properties": {
+            "message": { "type": "STRING", "description": "Reply text to send." },
+            "sender": { "type": "STRING", "description": "Optional sender or app hint (e.g. 'Mom' or 'WhatsApp')." }
+          },
+          "required": ["message"]
+        }
+      },
+      {
+        "name": "set_ringer_mode",
+        "description": "Set the phone ringer profile to Normal (ring), Vibrate, or Silent.",
+        "parameters": {
+          "type": "OBJECT",
+          "properties": {
+            "mode": { "type": "STRING", "enum": ["NORMAL", "VIBRATE", "SILENT"] }
+          },
+          "required": ["mode"]
+        }
+      },
+      {
+        "name": "open_system_panel",
+        "description": "Open a phone quick-settings panel (Wi-Fi, Bluetooth, Hotspot, Airplane Mode, Display, Sound, Battery, Notifications).",
+        "parameters": {
+          "type": "OBJECT",
+          "properties": {
+            "panel": { "type": "STRING", "enum": ["WIFI", "BLUETOOTH", "HOTSPOT", "AIRPLANE", "DISPLAY", "SOUND", "BATTERY", "NOTIFICATIONS"] }
+          },
+          "required": ["panel"]
+        }
+      },
+      {
+        "name": "get_calendar_events",
+        "description": "Read upcoming events from the phone's built-in calendar.",
+        "parameters": {
+          "type": "OBJECT",
+          "properties": {
+            "days_ahead": { "type": "INTEGER", "description": "How many days ahead to check (1 to 14)." }
+          }
+        }
+      },
+      {
+        "name": "web_search",
+        "description": "Search live Google web results for real-time news, cricket/sports scores, stock/crypto prices, recent events, or anything requiring current online information.",
+        "parameters": {
+          "type": "OBJECT",
+          "properties": {
+            "query": { "type": "STRING", "description": "Concise web search query." }
+          },
+          "required": ["query"]
         }
       },
       {
@@ -511,6 +596,29 @@ object WatchVoiceActions {
                 val aStr = args["app"]?.toString()?.trim()?.uppercase(Locale.US) ?: return null
                 val app = PhoneAppTarget.entries.firstOrNull { it.name == aStr } ?: return null
                 WatchVoiceAction.OpenPhoneApp(app)
+            }
+            "reply_last_notification" -> {
+                val msg = args["message"]?.toString()?.trim().orEmpty().take(200)
+                val sender = args["sender"]?.toString()?.trim().orEmpty().take(60)
+                if (msg.isBlank()) null else WatchVoiceAction.ReplyLastNotification(msg, sender)
+            }
+            "set_ringer_mode" -> {
+                val mStr = args["mode"]?.toString()?.trim()?.uppercase(Locale.US) ?: return null
+                val mode = PhoneRingerMode.entries.firstOrNull { it.name == mStr } ?: return null
+                WatchVoiceAction.SetRingerMode(mode)
+            }
+            "open_system_panel" -> {
+                val pStr = args["panel"]?.toString()?.trim()?.uppercase(Locale.US) ?: return null
+                val panel = SystemPanelTarget.entries.firstOrNull { it.name == pStr } ?: return null
+                WatchVoiceAction.OpenSystemPanel(panel)
+            }
+            "get_calendar_events" -> {
+                val days = (asInt(args["days_ahead"]) ?: 2).coerceIn(1, 14)
+                WatchVoiceAction.GetCalendarEvents(days)
+            }
+            "web_search" -> {
+                val q = args["query"]?.toString()?.trim().orEmpty().take(160)
+                if (q.isBlank()) null else WatchVoiceAction.WebSearch(q)
             }
 
             // Memory, Modes & Smart Home
