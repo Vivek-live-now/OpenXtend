@@ -63,6 +63,17 @@ data class AchievementBadge(
     val unlocked: Boolean
 )
 
+/**
+ * Estimates **active** (Move) calories from steps & body weight.
+ * Hardware note (boAt Xtend / iDO `0x02 0xA0`): the watch's raw `calories` field includes
+ * resting **BMR accrued since midnight** (e.g. `603 kcal` at 08:57 AM with `0` steps = ~67 kcal/h),
+ * so feeding it straight into a `500 kcal Move` ring falsely fills the ring before walking.
+ */
+fun estimateActiveCalories(steps: Int, weightKg: Int = 68): Int {
+    if (steps <= 0) return 0
+    return (steps * 0.04f * (weightKg.coerceIn(30, 180) / 70f)).toInt().coerceAtLeast(1)
+}
+
 data class UltimateWatchExtras(
     val hrWarningEnabled: Boolean = false,
     val hrWarningThresholdBpm: Int = 165,

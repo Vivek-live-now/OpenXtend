@@ -27,6 +27,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import android.content.Intent
 import org.openxtend.data.HealthHistoryRepository
+import org.openxtend.data.estimateActiveCalories
 import org.openxtend.model.ConnectionStatus
 import org.openxtend.model.WatchInfo
 import org.openxtend.ui.components.AnimatedMetricRing
@@ -527,7 +528,11 @@ fun DashboardScreen(
                             modifier = Modifier.weight(1f)
                         )
                         MiniMetricTile(
-                            value = if (watchInfo.liveCalories > 0) "${watchInfo.liveCalories}" else "--",
+                            value = run {
+                                val steps = maxOf(watchInfo.liveSteps, todaySnap.steps)
+                                val active = estimateActiveCalories(steps, profile.weightKg)
+                                if (active > 0 || watchInfo.liveCalories > 0) "$active" else "--"
+                            },
                             label = "kcal",
                             valueColor = colors.amber,
                             modifier = Modifier.weight(1f)
@@ -613,12 +618,13 @@ fun DashboardScreen(
         // boAt Wave Health History: Concentric Rings + 24h Bars + Sparklines + 7-Day Trend
         item {
             ConcentricActivityRingsCard(
-                calories = maxOf(watchInfo.liveCalories, todaySnap.calories),
+                calories = estimateActiveCalories(maxOf(watchInfo.liveSteps, todaySnap.steps), profile.weightKg),
                 calorieGoal = profile.calorieGoal,
                 activeMin = todaySnap.activeMinutes,
                 activeMinGoal = profile.activeMinGoal,
                 standHours = todaySnap.standHours,
-                standGoal = profile.standHourGoal
+                standGoal = profile.standHourGoal,
+                totalWatchCalories = maxOf(watchInfo.liveCalories, todaySnap.calories)
             )
         }
         item {

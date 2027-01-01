@@ -96,7 +96,8 @@ fun ConcentricActivityRingsCard(
     activeMin: Int,
     activeMinGoal: Int,
     standHours: Int,
-    standGoal: Int
+    standGoal: Int,
+    totalWatchCalories: Int = 0
 ) {
     val colors = AppTheme.colors
     val pKcal by animateFloatAsState((calories.toFloat() / calorieGoal.coerceAtLeast(50)).coerceIn(0f, 1f), tween(750, easing = FastOutSlowInEasing), label = "kcalRing")
@@ -114,6 +115,14 @@ fun ConcentricActivityRingsCard(
                 RingLegendRow(colors.red, "$calories/$calorieGoal kcal", "Move")
                 RingLegendRow(colors.secondary, "$activeMin/${activeMinGoal}m", "Exercise")
                 RingLegendRow(colors.primary, "$standHours/${standGoal}h", "Stand")
+                if (totalWatchCalories > calories) {
+                    Text(
+                        "Watch total (incl. BMR): $totalWatchCalories kcal",
+                        color = colors.textSecondary,
+                        fontSize = 9.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
             }
             Box(modifier = Modifier.size(116.dp), contentAlignment = Alignment.Center) {
                 Canvas(modifier = Modifier.fillMaxSize()) {

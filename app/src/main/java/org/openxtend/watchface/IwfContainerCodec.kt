@@ -1128,12 +1128,28 @@ object IwfContainerCodec {
             }
         }
 
-        // ID206 fw 15 compatibility pass (fixes missing JARVIS text, PM, WED, & weather on existing saved projects!):
-        // 1) Bake `custom/content` raw text labels to crisp transparent PNG `icon` widgets
-        // 2) Enforce required `style` & `fontnum` fields matching verified NativeIwfBuilder.kt
+        // ID206 fw 15 compatibility pass:
+        // 1) Bake `custom/content` raw text labels to crisp transparent PNG `icon` widgets (preserving x AND y!)
+        // 2) Match verified NativeIwfBuilder.kt schemas for `apm`, `week`, `date`, and `weather`
+        //    (canonical short folder names, `align="left"`, uniform cell canvases, exact stems & fontnum)
         val apmFolders = mutableSetOf<String>()
         val weekFolders = mutableSetOf<String>()
+        val weatherFolders = mutableSetOf<String>()
+        val weatherMetaByFolder = mutableMapOf<String, Pair<Int, Int>>() // folderLow -> (fgColor, height)
+        val folderRenameMap = mutableMapOf<String, String>() // oldFolderLow -> newCanonicalFolder
+        val uniformCellByFolder = mutableMapOf<String, Pair<Int, Int>>() // newFolderLow -> (w, h)
         val bakedContentIcons = mutableListOf<Pair<String, ByteArray>>()
+        val usedFontFolders = items.mapNotNull { (it["font"] as? String)?.lowercase(Locale.US)?.takeIf { s -> s.isNotBlank() } }.toSet()
+        fun reserveCanonicalName(oldName: String, desired: String): String {
+            val oldLow = oldName.lowercase(Locale.US)
+            folderRenameMap[oldLow]?.let { return it }
+            val desiredLow = desired.lowercase(Locale.US)
+            val takenByOther = folderRenameMap.values.any { it.equals(desired, ignoreCase = true) } ||
+                (oldLow != desiredLow && desiredLow in usedFontFolders)
+            val chosen = if (takenByOther) oldName else desired
+            folderRenameMap[oldLow] = chosen
+            return chosen
+        }
         if (rootObj != null) {
             items.forEachIndexed { idx, it ->
                 val type = it["type"]?.toString().orEmpty()
@@ -1146,6 +1162,8 @@ object IwfContainerCodec {
                             val ch = ((it["h"] as? Number)?.toInt() ?: 18).coerceIn(10, targetH)
                             val fg = parseColorHex(it["fgcolor"]?.toString(), Color.WHITE)
                             val align = it["align"]?.toString()?.lowercase(Locale.US) ?: "center"
+                            val oldX = (it["x"] as? Number)?.toInt() ?: 0
+                            val oldY = (it["y"] as? Number)?.toInt() ?: 0
                             val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                                 color = fg
                                 textSize = (ch * 0.72f).coerceIn(8f, 36f)
@@ -1158,8 +1176,12 @@ object IwfContainerCodec {
                             }
                             val textW = paint.measureText(txt).roundToInt() + 6
                             val outW = maxOf(cw, textW).coerceAtMost(targetW)
-                            val oldX = (it["x"] as? Number)?.toInt() ?: 0
-                            val adjX = if (outW > cw && align == "center") (oldX - (outW - cw) / 2).coerceIn(0, targetW - outW) else oldX.coerceIn(0, targetW - outW)
+                            val adjX = if (outW > cw && align == "center") {
+                                (oldX - (outW - cw) / 2).coerceIn(0, (targetW - outW).coerceAtLeast(0))
+                            } else {
+                                oldX.coerceIn(0, (targetW - outW).coerceAtLeast(0))
+                            }
+                            val adjY = oldY.coerceIn(0, (targetH - ch).coerceAtLeast(0))
                             val lblBmp = Bitmap.createBitmap(outW, ch, Bitmap.Config.ARGB_8888)
                             val lc = Canvas(lblBmp)
                             val tx = when (align) {
@@ -1179,20 +1201,42 @@ object IwfContainerCodec {
                             it["type"] = "icon"
                             it["bg"] = iconKey
                             it["x"] = adjX
-                            it["y"] = ((it["y"] as? Number)?.toInt() ?: 0).coerceIn(0, targetH - ch)
+                            it["y"] = adjY
                             it["w"] = outW
                             it["h"] = ch
                         }
                     }
                     "apm" -> {
-                        if (fontName.isNotBlank()) apmFolders.add(fontName.lowercase(Locale.US))
+                        val cw = ((it["w"] as? Number)?.toInt() ?: 28).coerceIn(18, targetW)
+                        val ch = ((it["h"] as? Number)?.toInt() ?: 16).coerceIn(10, targetH)
+                        if (fontName.isNotBlank()) {
+                            apmFolders.add(fontName.lowercase(Locale.US))
+                            val canon = reserveCanonicalName(fontName, "apm")
+                            it["font"] = canon
+                            uniformCellByFolder[canon.lowercase(Locale.US)] = cw to ch
+                        }
+                        it["w"] = cw
+                        it["h"] = ch
+                        it["align"] = "left"
                         it["fontnum"] = 2
+                        it["fgcolor"] = "0xFFFFFFFF"
                         it["fgrender"] = "0x0"
                     }
                     "week" -> {
-                        if (fontName.isNotBlank()) weekFolders.add(fontName.lowercase(Locale.US))
+                        val cw = ((it["w"] as? Number)?.toInt() ?: 40).coerceIn(28, targetW)
+                        val ch = ((it["h"] as? Number)?.toInt() ?: 16).coerceIn(10, targetH)
+                        if (fontName.isNotBlank()) {
+                            weekFolders.add(fontName.lowercase(Locale.US))
+                            val canon = reserveCanonicalName(fontName, "week")
+                            it["font"] = canon
+                            uniformCellByFolder[canon.lowercase(Locale.US)] = cw to ch
+                        }
+                        it["w"] = cw
+                        it["h"] = ch
+                        it["align"] = "left"
                         it["style"] = 0
                         it["fontnum"] = 7
+                        it["fgcolor"] = "0xFFFFFFFF"
                         it["fgrender"] = "0x0"
                     }
                     "date" -> {
@@ -1202,8 +1246,31 @@ object IwfContainerCodec {
                     }
                     "weather" -> {
                         val curStyle = (it["style"] as? Number)?.toInt() ?: 0
+                        val fg = parseColorHex(it["fgcolor"]?.toString(), Color.WHITE)
+                        val ch = ((it["h"] as? Number)?.toInt() ?: 16).coerceIn(10, targetH)
+                        val oldW = ((it["w"] as? Number)?.toInt() ?: 46).coerceAtLeast(16)
+                        val oldX = (it["x"] as? Number)?.toInt() ?: 0
+                        val minW = maxOf(oldW, (ch * 2.8f).roundToInt().coerceAtLeast(46)).coerceAtMost(targetW)
+                        if (minW > oldW) {
+                            val align = it["align"]?.toString()?.lowercase(Locale.US) ?: "left"
+                            val adjX = when (align) {
+                                "center" -> (oldX - (minW - oldW) / 2).coerceIn(0, (targetW - minW).coerceAtLeast(0))
+                                "right" -> (oldX - (minW - oldW)).coerceIn(0, (targetW - minW).coerceAtLeast(0))
+                                else -> oldX.coerceIn(0, (targetW - minW).coerceAtLeast(0))
+                            }
+                            it["x"] = adjX
+                            it["w"] = minW
+                        }
+                        if (fontName.isNotBlank()) {
+                            weatherFolders.add(fontName.lowercase(Locale.US))
+                            weatherMetaByFolder[fontName.lowercase(Locale.US)] = fg to ch
+                            val canon = reserveCanonicalName(fontName, "num_wx")
+                            it["font"] = canon
+                        }
                         if (curStyle != 2 && curStyle != 3) it["style"] = 2
+                        it["align"] = "left"
                         it["fontnum"] = 13
+                        it["fgcolor"] = "0xFFFFFFFF"
                         it["fgrender"] = "0x0"
                     }
                 }
@@ -1213,8 +1280,34 @@ object IwfContainerCodec {
         addUnique("iwf.json", finalIwfJson.toByteArray(StandardCharsets.UTF_8))
         bakedContentIcons.forEach { (k, blob) -> addUnique(k, blob) }
         projectToCompile.iwf1JsonRaw?.let { addUnique("iwf1.json", it.toByteArray(StandardCharsets.UTF_8)) }
-        val fontJson = projectToCompile.fontJsonRaw ?: """{"item":[]}"""
-        addUnique("font.json", fontJson.toByteArray(StandardCharsets.UTF_8))
+        // Keep font.json folder names synchronized with canonical renames (`apm`, `week`, `num_wx`)
+        val rawFontJson = projectToCompile.fontJsonRaw ?: """{"item":[]}"""
+        val syncedFontJson = runCatching {
+            @Suppress("UNCHECKED_CAST")
+            val fj = parseJson(rawFontJson) as? LinkedHashMap<String, Any?> ?: return@runCatching rawFontJson
+            @Suppress("UNCHECKED_CAST")
+            val fItems = fj["item"] as? MutableList<Any?> ?: return@runCatching rawFontJson
+            val seenFonts = mutableSetOf<String>()
+            val outItems = mutableListOf<Any?>()
+            for (fi in fItems) {
+                @Suppress("UNCHECKED_CAST")
+                val fm = fi as? MutableMap<String, Any?> ?: continue
+                val n = fm["name"]?.toString().orEmpty()
+                val mapped = folderRenameMap[n.lowercase(Locale.US)] ?: n
+                if (mapped.isNotBlank() && seenFonts.add(mapped.lowercase(Locale.US))) {
+                    fm["name"] = mapped
+                    outItems.add(fm)
+                }
+            }
+            for ((oldLow, newName) in folderRenameMap) {
+                if (seenFonts.add(newName.lowercase(Locale.US))) {
+                    outItems.add(linkedMapOf<String, Any?>("name" to newName, "bpp" to (projectToCompile.fontBppByName.entries.firstOrNull { it.key.equals(oldLow, true) }?.value ?: 16), "format" to "png"))
+                }
+            }
+            fj["item"] = outItems
+            stringifyJson(fj)
+        }.getOrDefault(rawFontJson)
+        addUnique("font.json", syncedFontJson.toByteArray(StandardCharsets.UTF_8))
 
         // Always render a clean preview thumbnail sized for the watch switcher
         val renderedPreviewFull = renderProjectPreviewBitmap(projectToCompile, adaptToId206 = adaptToId206)
@@ -1276,7 +1369,11 @@ object IwfContainerCodec {
             val folderLow = folder.lowercase(Locale.US)
             val isApm = folderLow in apmFolders
             val isWeek = folderLow in weekFolders
+            val isWeather = folderLow in weatherFolders
+            val outFolder = folderRenameMap[folderLow] ?: folder
+            val uniformCell = uniformCellByFolder[outFolder.lowercase(Locale.US)]
             val hasPlainAmPm = isApm && files.keys.any { stripCloudDialSuffix(it).equals("am", ignoreCase = true) }
+            val emittedStems = mutableSetOf<String>()
             for ((stem, imgBytes) in files) {
                 var cleanStem = stripCloudDialSuffix(stem)
                 // Normalize legacy saved fonts for ID206 fw 15:
@@ -1298,7 +1395,24 @@ object IwfContainerCodec {
                         Bitmap.createScaledBitmap(bmp, nw, nh, true)
                     } else bmp
                 } else bmp
-                val finalBmp = rawBmp
+                // For `apm` and `week`, match working NativeIwfBuilder.kt: uniform `w × h` transparent canvas
+                // with each glyph centered inside (`align="left"` in iwf.json)
+                val finalBmp = if (uniformCell != null) {
+                    val (uw, uh) = uniformCell
+                    if (rawBmp.width == uw && rawBmp.height == uh) {
+                        rawBmp
+                    } else {
+                        val canvasBmp = Bitmap.createBitmap(uw, uh, Bitmap.Config.ARGB_8888)
+                        val c = Canvas(canvasBmp)
+                        val fitScale = min(uw.toFloat() / rawBmp.width.coerceAtLeast(1), uh.toFloat() / rawBmp.height.coerceAtLeast(1)).coerceAtMost(1f)
+                        val dw = (rawBmp.width * fitScale).roundToInt().coerceAtLeast(1)
+                        val dh = (rawBmp.height * fitScale).roundToInt().coerceAtLeast(1)
+                        val dx = (uw - dw) / 2f
+                        val dy = (uh - dh) / 2f
+                        c.drawBitmap(rawBmp, null, RectF(dx, dy, dx + dw, dy + dh), Paint(Paint.FILTER_BITMAP_FLAG))
+                        canvasBmp
+                    }
+                } else rawBmp
                 val rawBlob = if (bpp == 4 || stem.contains("_4bit", ignoreCase = true)) {
                     NativeIwfBuilder.encodeMono4Image(finalBmp.width, finalBmp.height, NativeIwfBuilder.bitmapToArgb(finalBmp))
                 } else {
@@ -1308,9 +1422,35 @@ object IwfContainerCodec {
                         forceOpaque = false
                     )
                 }
-                addUnique("${folder}_$cleanStem", rawBlob)
-                if (finalBmp !== bmp) finalBmp.recycle()
+                addUnique("${outFolder}_$cleanStem", rawBlob)
+                emittedStems.add(cleanStem.lowercase(Locale.US))
+                if (finalBmp !== rawBmp) finalBmp.recycle()
+                if (rawBmp !== bmp) rawBmp.recycle()
                 bmp.recycle()
+            }
+            // Ensure weather fonts always contain 10 (`-`), 11 (`°C`), 12 (`°F`) to match `fontnum: 13`
+            if (isWeather) {
+                val (wxColor, wxH) = weatherMetaByFolder[folderLow] ?: (Color.WHITE to 16)
+                val extras = listOf("10" to "-", "11" to "°C", "12" to "°F")
+                for ((stemKey, glyphTxt) in extras) {
+                    if (stemKey !in emittedStems) {
+                        val gw = if (stemKey == "10") (wxH * 0.5f).roundToInt().coerceAtLeast(8) else (wxH * 1.15f).roundToInt().coerceAtLeast(18)
+                        val gBmp = Bitmap.createBitmap(gw, wxH, Bitmap.Config.ARGB_8888)
+                        val gc = Canvas(gBmp)
+                        val gp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = wxColor
+                            textSize = (wxH * 0.78f).coerceIn(9f, 28f)
+                            isFakeBoldText = true
+                            textAlign = Paint.Align.CENTER
+                        }
+                        gc.drawText(glyphTxt, gw / 2f, wxH * 0.82f, gp)
+                        addUnique(
+                            "${outFolder}_$stemKey",
+                            NativeIwfBuilder.encodeRawImage(gw, wxH, NativeIwfBuilder.bitmapToArgb(gBmp), forceOpaque = false)
+                        )
+                        gBmp.recycle()
+                    }
+                }
             }
         }
 

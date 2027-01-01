@@ -319,5 +319,10 @@ class IwfContainerCodecTest {
         assertTrue(IwfContainerCodec.estimateCompiledLzBytes(pruned, true) > 0)
         assertEquals(11, StudioTemplates.TEMPLATES.size)
         assertEquals(8, org.openxtend.data.HealthHistoryRepository.DEFAULT_SHORTCUTS.size)
+
+        // Verify active kcal calculation excludes resting BMR (0 steps = 0 kcal, not 603!)
+        assertEquals(0, org.openxtend.data.estimateActiveCalories(0, 68))
+        assertEquals(0, org.openxtend.data.estimateActiveCalories(-5, 68))
+        assertTrue(org.openxtend.data.estimateActiveCalories(5000, 70) in 190..210)
     }
 }
