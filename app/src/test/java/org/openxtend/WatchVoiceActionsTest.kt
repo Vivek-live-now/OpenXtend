@@ -118,5 +118,10 @@ class WatchVoiceActionsTest {
         assertNotNull(WatchVoiceActions.formatTelemetryReply(TelemetryMetric.WEATHER, info))
         assertEquals("12:05 AM", WatchVoiceActions.formatAlarmTime(0, 5))
         assertEquals("2:24 PM", WatchVoiceActions.formatAlarmTime(14, 24))
+
+        val snippet = WatchVoiceActions.buildContextSnippet(
+            WatchVoiceContext(watchInfo = info, alarmSummaries = listOf("Slot 1: 4:44 PM"))
+        )
+        assertTrue(snippet.contains("Watch alarms: Slot 1: 4:44 PM"))
     }
 }

@@ -337,9 +337,25 @@ class WatchSyncService : Service() {
 
     private fun buildVoiceContext(): WatchVoiceContext {
         val weightKg = runCatching { HealthHistoryRepository(applicationContext).loadProfile().weightKg }.getOrDefault(68)
+        val liveAlarms = bleManager.watchAlarms.value.filter { it.active && it.enabled }
+        val summaries = if (liveAlarms.isNotEmpty()) {
+            liveAlarms.map { a ->
+                val t = WatchVoiceActions.formatAlarmTime(a.hour, a.minute)
+                val rep = if ((a.repeatDaysMask and 0x7F) == 0x7F) " daily" else ""
+                val lbl = if (a.name.isNotBlank()) " (${a.name})" else ""
+                "Slot ${a.id}: $t$rep$lbl"
+            }
+        } else {
+            settingsRepository.alarms.filter { it.enabled }.map { a ->
+                val t = WatchVoiceActions.formatAlarmTime(a.hour, a.minute)
+                val rep = if ((a.repeatMask and 0x7F) == 0x7F) " daily" else ""
+                "Slot ${a.index + 1}: $t$rep"
+            }
+        }
         return WatchVoiceContext(
             watchInfo = bleManager.watchInfo.value,
             installedDialNames = bleManager.installedDials.value.map { it.name },
+            alarmSummaries = summaries,
             weightKg = weightKg,
             enableWatchTools = true
         )
@@ -362,7 +378,7 @@ class WatchSyncService : Service() {
      * Executes a validated [WatchVoiceAction] on the connected watch/phone and returns
      * a crisp local confirmation string (zero second Gemini API call!).
      */
-    fun executeWatchVoiceAction(action: WatchVoiceAction): String {
+    suspend fun executeWatchVoiceAction(action: WatchVoiceAction): String {
         val weightKg = runCatching { HealthHistoryRepository(applicationContext).loadProfile().weightKg }.getOrDefault(68)
         return when (action) {
             is WatchVoiceAction.ToggleSetting -> {
@@ -455,16 +471,27 @@ class WatchSyncService : Service() {
             }
             is WatchVoiceAction.SetWatchAlarm -> {
                 val repeatMask = if (action.repeatDaily) 0x7F else 0x00
-                val existing = settingsRepository.alarms.toMutableList()
-                existing.removeAll { it.index == action.slot }
-                existing.add(StoredAlarm(action.slot, action.enabled, action.hour, action.minute, repeatMask))
-                settingsRepository.alarms = existing.sortedBy { it.index }
-                bleManager.setAlarm(action.slot, action.enabled, action.hour, action.minute, repeatMask)
+                val ack = bleManager.updateAlarmSlotV3(
+                    index = action.slot,
+                    enabled = action.enabled,
+                    hour = action.hour,
+                    minute = action.minute,
+                    repeatMask = repeatMask,
+                    name = action.name
+                )
                 val timeStr = WatchVoiceActions.formatAlarmTime(action.hour, action.minute)
-                if (action.enabled) {
-                    "Watch alarm set for $timeStr${if (action.repeatDaily) " daily" else ""}."
+                if (ack?.isSuccess == true) {
+                    val existing = settingsRepository.alarms.toMutableList()
+                    existing.removeAll { it.index == action.slot }
+                    existing.add(StoredAlarm(action.slot, action.enabled, action.hour, action.minute, repeatMask))
+                    settingsRepository.alarms = existing.sortedBy { it.index }
+                    if (action.enabled) {
+                        "Watch alarm set for $timeStr${if (action.repeatDaily) " daily" else ""}."
+                    } else {
+                        "Watch alarm ${action.slot + 1} turned off."
+                    }
                 } else {
-                    "Watch alarm ${action.slot + 1} turned off."
+                    "Couldn't set alarm on watch (${if (ack == null) "no V3 0x000E ACK" else "err=${ack.statusCode}"})."
                 }
             }
             is WatchVoiceAction.FindPhone -> {
@@ -615,9 +642,7 @@ class WatchSyncService : Service() {
         bleManager.setSedentaryReminder(saved.sedentaryEnabled, saved.sedentaryIntervalMin)
         bleManager.setDrinkWaterReminder(saved.drinkWaterEnabled, saved.drinkWaterIntervalMin)
         bleManager.setDoNotDisturb(saved.doNotDisturb, saved.dndStartHour, saved.dndStartMin, saved.dndEndHour, saved.dndEndMin)
-        saved.alarms.forEach { alarm ->
-            bleManager.setAlarm(alarm.index, alarm.enabled, alarm.hour, alarm.minute, alarm.repeatMask)
-        }
+        serviceScope.launch { bleManager.fetchWatchAlarms() }
     }
 
     private fun speakReplyAloud(answer: String) {

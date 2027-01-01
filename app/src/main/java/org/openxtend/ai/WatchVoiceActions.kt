@@ -49,7 +49,8 @@ sealed class WatchVoiceAction {
         val minute: Int,
         val enabled: Boolean = true,
         val repeatDaily: Boolean = false,
-        val slot: Int = 0
+        val slot: Int = 0,
+        val name: String = ""
     ) : WatchVoiceAction()
     object FindPhone : WatchVoiceAction()
     object FindWatch : WatchVoiceAction()
@@ -59,6 +60,7 @@ sealed class WatchVoiceAction {
 data class WatchVoiceContext(
     val watchInfo: WatchInfo? = null,
     val installedDialNames: List<String> = emptyList(),
+    val alarmSummaries: List<String> = emptyList(),
     val weightKg: Int = 68,
     val enableWatchTools: Boolean = true
 )
@@ -152,7 +154,7 @@ object WatchVoiceActions {
       },
       {
         "name": "set_watch_alarm",
-        "description": "Set an exact HH:MM watch alarm (24-hour). Use this for timers or reminders like 'remind me in 20 minutes' or 'wake me at 7 AM' resolved against current local time.",
+        "description": "Set an exact HH:MM watch alarm (24-hour) using V3 0x000E. Use this for alarms or 'remind me in 20 minutes' resolved against current local time.",
         "parameters": {
           "type": "OBJECT",
           "properties": {
@@ -160,7 +162,8 @@ object WatchVoiceActions {
             "minute": { "type": "INTEGER", "description": "Minute (0-59)." },
             "enabled": { "type": "BOOLEAN" },
             "repeat_daily": { "type": "BOOLEAN" },
-            "slot": { "type": "INTEGER", "description": "Optional alarm slot 0-2 (default 0)." }
+            "slot": { "type": "INTEGER", "description": "Optional alarm slot 0-9 (default 0)." },
+            "name": { "type": "STRING", "description": "Optional short alarm label (max 23 chars)." }
           },
           "required": ["hour", "minute"]
         }
@@ -198,6 +201,11 @@ object WatchVoiceActions {
         }
         if (ctx.installedDialNames.isNotEmpty()) {
             parts.add("Installed faces: ${ctx.installedDialNames.joinToString(", ")}")
+        }
+        if (ctx.alarmSummaries.isNotEmpty()) {
+            parts.add("Watch alarms: ${ctx.alarmSummaries.joinToString(", ")}")
+        } else {
+            parts.add("Watch alarms: none set")
         }
         return if (parts.isEmpty()) "" else parts.joinToString(". ") + ". "
     }
@@ -244,8 +252,9 @@ object WatchVoiceActions {
                 val minute = asInt(args["minute"])?.coerceIn(0, 59) ?: return null
                 val enabled = asBoolean(args["enabled"]) ?: true
                 val repeatDaily = asBoolean(args["repeat_daily"]) ?: false
-                val slot = (asInt(args["slot"]) ?: 0).coerceIn(0, 2)
-                WatchVoiceAction.SetWatchAlarm(hour, minute, enabled, repeatDaily, slot)
+                val slot = (asInt(args["slot"]) ?: 0).coerceIn(0, 9)
+                val label = args["name"]?.toString()?.trim().orEmpty().take(23)
+                WatchVoiceAction.SetWatchAlarm(hour, minute, enabled, repeatDaily, slot, label)
             }
             "find_phone" -> WatchVoiceAction.FindPhone
             "find_watch" -> WatchVoiceAction.FindWatch

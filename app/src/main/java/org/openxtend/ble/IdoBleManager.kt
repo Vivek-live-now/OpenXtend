@@ -89,6 +89,12 @@ class IdoBleManager(private val context: Context) {
     private val _hasFetchedDials = MutableStateFlow(false)
     val hasFetchedDials: StateFlow<Boolean> = _hasFetchedDials.asStateFlow()
 
+    private val _watchAlarms = MutableStateFlow<List<WatchAlarmItem>>(emptyList())
+    val watchAlarms: StateFlow<List<WatchAlarmItem>> = _watchAlarms.asStateFlow()
+
+    private val _hasFetchedAlarms = MutableStateFlow(false)
+    val hasFetchedAlarms: StateFlow<Boolean> = _hasFetchedAlarms.asStateFlow()
+
     @Volatile
     private var negotiatedMtu: Int = 23
     @Volatile
@@ -101,6 +107,8 @@ class IdoBleManager(private val context: Context) {
     private var pendingSetDialAck: CompletableDeferred<WatchDialSetResult?>? = null
     private var pendingWallpaperStyleAck: CompletableDeferred<WallpaperDialStyleResult?>? = null
     private var pendingVoiceReplyAck: CompletableDeferred<VoiceReplyTxtResult?>? = null
+    private var pendingGetAlarmsAck: CompletableDeferred<WatchAlarmList?>? = null
+    private var pendingSetAlarmsAck: CompletableDeferred<WatchAlarmSetResult?>? = null
     private var pendingHealthAck: CompletableDeferred<HealthSyncReply?>? = null
     private var pendingNoticeAck: CompletableDeferred<Int?>? = null
     private var isHealthSyncRunning = false
@@ -244,8 +252,13 @@ class IdoBleManager(private val context: Context) {
         pendingHealthAck = null
         pendingVoiceReplyAck?.complete(null)
         pendingVoiceReplyAck = null
+        pendingGetAlarmsAck?.complete(null)
+        pendingGetAlarmsAck = null
+        pendingSetAlarmsAck?.complete(null)
+        pendingSetAlarmsAck = null
         pendingNoticeAck?.complete(null)
         pendingNoticeAck = null
+        _hasFetchedAlarms.value = false
         _connectionStatus.value = ConnectionStatus.DISCONNECTED
     }
 
@@ -277,8 +290,13 @@ class IdoBleManager(private val context: Context) {
                     pendingHealthAck = null
                     pendingVoiceReplyAck?.complete(null)
                     pendingVoiceReplyAck = null
+                    pendingGetAlarmsAck?.complete(null)
+                    pendingGetAlarmsAck = null
+                    pendingSetAlarmsAck?.complete(null)
+                    pendingSetAlarmsAck = null
                     pendingNoticeAck?.complete(null)
                     pendingNoticeAck = null
+                    _hasFetchedAlarms.value = false
                     v3NormalReassembler.reset()
                     v3BulkReassembler.reset()
                     negotiatedMtu = 23
@@ -704,6 +722,39 @@ class IdoBleManager(private val context: Context) {
                 pendingWallpaperStyleAck?.complete(parsed)
                 pendingWallpaperStyleAck = null
             }
+            IdoV3Protocol.CMD_GET_ALARMS -> {
+                val parsed = IdoV3Protocol.parseGetAlarmsPayload(frame.payload)
+                if (parsed != null) {
+                    _watchAlarms.value = parsed.items
+                    _hasFetchedAlarms.value = true
+                    val activeSummary = parsed.items.filter { it.active }.joinToString(", ") {
+                        "#${it.id}=${"%02d:%02d".format(it.hour, it.minute)}(${if (it.enabled) "ON" else "OFF"})"
+                    }.ifEmpty { "none" }
+                    appendCapabilityLine("V3 0x000F (Get Alarms, ${parsed.count} slots, crcOk=${frame.crcValid}): $activeSummary")
+                } else {
+                    appendCapabilityLine("V3 0x000F (Get Alarms RAW, ${frame.payload.size} B): $fullPayloadHex")
+                }
+                pendingGetAlarmsAck?.complete(parsed)
+                pendingGetAlarmsAck = null
+            }
+            IdoV3Protocol.CMD_SET_ALARMS -> {
+                val parsed = IdoV3Protocol.parseSetAlarmsPayload(frame.payload)
+                val msg = if (parsed == null) {
+                    "Watch Alarms V3 0x000E ACK: empty payload"
+                } else if (parsed.isSuccess) {
+                    "Watch Alarms V3 0x000E ACK: OK (status=0, crc=${if (frame.crcValid) "OK" else "BAD"})"
+                } else {
+                    "Watch Alarms V3 0x000E ACK: err=${parsed.statusCode} ($fullPayloadHex)"
+                }
+                Log.i(TAG, msg)
+                appendCapabilityLine(msg)
+                _audioDebugState.value = _audioDebugState.value.copy(
+                    lastStatusNote = msg,
+                    recentPackets = snapshotPacketLogs()
+                )
+                pendingSetAlarmsAck?.complete(parsed)
+                pendingSetAlarmsAck = null
+            }
             IdoV3Protocol.CMD_VOICE_REPLY_TXT -> {
                 val parsed = IdoV3Protocol.parseVoiceReplyTxtPayload(frame.payload)
                 val statusMsg = if (parsed == null) {
@@ -1035,12 +1086,18 @@ class IdoBleManager(private val context: Context) {
                 onStatusMessage?.invoke("Time Synchronized!")
             }
             is IdoPacketDecoder.DecodeResult.FindPhoneTriggered -> {
+                Log.i(TAG, "FindPhone START RX: $hex")
+                appendCapabilityLine("FindPhone START RX: $hex")
                 onFindPhoneRequested?.invoke()
             }
             is IdoPacketDecoder.DecodeResult.FindPhoneStopped -> {
+                Log.i(TAG, "FindPhone STOP RX: $hex")
+                appendCapabilityLine("FindPhone STOP RX: $hex")
                 onFindPhoneStopped?.invoke()
             }
             is IdoPacketDecoder.DecodeResult.FindPhoneToggled -> {
+                Log.i(TAG, "FindPhone TOGGLE RX: $hex")
+                appendCapabilityLine("FindPhone TOGGLE RX: $hex")
                 onFindPhoneToggled?.invoke()
             }
             is IdoPacketDecoder.DecodeResult.DataUpdateNotify -> {
@@ -1379,6 +1436,7 @@ class IdoBleManager(private val context: Context) {
         enqueueCommand(IdoPacketEncoder.buildGetBatteryInfo())
         enqueueCommand(IdoPacketEncoder.buildGetLiveData())
         syncHealthV3()
+        scope.launch { fetchWatchAlarms() }
     }
 
     /**
@@ -1666,8 +1724,100 @@ class IdoBleManager(private val context: Context) {
         enqueueCommand(IdoPacketEncoder.buildSetDoNotDisturb(enabled, startHour, startMin, endHour, endMin))
     }
 
+    suspend fun fetchWatchAlarms(timeoutMs: Long = 4000L): WatchAlarmList? {
+        if (_connectionStatus.value != ConnectionStatus.CONNECTED) return null
+        val deferred = CompletableDeferred<WatchAlarmList?>()
+        pendingGetAlarmsAck = deferred
+        return try {
+            val req = IdoV3Protocol.buildGetAlarms(seq = nextV3Seq(), flag = 0)
+            if (!writeNormalSuspended(req, timeoutMs = 2500L)) {
+                return null
+            }
+            withTimeoutOrNull(timeoutMs) { deferred.await() }
+        } finally {
+            if (pendingGetAlarmsAck === deferred) pendingGetAlarmsAck = null
+        }
+    }
+
+    suspend fun setWatchAlarmsV3(alarms: List<WatchAlarmItem>, timeoutMs: Long = 4500L): WatchAlarmSetResult? {
+        if (_connectionStatus.value != ConnectionStatus.CONNECTED) return null
+        val frame = IdoV3Protocol.buildSetAlarms(seq = nextV3Seq(), alarms = alarms, version = 0)
+        val chunks = IdoV3Protocol.splitFrameForTx(frame, negotiatedMtu, f0TxMaxBytes)
+        for (attempt in 0..1) {
+            val deferred = CompletableDeferred<WatchAlarmSetResult?>()
+            pendingSetAlarmsAck = deferred
+            try {
+                var allSent = true
+                for ((idx, chunk) in chunks.withIndex()) {
+                    if (_connectionStatus.value != ConnectionStatus.CONNECTED) {
+                        allSent = false
+                        break
+                    }
+                    if (!writeNormalSuspended(chunk, timeoutMs = 2500L)) {
+                        allSent = false
+                        break
+                    }
+                    if (idx < chunks.lastIndex) delay(20)
+                }
+                if (!allSent) continue
+                val ack = withTimeoutOrNull(timeoutMs) { deferred.await() }
+                if (ack != null) {
+                    if (ack.isSuccess) {
+                        _watchAlarms.value = alarms
+                    }
+                    return ack
+                }
+            } finally {
+                if (pendingSetAlarmsAck === deferred) pendingSetAlarmsAck = null
+            }
+            if (attempt == 0) delay(250L)
+        }
+        return null
+    }
+
+    suspend fun updateAlarmSlotV3(
+        index: Int,
+        enabled: Boolean,
+        hour: Int,
+        minute: Int,
+        repeatMask: Int = 0x7F,
+        name: String = ""
+    ): WatchAlarmSetResult? {
+        if (!_hasFetchedAlarms.value) {
+            fetchWatchAlarms()
+        }
+        val slotId = (index + 1).coerceIn(1, IdoV3Protocol.ALARM_SLOT_COUNT)
+        val currentMap = _watchAlarms.value.associateBy { it.id }.toMutableMap()
+        val existing = currentMap[slotId]
+        currentMap[slotId] = WatchAlarmItem(
+            id = slotId,
+            active = true,
+            enabled = enabled,
+            type = existing?.type ?: 0,
+            hour = hour.coerceIn(0, 23),
+            minute = minute.coerceIn(0, 59),
+            repeatDaysMask = repeatMask and 0x7F,
+            snoozeDuration = existing?.snoozeDuration ?: 0,
+            delayMin = existing?.delayMin?.takeIf { it > 0 } ?: 10,
+            repeatTimes = existing?.repeatTimes ?: 0,
+            shockOnOff = existing?.shockOnOff ?: 1,
+            name = name.ifBlank { existing?.name.orEmpty() }
+        )
+        val merged = (1..IdoV3Protocol.ALARM_SLOT_COUNT).map { id ->
+            currentMap[id] ?: WatchAlarmItem(id = id, active = false)
+        }
+        return setWatchAlarmsV3(merged)
+    }
+
     fun setAlarm(index: Int, enabled: Boolean, hour: Int, minute: Int, repeatMask: Int = 0x7F) {
-        enqueueCommand(IdoPacketEncoder.buildSetAlarm(index, enabled, hour, minute, repeatMask))
+        scope.launch {
+            val res = updateAlarmSlotV3(index, enabled, hour, minute, repeatMask)
+            if (res?.isSuccess == true) {
+                onStatusMessage?.invoke("Watch alarm #${index + 1} saved (V3 0x000E OK)")
+            } else {
+                onStatusMessage?.invoke("Watch alarm update failed (${res?.statusCode ?: "no ACK"})")
+            }
+        }
     }
 
     fun setAntiLost(@Suppress("UNUSED_PARAMETER") enabled: Boolean) {

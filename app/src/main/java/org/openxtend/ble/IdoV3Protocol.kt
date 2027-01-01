@@ -53,6 +53,42 @@ data class VoiceReplyTxtResult(
     val isSuccess: Boolean get() = statusCode == 0x01
 }
 
+/**
+ * Single alarm slot used by iDO V3 commands `0x000E` (`IDOV3SetAlarm`) and `0x000F` (`IDOV3GetAlarm`).
+ *
+ * Verified byte-for-byte against official VeryFit logcats (`set_alarms_and_sports.txt` & `get_alarm.txt`):
+ * - `id`: 1-based slot ID (`1..10`)
+ * - `active`: `true` -> `status = 0x55` (displayed/exists), `false` -> `status = 0xAA` (hidden/deleted)
+ * - `enabled`: maps to `repeat` bit 0 (`1` = on, `0` = off)
+ * - `repeatDaysMask`: 7-bit Mon..Sun mask (maps to `repeat` bits 1..7; `0x00` = once, `0x7F` = daily)
+ */
+data class WatchAlarmItem(
+    val id: Int,
+    val active: Boolean = false,
+    val enabled: Boolean = false,
+    val type: Int = 0,
+    val hour: Int = 0,
+    val minute: Int = 0,
+    val repeatDaysMask: Int = 0x00,
+    val snoozeDuration: Int = 0,
+    val delayMin: Int = 10,
+    val repeatTimes: Int = 0,
+    val shockOnOff: Int = 1,
+    val name: String = ""
+)
+
+data class WatchAlarmList(
+    val version: Int,
+    val count: Int,
+    val items: List<WatchAlarmItem>
+)
+
+data class WatchAlarmSetResult(
+    val statusCode: Int
+) {
+    val isSuccess: Boolean get() = statusCode == 0
+}
+
 data class WatchScreenInfo(
     val familyName: String,
     val width: Int,
@@ -146,10 +182,18 @@ object IdoV3Protocol {
     const val CMD_WRITE_DIAL_META = 0x0007
     const val CMD_SET_DIAL = 0x0008
     const val CMD_SET_HR_MODE = 0x0009
+    const val CMD_SET_ALARMS = 0x000E
     const val CMD_GET_ALARMS = 0x000F
     const val CMD_VOICE_REPLY_TXT = 0x0016
     const val CMD_GET_FUNC_TABLE_V3 = 0x001A
     const val CMD_SET_WALLPAPER_DIAL = 0x0032
+
+    const val ALARM_SLOT_COUNT = 10
+    const val ALARM_ITEM_BYTES = 34
+    const val ALARM_NAME_BYTES = 24
+    const val ALARM_MAX_NAME_UTF8_BYTES = 23
+    const val ALARM_STATUS_ACTIVE = 0x55
+    const val ALARM_STATUS_HIDDEN = 0xAA
 
     const val VOICE_REPLY_DEFAULT_VERSION = 0x02
     const val MAX_VOICE_REPLY_TITLE_BYTES = 31
@@ -379,6 +423,128 @@ object IdoV3Protocol {
 
     fun buildGetDialList(seq: Int): ByteArray =
         buildFrame(CMD_GET_DIAL_LIST, seq)
+
+    /**
+     * Build V3 `0x000F` (`IDOV3GetAlarm` / evt `5018`).
+     * Verified byte-for-byte against `get_alarm.txt`:
+     * `33 DA AD DA AD 01 0C 00 0F 00 [seq LE] [flag=0x00] [CRC16 LE]`
+     */
+    fun buildGetAlarms(seq: Int, flag: Int = 0): ByteArray =
+        buildFrame(CMD_GET_ALARMS, seq, byteArrayOf((flag and 0xFF).toByte()))
+
+    /**
+     * Build V3 `0x000E` (`IDOV3SetAlarm` / evt `5017`, 356 B incl. leading `0x33`, 10 × 34 B slots).
+     *
+     * Verified byte-for-byte (including CRC16 `0xC27D`) against VeryFit capture `set_alarms_and_sports.txt`:
+     * - `[0]` version (`0x00`)
+     * - `[1]` num (`0x0A` = 10)
+     * - Per 34-byte item:
+     *   - `[0]` alarm_id (`1..10`)
+     *   - `[1]` status (`0x55` = active/displayed, `0xAA` = hidden/deleted)
+     *   - `[2]` type (`0` = wake up .. `7` = other)
+     *   - `[3]` hour (`0..23`)
+     *   - `[4]` minute (`0..59`)
+     *   - `[5]` repeat (`bit0` = master on/off switch, `bit1..7` = Mon..Sun)
+     *   - `[6]` tsnooze_duration (`0x00`)
+     *   - `[7]` delay_min (`0x0A` = 10)
+     *   - `[8]` repeat_times (`0x00`)
+     *   - `[9]` shock_on_off (`0x01` = vibration on)
+     *   - `[10..33]` name UTF-8 null-padded (max 23 bytes + NUL)
+     */
+    fun buildSetAlarms(
+        seq: Int,
+        alarms: List<WatchAlarmItem>,
+        version: Int = 0
+    ): ByteArray {
+        val byId = alarms.associateBy { it.id.coerceIn(1, ALARM_SLOT_COUNT) }
+        val payload = ByteArray(2 + ALARM_SLOT_COUNT * ALARM_ITEM_BYTES)
+        payload[0] = (version and 0xFF).toByte()
+        payload[1] = ALARM_SLOT_COUNT.toByte()
+
+        for (slotId in 1..ALARM_SLOT_COUNT) {
+            val item = byId[slotId]
+            val off = 2 + (slotId - 1) * ALARM_ITEM_BYTES
+            payload[off] = slotId.toByte()
+            if (item == null || !item.active) {
+                payload[off + 1] = ALARM_STATUS_HIDDEN.toByte()
+                payload[off + 2] = 0x00
+                payload[off + 3] = 0x00
+                payload[off + 4] = 0x00
+                payload[off + 5] = 0x00
+                payload[off + 6] = 0x00
+                payload[off + 7] = 0x0A
+                payload[off + 8] = 0x00
+                payload[off + 9] = 0x01
+            } else {
+                val repeatByte = (((item.repeatDaysMask and 0x7F) shl 1) or if (item.enabled) 1 else 0) and 0xFF
+                payload[off + 1] = ALARM_STATUS_ACTIVE.toByte()
+                payload[off + 2] = (item.type and 0xFF).toByte()
+                payload[off + 3] = item.hour.coerceIn(0, 23).toByte()
+                payload[off + 4] = item.minute.coerceIn(0, 59).toByte()
+                payload[off + 5] = repeatByte.toByte()
+                payload[off + 6] = (item.snoozeDuration and 0xFF).toByte()
+                payload[off + 7] = (item.delayMin.coerceIn(0, 60)).toByte()
+                payload[off + 8] = (item.repeatTimes and 0xFF).toByte()
+                payload[off + 9] = (item.shockOnOff and 0xFF).toByte()
+                val nameBytes = truncateUtf8(item.name.trim(), ALARM_MAX_NAME_UTF8_BYTES)
+                if (nameBytes.isNotEmpty()) {
+                    System.arraycopy(nameBytes, 0, payload, off + 10, nameBytes.size)
+                }
+            }
+        }
+        return buildFrame(CMD_SET_ALARMS, seq, payload)
+    }
+
+    fun parseGetAlarmsPayload(payload: ByteArray): WatchAlarmList? {
+        if (payload.size < 2) return null
+        val version = payload[0].toInt() and 0xFF
+        val count = payload[1].toInt() and 0xFF
+        val items = mutableListOf<WatchAlarmItem>()
+        for (i in 0 until count.coerceAtMost(ALARM_SLOT_COUNT)) {
+            val off = 2 + i * ALARM_ITEM_BYTES
+            if (off + ALARM_ITEM_BYTES > payload.size) break
+            val id = (payload[off].toInt() and 0xFF).let { if (it == 0) i + 1 else it }
+            val status = payload[off + 1].toInt() and 0xFF
+            val type = payload[off + 2].toInt() and 0xFF
+            val hour = (payload[off + 3].toInt() and 0xFF).coerceIn(0, 23)
+            val minute = (payload[off + 4].toInt() and 0xFF).coerceIn(0, 59)
+            val repeatByte = payload[off + 5].toInt() and 0xFF
+            val snooze = payload[off + 6].toInt() and 0xFF
+            val delayMin = payload[off + 7].toInt() and 0xFF
+            val repeatTimes = payload[off + 8].toInt() and 0xFF
+            val shock = payload[off + 9].toInt() and 0xFF
+            var nameEnd = off + 10
+            while (nameEnd < off + ALARM_ITEM_BYTES && payload[nameEnd] != 0.toByte()) {
+                nameEnd++
+            }
+            val name = if (nameEnd > off + 10) {
+                String(payload, off + 10, nameEnd - (off + 10), StandardCharsets.UTF_8)
+            } else ""
+            val active = (status == ALARM_STATUS_ACTIVE)
+            items.add(
+                WatchAlarmItem(
+                    id = id,
+                    active = active,
+                    enabled = active && ((repeatByte and 0x01) != 0),
+                    type = type,
+                    hour = hour,
+                    minute = minute,
+                    repeatDaysMask = (repeatByte ushr 1) and 0x7F,
+                    snoozeDuration = snooze,
+                    delayMin = delayMin,
+                    repeatTimes = repeatTimes,
+                    shockOnOff = shock,
+                    name = name
+                )
+            )
+        }
+        return WatchAlarmList(version = version, count = count, items = items)
+    }
+
+    fun parseSetAlarmsPayload(payload: ByteArray): WatchAlarmSetResult? {
+        if (payload.isEmpty()) return null
+        return WatchAlarmSetResult(statusCode = payload[0].toInt() and 0xFF)
+    }
 
     fun buildGetScreenInfo(seq: Int): ByteArray =
         buildFrame(CMD_WRITE_DIAL_META, seq)

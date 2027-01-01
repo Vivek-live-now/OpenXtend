@@ -205,8 +205,11 @@ object IdoPacketDecoder {
                     0x02 -> {
                         if (data.size >= 3) {
                             return when (data[2].toInt() and 0xFF) {
-                                0x00 -> DecodeResult.FindPhoneStopped
-                                0x01 -> DecodeResult.FindPhoneTriggered
+                                // Hardware-confirmed on boAt Xtend (ID206, fw 15):
+                                // 0x00 = start ringing (ON), 0x01 = stop ringing (OFF),
+                                // matching 06 04 00/01 (Find Watch) and 06 01 00/01 (Play/Pause).
+                                0x00 -> DecodeResult.FindPhoneTriggered
+                                0x01 -> DecodeResult.FindPhoneStopped
                                 else -> DecodeResult.Unknown
                             }
                         }

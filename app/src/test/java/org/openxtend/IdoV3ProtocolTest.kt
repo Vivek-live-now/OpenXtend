@@ -591,4 +591,58 @@ class IdoV3ProtocolTest {
         assertEquals(0x85, parsedV10.format)
         assertEquals(1024, parsedV10.blockSize)
     }
+
+    @Test
+    fun buildAndParseV3AlarmsMatchOfficialCaptures() {
+        // Exact TX capture from d3nd3/toobur-veryfit-research/packetdumps/logcat/get_alarm.txt
+        val getWire = IdoV3Protocol.buildGetAlarms(seq = 0x0124, flag = 0)
+        assertArrayEquals(hex("33 DA AD DA AD 01 0C 00 0F 00 24 01 00 28 18"), getWire)
+
+        // Exact TX capture from set_alarms_and_sports.txt (seq=0x005E, 356 B incl. leading 0x33, CRC=7D C2)
+        val setWire = IdoV3Protocol.buildSetAlarms(
+            seq = 0x005E,
+            alarms = listOf(
+                WatchAlarmItem(id = 1, active = true, enabled = true, hour = 3, minute = 5, repeatDaysMask = 0x40), // 0x81 = ON + Sun
+                WatchAlarmItem(id = 2, active = true, enabled = true, hour = 3, minute = 5, repeatDaysMask = 0x01), // 0x03 = ON + Mon
+                WatchAlarmItem(id = 3, active = true, enabled = true, hour = 3, minute = 5, repeatDaysMask = 0x41)  // 0x83 = ON + Mon+Sun
+            )
+        )
+        assertEquals(356, setWire.size)
+        assertEquals(0x7D, setWire[setWire.size - 2].toInt() and 0xFF)
+        assertEquals(0xC2, setWire[setWire.size - 1].toInt() and 0xFF)
+
+        val chunks = IdoV3Protocol.splitFrameForTx(setWire, mtu = 140, f0TxMax = 132)
+        assertEquals(3, chunks.size)
+        assertTrue(chunks.all { it[0] == IdoV3Protocol.START_BYTE })
+
+        val frame = IdoV3Protocol.parseFrame(setWire)
+        assertNotNull(frame)
+        assertTrue(frame!!.crcValid)
+        assertEquals(IdoV3Protocol.CMD_SET_ALARMS, frame.cmd)
+
+        val parsed = IdoV3Protocol.parseGetAlarmsPayload(frame.payload)
+        assertNotNull(parsed)
+        assertEquals(10, parsed!!.count)
+        assertTrue(parsed.items[0].active)
+        assertTrue(parsed.items[0].enabled)
+        assertEquals(3, parsed.items[0].hour)
+        assertEquals(5, parsed.items[0].minute)
+        assertEquals(0x40, parsed.items[0].repeatDaysMask)
+        assertFalse(parsed.items[3].active)
+
+        // Round-trip name UTF-8 encoding
+        val named = IdoV3Protocol.buildSetAlarms(
+            seq = 0x0060,
+            alarms = listOf(WatchAlarmItem(id = 1, active = true, enabled = true, hour = 16, minute = 44, name = "Wake up"))
+        )
+        val parsedNamed = IdoV3Protocol.parseGetAlarmsPayload(IdoV3Protocol.parseFrame(named)!!.payload)!!
+        assertEquals("Wake up", parsedNamed.items[0].name)
+        assertEquals(16, parsedNamed.items[0].hour)
+        assertEquals(44, parsedNamed.items[0].minute)
+        assertTrue(parsedNamed.items[0].enabled)
+        assertEquals(0x00, parsedNamed.items[0].repeatDaysMask)
+
+        assertTrue(IdoV3Protocol.parseSetAlarmsPayload(byteArrayOf(0x00))!!.isSuccess)
+        assertFalse(IdoV3Protocol.parseSetAlarmsPayload(byteArrayOf(0x01))!!.isSuccess)
+    }
 }
