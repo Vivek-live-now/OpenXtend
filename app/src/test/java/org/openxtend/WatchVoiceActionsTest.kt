@@ -20,7 +20,7 @@ class WatchVoiceActionsTest {
         val decls = tools[0]["functionDeclarations"] as List<Map<String, Any?>>
         val names = decls.map { it["name"].toString() }.toSet()
 
-        assertEquals(9, names.size)
+        assertEquals(21, names.size)
         assertTrue("toggle_watch_setting" in names)
         assertTrue("set_watch_brightness" in names)
         assertTrue("switch_watch_face" in names)

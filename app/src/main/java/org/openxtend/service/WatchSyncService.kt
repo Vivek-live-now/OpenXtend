@@ -8,9 +8,13 @@ import android.app.Service
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.media.Ringtone
 import android.media.RingtoneManager
+import android.os.BatteryManager
 import android.os.Binder
 import android.os.Build
 import android.os.Environment
@@ -19,7 +23,9 @@ import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.provider.AlarmClock
 import android.provider.MediaStore
+import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.view.KeyEvent
 import androidx.core.app.NotificationCompat
@@ -33,14 +39,24 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.openxtend.R
 import org.openxtend.ai.GeminiQuotaSaver
 import org.openxtend.ai.GeminiTurnResult
+import org.openxtend.ai.JarvisDefaults
+import org.openxtend.ai.JarvisStore
+import org.openxtend.ai.PhoneAppTarget
+import org.openxtend.ai.PhoneMediaCommand
 import org.openxtend.ai.ReminderKind
 import org.openxtend.ai.WatchVoiceAction
 import org.openxtend.ai.WatchVoiceActions
 import org.openxtend.ai.WatchVoiceContext
 import org.openxtend.ai.WatchVoiceSetting
+import java.util.concurrent.TimeUnit
 import org.openxtend.ble.IdoBleManager
 import org.openxtend.data.HealthHistoryRepository
 import org.openxtend.data.StoredAlarm
@@ -296,7 +312,7 @@ class WatchSyncService : Service() {
                     val answer = when (turn) {
                         is GeminiTurnResult.TextReply -> turn.text
                         is GeminiTurnResult.ActionCall -> {
-                            val confirm = executeWatchVoiceAction(turn.action)
+                            val confirm = executeWatchVoiceActions(turn.actions)
                             if (turn.spokenTranscript.isNotBlank()) "${turn.spokenTranscript}\n$confirm" else confirm
                         }
                     }
@@ -336,7 +352,10 @@ class WatchSyncService : Service() {
     }
 
     private fun buildVoiceContext(): WatchVoiceContext {
-        val weightKg = runCatching { HealthHistoryRepository(applicationContext).loadProfile().weightKg }.getOrDefault(68)
+        val jarvisStore = JarvisStore(applicationContext)
+        val cfg = jarvisStore.loadConfig()
+        val healthRepo = runCatching { HealthHistoryRepository(applicationContext) }.getOrNull()
+        val weightKg = runCatching { healthRepo?.loadProfile()?.weightKg }.getOrNull() ?: 68
         val liveAlarms = bleManager.watchAlarms.value.filter { it.active && it.enabled }
         val summaries = if (liveAlarms.isNotEmpty()) {
             liveAlarms.map { a ->
@@ -352,10 +371,45 @@ class WatchSyncService : Service() {
                 "Slot ${a.index + 1}: $t$rep"
             }
         }
+        val healthTrend = if (cfg.includeHealthTrend && healthRepo != null) {
+            runCatching {
+                val days = healthRepo.getRecentDays(7)
+                val activeDays = days.filter { it.steps > 0 }
+                val avgSteps = if (activeDays.isNotEmpty()) activeDays.map { it.steps }.average().toInt() else 0
+                val sleepDays = days.filter { it.sleepMinutes > 0 }
+                val avgSleepMin = if (sleepDays.isNotEmpty()) sleepDays.map { it.sleepMinutes }.average().toInt() else 0
+                val hrDays = days.filter { it.lastHr > 0 }
+                val avgHr = if (hrDays.isNotEmpty()) hrDays.map { it.lastHr }.average().toInt() else 0
+                val workouts = healthRepo.loadWorkouts().size
+                buildList {
+                    if (avgSteps > 0) add("avgSteps=$avgSteps")
+                    if (avgSleepMin > 0) add("avgSleep=${avgSleepMin / 60}h${avgSleepMin % 60}m")
+                    if (avgHr > 0) add("avgHR=$avgHr")
+                    if (workouts > 0) add("workouts=$workouts")
+                }.joinToString(", ")
+            }.getOrDefault("")
+        } else ""
+
+        val notifSummary = if (cfg.includeNotifications) {
+            WatchSettingsRepository.notificationHistory.value.take(5).joinToString(" | ") {
+                "${it.appName} ${it.title}: ${it.text.take(45)}"
+            }
+        } else ""
+
         return WatchVoiceContext(
             watchInfo = bleManager.watchInfo.value,
             installedDialNames = bleManager.installedDials.value.map { it.name },
             alarmSummaries = summaries,
+            healthTrendSummary = healthTrend,
+            recentNotificationsSummary = notifSummary,
+            memoryNotes = jarvisStore.loadNotes().take(8).mapIndexed { i, n -> "${i + 1}) ${n.text}" },
+            availableModes = jarvisStore.loadModes().map { it.name },
+            availableWebhooks = jarvisStore.loadWebhooks().map { it.name },
+            userName = cfg.userName,
+            persona = cfg.persona,
+            customPersonaPrompt = cfg.customPersonaPrompt,
+            language = cfg.language,
+            maxWords = cfg.maxWords,
             weightKg = weightKg,
             enableWatchTools = true
         )
@@ -366,12 +420,33 @@ class WatchSyncService : Service() {
         return res.map { turn ->
             val reply = when (turn) {
                 is GeminiTurnResult.TextReply -> turn.text
-                is GeminiTurnResult.ActionCall -> executeWatchVoiceAction(turn.action)
+                is GeminiTurnResult.ActionCall -> executeWatchVoiceActions(turn.actions)
             }
-            val src = geminiService.lastCallSourceNote + if (turn is GeminiTurnResult.ActionCall) " • ACTION" else ""
+            val src = geminiService.lastCallSourceNote +
+                when (turn) {
+                    is GeminiTurnResult.ActionCall -> if (turn.actions.size > 1) " • ${turn.actions.size} ACTIONS" else " • ACTION"
+                    is GeminiTurnResult.TextReply -> if (turn.grounded) " • SEARCH" else ""
+                }
             bleManager.setLastGeminiReply(reply, src)
             reply
         }
+    }
+
+    suspend fun executeModeByName(name: String): String {
+        return executeWatchVoiceAction(WatchVoiceAction.ActivateMode(name))
+    }
+
+    suspend fun triggerWebhookByName(name: String): String {
+        return executeWatchVoiceAction(WatchVoiceAction.TriggerWebhook(name))
+    }
+
+    suspend fun executeWatchVoiceActions(actions: List<WatchVoiceAction>): String {
+        if (actions.isEmpty()) return "No actions to run."
+        val replies = mutableListOf<String>()
+        for (a in actions.take(6)) {
+            replies.add(executeWatchVoiceAction(a))
+        }
+        return replies.joinToString(" ")
     }
 
     /**
@@ -379,6 +454,7 @@ class WatchSyncService : Service() {
      * a crisp local confirmation string (zero second Gemini API call!).
      */
     suspend fun executeWatchVoiceAction(action: WatchVoiceAction): String {
+        val jarvisStore = JarvisStore(applicationContext)
         val weightKg = runCatching { HealthHistoryRepository(applicationContext).loadProfile().weightKg }.getOrDefault(68)
         return when (action) {
             is WatchVoiceAction.ToggleSetting -> {
@@ -506,6 +582,226 @@ class WatchSyncService : Service() {
                 bleManager.syncWatch(settingsRepository.continuousHr, settingsRepository.weatherEnabled)
                 "Syncing watch now."
             }
+
+            // Phone Control Tools
+            is WatchVoiceAction.ControlPhoneMedia -> executePhoneMedia(action.command)
+            is WatchVoiceAction.SetFlashlight -> setTorchEnabled(action.enabled)
+            is WatchVoiceAction.GetPhoneBattery -> readPhoneBatterySummary()
+            is WatchVoiceAction.SetPhoneTimer -> launchPhoneTimer(action.seconds, action.label)
+            is WatchVoiceAction.SetPhoneAlarm -> launchPhoneAlarm(action.hour, action.minute, action.label)
+            is WatchVoiceAction.GetNotifications -> formatRecentNotifications(action.count)
+            is WatchVoiceAction.OpenPhoneApp -> launchPhoneApp(action.app)
+
+            // Memory, Modes & Smart Home Tools
+            is WatchVoiceAction.SaveNote -> {
+                val note = jarvisStore.addNote(action.text)
+                if (note != null) "Saved note: ${note.text}." else "Note was empty."
+            }
+            is WatchVoiceAction.ListNotes -> {
+                val all = jarvisStore.loadNotes()
+                val filtered = if (action.query.isBlank()) all else all.filter { it.text.contains(action.query, true) }
+                if (filtered.isEmpty()) {
+                    "No saved notes${if (action.query.isNotBlank()) " matching '${action.query}'" else ""}."
+                } else {
+                    filtered.take(4).mapIndexed { i, n -> "${i + 1}. ${n.text}" }.joinToString(" | ")
+                }
+            }
+            is WatchVoiceAction.DeleteNote -> {
+                val removed = jarvisStore.deleteNoteByQueryOrIndex(action.queryOrIndex)
+                if (removed != null) "Deleted note: ${removed.text}." else "No matching note found."
+            }
+            is WatchVoiceAction.ActivateMode -> {
+                val mode = JarvisDefaults.matchMode(action.name, jarvisStore.loadModes())
+                    ?: return "No mode named '${action.name}'."
+                val done = mutableListOf<String>()
+                mode.dnd?.let {
+                    settingsRepository.doNotDisturb = it
+                    bleManager.setDoNotDisturb(
+                        it, settingsRepository.dndStartHour, settingsRepository.dndStartMin,
+                        settingsRepository.dndEndHour, settingsRepository.dndEndMin
+                    )
+                    done.add("DND ${if (it) "on" else "off"}")
+                }
+                mode.raiseToWake?.let {
+                    settingsRepository.raiseToWake = it
+                    bleManager.setRaiseToWake(it)
+                    done.add("Raise ${if (it) "on" else "off"}")
+                }
+                mode.musicControl?.let {
+                    settingsRepository.musicControl = it
+                    bleManager.setMusicControl(it)
+                    done.add("Music ${if (it) "on" else "off"}")
+                }
+                mode.continuousHr?.let {
+                    settingsRepository.continuousHr = it
+                    bleManager.setContinuousHeartRate(it)
+                }
+                mode.brightnessPercent?.let {
+                    val pct = it.coerceIn(10, 100)
+                    settingsRepository.brightnessPercent = pct
+                    bleManager.setDisplayBrightness(pct)
+                    done.add("Bri $pct%")
+                }
+                if (mode.alarmHour != null && mode.alarmMinute != null) {
+                    val ack = bleManager.updateAlarmSlotV3(0, true, mode.alarmHour, mode.alarmMinute, 0x00, mode.name)
+                    if (ack?.isSuccess == true) {
+                        done.add("Alarm ${WatchVoiceActions.formatAlarmTime(mode.alarmHour, mode.alarmMinute)}")
+                    }
+                }
+                if (mode.webhookName.isNotBlank()) {
+                    done.add(executeWebhook(jarvisStore, mode.webhookName))
+                }
+                "${mode.name} mode active: ${done.joinToString(", ").ifEmpty { "applied" }}."
+            }
+            is WatchVoiceAction.TriggerWebhook -> executeWebhook(jarvisStore, action.name)
+        }
+    }
+
+    private fun executePhoneMedia(command: PhoneMediaCommand): String {
+        val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        fun sendKey(keyCode: Int) {
+            val now = SystemClock.uptimeMillis()
+            audio.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
+            audio.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
+        }
+        return when (command) {
+            PhoneMediaCommand.PLAY -> { sendKey(KeyEvent.KEYCODE_MEDIA_PLAY); "Playing music." }
+            PhoneMediaCommand.PAUSE -> { sendKey(KeyEvent.KEYCODE_MEDIA_PAUSE); "Music paused." }
+            PhoneMediaCommand.PLAY_PAUSE -> { sendKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE); "Toggled playback." }
+            PhoneMediaCommand.NEXT -> { sendKey(KeyEvent.KEYCODE_MEDIA_NEXT); "Skipped to next track." }
+            PhoneMediaCommand.PREVIOUS -> { sendKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS); "Previous track." }
+            PhoneMediaCommand.VOLUME_UP -> {
+                audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
+                "Volume up."
+            }
+            PhoneMediaCommand.VOLUME_DOWN -> {
+                audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
+                "Volume down."
+            }
+            PhoneMediaCommand.MUTE -> {
+                audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_TOGGLE_MUTE, AudioManager.FLAG_SHOW_UI)
+                "Toggled mute."
+            }
+        }
+    }
+
+    private fun setTorchEnabled(enabled: Boolean): String {
+        return try {
+            val cm = getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val cameraId = cm.cameraIdList.firstOrNull { id ->
+                val chars = cm.getCameraCharacteristics(id)
+                chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true &&
+                    chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
+            } ?: cm.cameraIdList.firstOrNull()
+            if (cameraId == null) return "No flashlight found on phone."
+            cm.setTorchMode(cameraId, enabled)
+            if (enabled) "Flashlight turned on." else "Flashlight turned off."
+        } catch (e: Exception) {
+            "Flashlight unavailable: ${e.message}"
+        }
+    }
+
+    private fun readPhoneBatterySummary(): String {
+        val intent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            ?: return "Phone battery unavailable."
+        val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+        val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+        val pct = if (level >= 0) (level * 100) / scale else -1
+        return if (pct >= 0) "Phone battery: $pct%${if (charging) " (charging)" else ""}." else "Phone battery unavailable."
+    }
+
+    private fun launchPhoneTimer(seconds: Int, label: String): String {
+        return try {
+            val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
+                putExtra(AlarmClock.EXTRA_LENGTH, seconds.coerceIn(5, 86_400))
+                if (label.isNotBlank()) putExtra(AlarmClock.EXTRA_MESSAGE, label)
+                putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+            val mins = seconds / 60
+            val rem = seconds % 60
+            val dur = if (mins > 0 && rem > 0) "${mins}m ${rem}s" else if (mins > 0) "${mins}m" else "${rem}s"
+            "Phone timer set for $dur."
+        } catch (e: Exception) {
+            "Couldn't start phone timer."
+        }
+    }
+
+    private fun launchPhoneAlarm(hour: Int, minute: Int, label: String): String {
+        return try {
+            val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+                putExtra(AlarmClock.EXTRA_HOUR, hour.coerceIn(0, 23))
+                putExtra(AlarmClock.EXTRA_MINUTES, minute.coerceIn(0, 59))
+                if (label.isNotBlank()) putExtra(AlarmClock.EXTRA_MESSAGE, label)
+                putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+            "Phone alarm set for ${WatchVoiceActions.formatAlarmTime(hour, minute)}."
+        } catch (e: Exception) {
+            "Couldn't set phone alarm."
+        }
+    }
+
+    private fun formatRecentNotifications(count: Int): String {
+        val items = WatchSettingsRepository.notificationHistory.value.take(count.coerceIn(1, 10))
+        if (items.isEmpty()) return "No recent notifications."
+        return items.joinToString(" | ") { "${it.appName} ${it.title}: ${it.text.take(40)}" }.take(215)
+    }
+
+    private fun launchPhoneApp(app: PhoneAppTarget): String {
+        return try {
+            val intent = when (app) {
+                PhoneAppTarget.CAMERA -> Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)
+                PhoneAppTarget.MAPS -> packageManager.getLaunchIntentForPackage("com.google.android.apps.maps")
+                PhoneAppTarget.SPOTIFY -> packageManager.getLaunchIntentForPackage("com.spotify.music")
+                PhoneAppTarget.YOUTUBE -> packageManager.getLaunchIntentForPackage("com.google.android.youtube")
+                PhoneAppTarget.CLOCK -> Intent(AlarmClock.ACTION_SHOW_ALARMS)
+                PhoneAppTarget.SETTINGS -> Intent(Settings.ACTION_SETTINGS)
+                PhoneAppTarget.CALCULATOR -> Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_CALCULATOR)
+                PhoneAppTarget.CALENDAR -> Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_CALENDAR)
+            } ?: return "${app.label} app is not installed."
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+            "Opening ${app.label}."
+        } catch (e: Exception) {
+            "Couldn't open ${app.label}."
+        }
+    }
+
+    private suspend fun executeWebhook(store: JarvisStore, query: String): String = withContext(Dispatchers.IO) {
+        val hook = JarvisDefaults.matchWebhook(query, store.loadWebhooks())
+            ?: return@withContext "No webhook matched '$query'."
+        if (!JarvisDefaults.isValidWebhookUrl(hook.url)) {
+            return@withContext "Webhook '${hook.name}' has invalid URL."
+        }
+        try {
+            val httpClient = OkHttpClient.Builder()
+                .connectTimeout(6, TimeUnit.SECONDS)
+                .readTimeout(8, TimeUnit.SECONDS)
+                .build()
+            val reqBuilder = Request.Builder().url(hook.url)
+            if (hook.bearerToken.isNotBlank()) {
+                reqBuilder.header("Authorization", "Bearer ${hook.bearerToken.trim()}")
+            }
+            if (hook.method.equals("GET", true)) {
+                reqBuilder.get()
+            } else {
+                val payload = hook.bodyJson.ifBlank { "{}" }
+                reqBuilder.post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            }
+            httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    "Triggered ${hook.name} (OK)."
+                } else {
+                    "Webhook ${hook.name} failed (HTTP ${resp.code})."
+                }
+            }
+        } catch (e: Exception) {
+            "Webhook ${hook.name} error: ${e.message?.take(40) ?: "network"}"
         }
     }
 

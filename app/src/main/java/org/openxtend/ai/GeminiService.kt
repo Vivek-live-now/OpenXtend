@@ -60,6 +60,8 @@ class GeminiService(private val context: Context) {
     var lastCallSourceNote: String = ""
         private set
 
+    private val jarvisStore = JarvisStore(context)
+
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
@@ -97,19 +99,32 @@ class GeminiService(private val context: Context) {
         }
     }
 
+    fun resetConversation() {
+        JarvisStore.conversationMemory.clear()
+    }
+
     /**
-     * Ask Gemini a text prompt with local instant answers, short-TTL caching,
-     * Flash-Lite-first ordering, and per-model 404/429 cooldowns.
+     * Ask Gemini a text prompt with local instant answers, offline fast-path actions,
+     * multi-turn memory, persona/language, multi-tool batching, and optional Search grounding.
      */
     suspend fun askGemini(
         prompt: String,
         watchInfo: WatchInfo? = null
     ): Result<String> {
-        val ctx = WatchVoiceContext(watchInfo = watchInfo, enableWatchTools = false)
+        val cfg = jarvisStore.loadConfig()
+        val ctx = WatchVoiceContext(
+            watchInfo = watchInfo,
+            userName = cfg.userName,
+            persona = cfg.persona,
+            customPersonaPrompt = cfg.customPersonaPrompt,
+            language = cfg.language,
+            maxWords = cfg.maxWords,
+            enableWatchTools = false
+        )
         return askGeminiWithTools(prompt, ctx).map { turn ->
             when (turn) {
                 is GeminiTurnResult.TextReply -> turn.text
-                is GeminiTurnResult.ActionCall -> turn.spokenTranscript.ifBlank { "Action requested: ${turn.action}" }
+                is GeminiTurnResult.ActionCall -> turn.spokenTranscript.ifBlank { "Action requested: ${turn.actions.size}" }
             }
         }
     }
@@ -118,12 +133,24 @@ class GeminiService(private val context: Context) {
         prompt: String,
         watchContext: WatchVoiceContext? = null
     ): Result<GeminiTurnResult> = withContext(Dispatchers.IO) {
+        val cfg = jarvisStore.loadConfig()
+        val useTools = watchContext?.enableWatchTools == true
+
+        // 1. Offline instant answer fast-path (0 API calls)
         GeminiQuotaSaver.tryAnswerLocally(prompt, watchContext?.watchInfo)?.let { localReply ->
             recordSavedCall("Local answer — 0 API calls")
             return@withContext Result.success(GeminiTurnResult.TextReply(localReply))
         }
 
-        val cacheable = !(watchContext?.enableWatchTools ?: false) && GeminiQuotaSaver.isCacheablePrompt(prompt)
+        // 2. Offline instant action fast-path (0 API calls, <10 ms)
+        if (useTools && cfg.offlineFastPathEnabled) {
+            GeminiQuotaSaver.tryMatchFastAction(prompt)?.let { fastAction ->
+                recordSavedCall("Fast-path — 0 API calls")
+                return@withContext Result.success(GeminiTurnResult.ActionCall(fastAction))
+            }
+        }
+
+        val cacheable = !useTools && !cfg.multiTurnEnabled && !cfg.searchGroundingEnabled && GeminiQuotaSaver.isCacheablePrompt(prompt)
         val cacheKey = GeminiQuotaSaver.normalizePromptKey(prompt)
         if (cacheable) {
             getCachedReply(textCache, cacheKey, TEXT_CACHE_TTL_MS)?.let { cached ->
@@ -136,17 +163,37 @@ class GeminiService(private val context: Context) {
         if (apiKey.isBlank()) {
             return@withContext Result.failure(Exception("Gemini API key is not configured."))
         }
-
         if (apiKey.startsWith("gen-lang-client", ignoreCase = true)) {
             return@withContext Result.failure(
                 Exception("'$apiKey' is a Google Cloud Project ID, NOT an API key!\n\nPlease open https://aistudio.google.com/apikey and copy your Gemini API key.")
             )
         }
 
-        val result = runWithFallbackTurn(apiKey) { model ->
-            queryModelText(model, apiKey, prompt, watchContext)
+        val history = if (cfg.multiTurnEnabled) JarvisStore.conversationMemory.snapshot() else emptyList()
+        val wantsSearchDirect = cfg.searchGroundingEnabled && GeminiQuotaSaver.looksLikeLiveWebQuery(prompt)
+
+        val result = if (wantsSearchDirect) {
+            runWithFallbackTurn(apiKey) { model ->
+                queryModelText(model, apiKey, prompt, watchContext, includeTools = false, useSearchGrounding = true, history = history)
+            }
+        } else {
+            val first = runWithFallbackTurn(apiKey) { model ->
+                queryModelText(model, apiKey, prompt, watchContext, includeTools = useTools, useSearchGrounding = cfg.searchGroundingEnabled && !useTools, history = history)
+            }
+            first
         }
+
         val turn = result.getOrNull()
+        if (turn != null && cfg.multiTurnEnabled) {
+            JarvisStore.conversationMemory.addTurn("user", prompt)
+            when (turn) {
+                is GeminiTurnResult.TextReply -> JarvisStore.conversationMemory.addTurn("model", turn.text)
+                is GeminiTurnResult.ActionCall -> {
+                    val summary = turn.spokenTranscript.ifBlank { "Executed ${turn.actions.size} action(s)." }
+                    JarvisStore.conversationMemory.addTurn("model", summary)
+                }
+            }
+        }
         if (turn is GeminiTurnResult.TextReply && cacheable) {
             putCachedReply(textCache, cacheKey, turn.text)
         }
@@ -155,7 +202,6 @@ class GeminiService(private val context: Context) {
 
     /**
      * Process audio recorded from the smartwatch's built-in microphone directly with Gemini multimodal.
-     * Deduplicates identical audio captures (e.g. accidental double-tap on Test Gemini).
      */
     suspend fun askGeminiAudio(
         audioBytes: ByteArray,
@@ -164,7 +210,7 @@ class GeminiService(private val context: Context) {
         return askGeminiAudioWithTools(audioBytes, mimeType, watchContext = null).map { turn ->
             when (turn) {
                 is GeminiTurnResult.TextReply -> turn.text
-                is GeminiTurnResult.ActionCall -> turn.spokenTranscript.ifBlank { "Action requested: ${turn.action}" }
+                is GeminiTurnResult.ActionCall -> turn.spokenTranscript.ifBlank { "Action requested: ${turn.actions.size}" }
             }
         }
     }
@@ -174,9 +220,10 @@ class GeminiService(private val context: Context) {
         mimeType: String = "audio/wav",
         watchContext: WatchVoiceContext? = null
     ): Result<GeminiTurnResult> = withContext(Dispatchers.IO) {
+        val cfg = jarvisStore.loadConfig()
         val useTools = watchContext?.enableWatchTools == true
         val audioHash = GeminiQuotaSaver.sha256Hex(audioBytes)
-        if (!useTools) {
+        if (!useTools && !cfg.multiTurnEnabled) {
             getCachedReply(audioCache, audioHash, AUDIO_CACHE_TTL_MS)?.let { cached ->
                 recordSavedCall("Cached audio reply — 0 API calls")
                 return@withContext Result.success(GeminiTurnResult.TextReply(cached))
@@ -196,22 +243,59 @@ class GeminiService(private val context: Context) {
         val base64Audio = Base64.encodeToString(audioBytes, Base64.NO_WRAP)
         val nowText = currentLocalDateTime()
         val ctxSnippet = WatchVoiceActions.buildContextSnippet(watchContext)
+        val personaInstruction = WatchVoiceActions.buildPersonaInstruction(watchContext)
         val toolHint = if (useTools) {
-            "If the user is requesting a watch/phone action (toggle DND, raise to wake, music control, brightness, switch watch face, read steps/HR/battery/SpO2/stress/sleep/calories/weather, set reminder/alarm, find phone/watch, sync watch), call the matching function directly instead of answering in text. "
+            "If the user requests one or more watch, phone, note, mode, or smart-home actions (you may call MULTIPLE functions in one turn for requests like 'good night' or 'gym mode'), call the matching function(s) directly. "
         } else ""
         val promptInstruction =
             "The user spoke into their smartwatch microphone. Current local date and time: $nowText. $ctxSnippet$toolHint" +
-            "Otherwise, transcribe their question on one line starting with 'Heard: ', then on the next line answer it concisely in plain text (no markdown or asterisks, under 35 words) for the watch screen. " +
-            "Use the current local date and time above if asked about the time or date."
+            "Otherwise, transcribe their question on one line starting with 'Heard: ', then on the next line answer it. $personaInstruction " +
+            "Use the current local date and time above if asked about time or date."
 
+        val history = if (cfg.multiTurnEnabled) JarvisStore.conversationMemory.snapshot() else emptyList()
         val result = runWithFallbackTurn(apiKey) { model ->
-            queryModelAudio(model, apiKey, base64Audio, mimeType, promptInstruction, useTools)
+            queryModelAudio(model, apiKey, base64Audio, mimeType, promptInstruction, includeTools = useTools, history = history)
         }
         val turn = result.getOrNull()
-        if (turn is GeminiTurnResult.TextReply && !useTools) {
-            putCachedReply(audioCache, audioHash, turn.text)
+
+        // If user enabled Search grounding & Gemini returned a plain text answer that sounds like a live web query, re-ask with Search!
+        val finalResult = if (
+            cfg.searchGroundingEnabled &&
+            turn is GeminiTurnResult.TextReply &&
+            GeminiQuotaSaver.looksLikeLiveWebQuery(turn.text)
+        ) {
+            val heard = turn.text.lineSequence().firstOrNull { it.startsWith("Heard:", true) }?.substringAfter(":")?.trim().orEmpty()
+            if (heard.isNotBlank()) {
+                val grounded = runWithFallbackTurn(apiKey) { model ->
+                    queryModelText(model, apiKey, heard, watchContext, includeTools = false, useSearchGrounding = true, history = history)
+                }
+                grounded.getOrNull()?.let { g ->
+                    if (g is GeminiTurnResult.TextReply) {
+                        Result.success(GeminiTurnResult.TextReply("Heard: $heard\n${g.text}", grounded = true))
+                    } else grounded
+                } ?: result
+            } else result
+        } else result
+
+        val finalTurn = finalResult.getOrNull()
+        if (finalTurn != null && cfg.multiTurnEnabled) {
+            when (finalTurn) {
+                is GeminiTurnResult.TextReply -> {
+                    val heardLine = finalTurn.text.lineSequence().firstOrNull { it.startsWith("Heard:", true) }?.substringAfter(":")?.trim()
+                    val answerText = finalTurn.text.lineSequence().filterNot { it.startsWith("Heard:", true) }.joinToString(" ").trim()
+                    JarvisStore.conversationMemory.addTurn("user", heardLine?.ifBlank { "(voice message)" } ?: "(voice message)")
+                    JarvisStore.conversationMemory.addTurn("model", answerText.ifBlank { finalTurn.text })
+                }
+                is GeminiTurnResult.ActionCall -> {
+                    JarvisStore.conversationMemory.addTurn("user", finalTurn.spokenTranscript.ifBlank { "(voice command)" })
+                    JarvisStore.conversationMemory.addTurn("model", "Executed ${finalTurn.actions.size} action(s).")
+                }
+            }
         }
-        result
+        if (finalTurn is GeminiTurnResult.TextReply && !useTools && !cfg.multiTurnEnabled) {
+            putCachedReply(audioCache, audioHash, finalTurn.text)
+        }
+        finalResult
     }
 
     private fun runWithFallbackTurn(
@@ -223,7 +307,6 @@ class GeminiService(private val context: Context) {
         val activeCandidates = GeminiQuotaSaver.MODEL_CANDIDATES.filter {
             !isModelCoolingDown(prefs, it, now)
         }.ifEmpty {
-            // If every candidate is cooling down, try Flash-Lite first anyway so user isn't permanently locked
             GeminiQuotaSaver.MODEL_CANDIDATES
         }
 
@@ -310,58 +393,66 @@ class GeminiService(private val context: Context) {
         }
     }
 
+    private fun buildHistoryArray(history: List<ConversationTurn>): JSONArray {
+        val contents = JSONArray()
+        for (h in history) {
+            contents.put(
+                JSONObject()
+                    .put("role", if (h.role == "model") "model" else "user")
+                    .put("parts", JSONArray().put(JSONObject().put("text", h.text)))
+            )
+        }
+        return contents
+    }
+
     private fun queryModelText(
         modelName: String,
         apiKey: String,
         prompt: String,
         watchContext: WatchVoiceContext? = null,
-        includeTools: Boolean = watchContext?.enableWatchTools == true
+        includeTools: Boolean = watchContext?.enableWatchTools == true,
+        useSearchGrounding: Boolean = false,
+        history: List<ConversationTurn> = emptyList()
     ): HttpModelResult {
         try {
             val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent?key=$apiKey"
             val nowText = currentLocalDateTime()
             val ctxSnippet = WatchVoiceActions.buildContextSnippet(watchContext)
+            val personaInstruction = WatchVoiceActions.buildPersonaInstruction(watchContext)
             val toolHint = if (includeTools) {
-                "If the user asks to control the watch or phone, switch watch face, check telemetry, or set a reminder/alarm, call the matching function. "
+                "If the user requests one or more watch, phone, note, mode, or webhook actions, call the matching function(s) directly (multiple calls allowed in one turn). "
             } else ""
-            val systemInstruction =
-                "You are a concise tactical AI assistant for a smartwatch. Current local date and time: $nowText. $ctxSnippet$toolHint" +
-                "Provide plain-text answers (no markdown or asterisks) under 35 words, clear, high-contrast, easily readable on wrist. " +
-                "Use the current local date and time above if asked about the time or date. Prompt: "
+            val systemText =
+                "You are a smartwatch AI assistant. Current local date and time: $nowText. $ctxSnippet$toolHint$personaInstruction"
+
+            val contents = buildHistoryArray(history)
+            contents.put(
+                JSONObject()
+                    .put("role", "user")
+                    .put("parts", JSONArray().put(JSONObject().put("text", prompt)))
+            )
 
             val jsonBody = JSONObject().apply {
-                val contents = JSONArray().apply {
-                    val contentObj = JSONObject().apply {
-                        val parts = JSONArray().apply {
-                            val partObj = JSONObject().apply {
-                                put("text", systemInstruction + prompt)
-                            }
-                            put(partObj)
-                        }
-                        put("parts", parts)
-                    }
-                    put(contentObj)
-                }
+                put(
+                    "systemInstruction",
+                    JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemText)))
+                )
                 put("contents", contents)
-                if (includeTools) {
-                    put("tools", JSONArray(WatchVoiceActions.TOOLS_JSON))
+                when {
+                    includeTools -> put("tools", JSONArray(WatchVoiceActions.TOOLS_JSON))
+                    useSearchGrounding -> put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
                 }
             }
 
-            val mediaType = "application/json; charset=utf-8".toMediaType()
-            val requestBody = jsonBody.toString().toRequestBody(mediaType)
-
-            val request = Request.Builder()
-                .url(url)
-                .post(requestBody)
-                .build()
+            val requestBody = jsonBody.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+            val request = Request.Builder().url(url).post(requestBody).build()
 
             client.newCall(request).execute().use { response ->
                 val responseString = response.body?.string() ?: ""
                 if (!response.isSuccessful) {
-                    if (response.code == 400 && includeTools) {
-                        Log.w(TAG, "Model $modelName rejected tools (400), retrying plain text...")
-                        return queryModelText(modelName, apiKey, prompt, watchContext, includeTools = false)
+                    if (response.code == 400 && (includeTools || useSearchGrounding)) {
+                        Log.w(TAG, "Model $modelName rejected tools/search (400), retrying plain text...")
+                        return queryModelText(modelName, apiKey, prompt, watchContext, includeTools = false, useSearchGrounding = false, history = history)
                     }
                     return HttpModelResult(
                         httpCode = response.code,
@@ -370,7 +461,7 @@ class GeminiService(private val context: Context) {
                     )
                 }
 
-                val turn = extractTurnResult(responseString)
+                val turn = extractTurnResult(responseString, grounded = useSearchGrounding)
                 return if (turn != null) {
                     HttpModelResult(
                         text = (turn as? GeminiTurnResult.TextReply)?.text,
@@ -392,52 +483,41 @@ class GeminiService(private val context: Context) {
         base64Audio: String,
         mimeType: String,
         prompt: String,
-        includeTools: Boolean = false
+        includeTools: Boolean = false,
+        history: List<ConversationTurn> = emptyList()
     ): HttpModelResult {
         try {
             val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent?key=$apiKey"
+            val contents = buildHistoryArray(history)
+            val parts = JSONArray().apply {
+                put(
+                    JSONObject().put(
+                        "inline_data",
+                        JSONObject()
+                            .put("mime_type", mimeType)
+                            .put("data", base64Audio)
+                    )
+                )
+                put(JSONObject().put("text", prompt))
+            }
+            contents.put(JSONObject().put("role", "user").put("parts", parts))
 
             val jsonBody = JSONObject().apply {
-                val contents = JSONArray().apply {
-                    val contentObj = JSONObject().apply {
-                        val parts = JSONArray().apply {
-                            val audioPart = JSONObject().apply {
-                                val inlineData = JSONObject().apply {
-                                    put("mime_type", mimeType)
-                                    put("data", base64Audio)
-                                }
-                                put("inline_data", inlineData)
-                            }
-                            val textPart = JSONObject().apply {
-                                put("text", prompt)
-                            }
-                            put(audioPart)
-                            put(textPart)
-                        }
-                        put("parts", parts)
-                    }
-                    put(contentObj)
-                }
                 put("contents", contents)
                 if (includeTools) {
                     put("tools", JSONArray(WatchVoiceActions.TOOLS_JSON))
                 }
             }
 
-            val mediaType = "application/json; charset=utf-8".toMediaType()
-            val requestBody = jsonBody.toString().toRequestBody(mediaType)
-
-            val request = Request.Builder()
-                .url(url)
-                .post(requestBody)
-                .build()
+            val requestBody = jsonBody.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+            val request = Request.Builder().url(url).post(requestBody).build()
 
             client.newCall(request).execute().use { response ->
                 val responseString = response.body?.string() ?: ""
                 if (!response.isSuccessful) {
                     if (response.code == 400 && includeTools) {
                         Log.w(TAG, "Model $modelName rejected audio tools (400), retrying plain audio...")
-                        return queryModelAudio(modelName, apiKey, base64Audio, mimeType, prompt, includeTools = false)
+                        return queryModelAudio(modelName, apiKey, base64Audio, mimeType, prompt, includeTools = false, history = history)
                     }
                     return HttpModelResult(
                         httpCode = response.code,
@@ -446,7 +526,7 @@ class GeminiService(private val context: Context) {
                     )
                 }
 
-                val turn = extractTurnResult(responseString)
+                val turn = extractTurnResult(responseString, grounded = false)
                 return if (turn != null) {
                     HttpModelResult(
                         text = (turn as? GeminiTurnResult.TextReply)?.text,
@@ -466,19 +546,20 @@ class GeminiService(private val context: Context) {
         return SimpleDateFormat("EEEE, yyyy-MM-dd hh:mm a z", Locale.getDefault()).format(Date())
     }
 
-    private fun extractTurnResult(responseString: String): GeminiTurnResult? {
+    private fun extractTurnResult(responseString: String, grounded: Boolean): GeminiTurnResult? {
         val jsonResponse = JSONObject(responseString)
         val candidates = jsonResponse.optJSONArray("candidates") ?: return null
         if (candidates.length() == 0) return null
-        val parts = candidates.getJSONObject(0).optJSONObject("content")?.optJSONArray("parts") ?: return null
+        val cand = candidates.getJSONObject(0)
+        val parts = cand.optJSONObject("content")?.optJSONArray("parts") ?: return null
         val sb = StringBuilder()
-        var matchedAction: WatchVoiceAction? = null
+        val matchedActions = mutableListOf<WatchVoiceAction>()
 
         for (i in 0 until parts.length()) {
             val part = parts.optJSONObject(i) ?: continue
             if (part.optBoolean("thought", false)) continue
             val fc = part.optJSONObject("functionCall")
-            if (fc != null && matchedAction == null) {
+            if (fc != null) {
                 val fnName = fc.optString("name", "")
                 val argsObj = fc.optJSONObject("args")
                 val argsMap = linkedMapOf<String, Any?>()
@@ -489,7 +570,7 @@ class GeminiService(private val context: Context) {
                         argsMap[k] = argsObj.opt(k)
                     }
                 }
-                matchedAction = WatchVoiceActions.parseFunctionCall(fnName, argsMap)
+                WatchVoiceActions.parseFunctionCall(fnName, argsMap)?.let { matchedActions.add(it) }
             }
             val chunk = part.optString("text", "")
             if (chunk.isNotEmpty()) {
@@ -497,9 +578,10 @@ class GeminiService(private val context: Context) {
             }
         }
         val text = sb.toString().trim()
-        if (matchedAction != null) {
-            return GeminiTurnResult.ActionCall(matchedAction, spokenTranscript = text)
+        if (matchedActions.isNotEmpty()) {
+            return GeminiTurnResult.ActionCall(matchedActions, spokenTranscript = text)
         }
-        return text.ifEmpty { null }?.let { GeminiTurnResult.TextReply(it) }
+        val hasGrounding = grounded || cand.has("groundingMetadata")
+        return text.ifEmpty { null }?.let { GeminiTurnResult.TextReply(it, grounded = hasGrounding) }
     }
 }

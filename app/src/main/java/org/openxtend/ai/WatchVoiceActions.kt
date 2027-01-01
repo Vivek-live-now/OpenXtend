@@ -24,8 +24,31 @@ enum class ReminderKind(val label: String) {
     DRINK_WATER("Drink Water Reminder")
 }
 
+enum class PhoneMediaCommand(val label: String) {
+    PLAY("Play"),
+    PAUSE("Pause"),
+    PLAY_PAUSE("Play/Pause"),
+    NEXT("Next"),
+    PREVIOUS("Previous"),
+    VOLUME_UP("Volume Up"),
+    VOLUME_DOWN("Volume Down"),
+    MUTE("Mute")
+}
+
+enum class PhoneAppTarget(val label: String) {
+    CAMERA("Camera"),
+    MAPS("Maps"),
+    SPOTIFY("Spotify"),
+    YOUTUBE("YouTube"),
+    CLOCK("Clock"),
+    SETTINGS("Settings"),
+    CALCULATOR("Calculator"),
+    CALENDAR("Calendar")
+}
+
 /**
- * Validated, safety-filtered watch/phone actions triggered by Gemini Function Calling.
+ * Validated, safety-filtered watch/phone/JARVIS actions triggered by Gemini Function Calling
+ * or the offline fast-path router.
  *
  * HARD SAFETY EXCLUSIONS (never declared, never accepted):
  * - 0x03 0x27 (Factory Default / screen timeout)
@@ -35,6 +58,7 @@ enum class ReminderKind(val label: String) {
  * - V3 0x0008 op=2 (Delete watch face)
  */
 sealed class WatchVoiceAction {
+    // Watch BLE tools (9)
     data class ToggleSetting(val setting: WatchVoiceSetting, val enabled: Boolean) : WatchVoiceAction()
     data class SetBrightness(val levelPercent: Int) : WatchVoiceAction()
     data class SwitchWatchFace(val faceName: String) : WatchVoiceAction()
@@ -55,22 +79,51 @@ sealed class WatchVoiceAction {
     object FindPhone : WatchVoiceAction()
     object FindWatch : WatchVoiceAction()
     object SyncWatch : WatchVoiceAction()
+
+    // Phone control tools (7)
+    data class ControlPhoneMedia(val command: PhoneMediaCommand) : WatchVoiceAction()
+    data class SetFlashlight(val enabled: Boolean) : WatchVoiceAction()
+    object GetPhoneBattery : WatchVoiceAction()
+    data class SetPhoneTimer(val seconds: Int, val label: String = "") : WatchVoiceAction()
+    data class SetPhoneAlarm(val hour: Int, val minute: Int, val label: String = "") : WatchVoiceAction()
+    data class GetNotifications(val count: Int = 5) : WatchVoiceAction()
+    data class OpenPhoneApp(val app: PhoneAppTarget) : WatchVoiceAction()
+
+    // Memory, Modes & Smart Home tools (5)
+    data class SaveNote(val text: String) : WatchVoiceAction()
+    data class ListNotes(val query: String = "") : WatchVoiceAction()
+    data class DeleteNote(val queryOrIndex: String) : WatchVoiceAction()
+    data class ActivateMode(val name: String) : WatchVoiceAction()
+    data class TriggerWebhook(val name: String) : WatchVoiceAction()
 }
 
 data class WatchVoiceContext(
     val watchInfo: WatchInfo? = null,
     val installedDialNames: List<String> = emptyList(),
     val alarmSummaries: List<String> = emptyList(),
+    val healthTrendSummary: String = "",
+    val recentNotificationsSummary: String = "",
+    val memoryNotes: List<String> = emptyList(),
+    val availableModes: List<String> = emptyList(),
+    val availableWebhooks: List<String> = emptyList(),
+    val userName: String = "",
+    val persona: JarvisPersona = JarvisPersona.JARVIS,
+    val customPersonaPrompt: String = "",
+    val language: JarvisLanguage = JarvisLanguage.ENGLISH,
+    val maxWords: Int = 35,
     val weightKg: Int = 68,
     val enableWatchTools: Boolean = true
 )
 
 sealed class GeminiTurnResult {
-    data class TextReply(val text: String) : GeminiTurnResult()
+    data class TextReply(val text: String, val grounded: Boolean = false) : GeminiTurnResult()
     data class ActionCall(
-        val action: WatchVoiceAction,
+        val actions: List<WatchVoiceAction>,
         val spokenTranscript: String = ""
-    ) : GeminiTurnResult()
+    ) : GeminiTurnResult() {
+        constructor(action: WatchVoiceAction, spokenTranscript: String = "") : this(listOf(action), spokenTranscript)
+        val action: WatchVoiceAction get() = actions.first()
+    }
 }
 
 object WatchVoiceActions {
@@ -82,7 +135,7 @@ object WatchVoiceActions {
     )
 
     /**
-     * Builds the exact Gemini `v1beta` `tools` JSON array literal with tight enums.
+     * Exact Gemini `v1beta` `tools` JSON array literal with tight enums (21 safe tools).
      * Pure Kotlin so unit tests can inspect schemas without Android `org.json` stubs.
      */
     const val TOOLS_JSON: String = """[
@@ -182,10 +235,163 @@ object WatchVoiceActions {
         "name": "sync_watch",
         "description": "Refresh time, battery, steps, and V3 health readings from the watch.",
         "parameters": { "type": "OBJECT", "properties": {} }
+      },
+      {
+        "name": "control_phone_media",
+        "description": "Control music playback or media volume on the paired phone.",
+        "parameters": {
+          "type": "OBJECT",
+          "properties": {
+            "command": {
+              "type": "STRING",
+              "enum": ["PLAY", "PAUSE", "PLAY_PAUSE", "NEXT", "PREVIOUS", "VOLUME_UP", "VOLUME_DOWN", "MUTE"]
+            }
+          },
+          "required": ["command"]
+        }
+      },
+      {
+        "name": "set_flashlight",
+        "description": "Turn the phone rear flashlight/torch on or off.",
+        "parameters": {
+          "type": "OBJECT",
+          "properties": {
+            "enabled": { "type": "BOOLEAN" }
+          },
+          "required": ["enabled"]
+        }
+      },
+      {
+        "name": "get_phone_battery",
+        "description": "Check the paired phone battery percentage and charging state.",
+        "parameters": { "type": "OBJECT", "properties": {} }
+      },
+      {
+        "name": "set_phone_timer",
+        "description": "Start a countdown timer in the phone Clock app.",
+        "parameters": {
+          "type": "OBJECT",
+          "properties": {
+            "seconds": { "type": "INTEGER", "description": "Countdown length in seconds (5 to 86400)." },
+            "label": { "type": "STRING", "description": "Optional timer label." }
+          },
+          "required": ["seconds"]
+        }
+      },
+      {
+        "name": "set_phone_alarm",
+        "description": "Set an alarm in the phone Clock app (HH:MM 24-hour).",
+        "parameters": {
+          "type": "OBJECT",
+          "properties": {
+            "hour": { "type": "INTEGER", "description": "Hour 0-23." },
+            "minute": { "type": "INTEGER", "description": "Minute 0-59." },
+            "label": { "type": "STRING" }
+          },
+          "required": ["hour", "minute"]
+        }
+      },
+      {
+        "name": "get_notifications",
+        "description": "Read a brief digest of recent phone notifications (WhatsApp, SMS, Telegram, etc.).",
+        "parameters": {
+          "type": "OBJECT",
+          "properties": {
+            "count": { "type": "INTEGER", "description": "How many recent messages (1 to 10)." }
+          }
+        }
+      },
+      {
+        "name": "open_phone_app",
+        "description": "Launch a common app on the paired phone.",
+        "parameters": {
+          "type": "OBJECT",
+          "properties": {
+            "app": {
+              "type": "STRING",
+              "enum": ["CAMERA", "MAPS", "SPOTIFY", "YOUTUBE", "CLOCK", "SETTINGS", "CALCULATOR", "CALENDAR"]
+            }
+          },
+          "required": ["app"]
+        }
+      },
+      {
+        "name": "save_note",
+        "description": "Save a short personal memory note (e.g. 'parked at B2', 'buy milk', 'remember gate code').",
+        "parameters": {
+          "type": "OBJECT",
+          "properties": {
+            "text": { "type": "STRING", "description": "Note text to remember (max 240 chars)." }
+          },
+          "required": ["text"]
+        }
+      },
+      {
+        "name": "list_notes",
+        "description": "List saved personal memory notes, optionally filtered by keyword.",
+        "parameters": {
+          "type": "OBJECT",
+          "properties": {
+            "query": { "type": "STRING" }
+          }
+        }
+      },
+      {
+        "name": "delete_note",
+        "description": "Delete a saved personal memory note by keyword or 1-based index.",
+        "parameters": {
+          "type": "OBJECT",
+          "properties": {
+            "query_or_index": { "type": "STRING" }
+          },
+          "required": ["query_or_index"]
+        }
+      },
+      {
+        "name": "activate_mode",
+        "description": "Activate a bundled multi-setting macro mode (e.g. Sleep, Focus, Gym, Morning, or custom user mode).",
+        "parameters": {
+          "type": "OBJECT",
+          "properties": {
+            "name": { "type": "STRING" }
+          },
+          "required": ["name"]
+        }
+      },
+      {
+        "name": "trigger_webhook",
+        "description": "Trigger a user-configured smart home or PC webhook (Home Assistant, ntfy, IFTTT).",
+        "parameters": {
+          "type": "OBJECT",
+          "properties": {
+            "name": { "type": "STRING" }
+          },
+          "required": ["name"]
+        }
       }
     ]
   }
 ]"""
+
+    fun buildPersonaInstruction(ctx: WatchVoiceContext?): String {
+        if (ctx == null) {
+            return "Provide plain-text answers (no markdown or asterisks) under 35 words for a smartwatch screen."
+        }
+        val sb = StringBuilder()
+        if (ctx.userName.isNotBlank()) {
+            sb.append("User's name: ${ctx.userName.trim()}. Address them naturally when fitting. ")
+        }
+        val personaLine = when (ctx.persona) {
+            JarvisPersona.CUSTOM -> ctx.customPersonaPrompt.trim().ifEmpty { JarvisPersona.JARVIS.instruction }
+            else -> ctx.persona.instruction
+        }
+        if (personaLine.isNotBlank()) {
+            sb.append(personaLine).append(" ")
+        }
+        sb.append(ctx.language.instruction).append(" ")
+        sb.append("Provide plain-text answers (no markdown or asterisks) under ${ctx.maxWords.coerceIn(15, 80)} words, readable on a smartwatch.")
+        return sb.toString()
+    }
 
     fun buildContextSnippet(ctx: WatchVoiceContext?): String {
         if (ctx == null) return ""
@@ -199,6 +405,9 @@ object WatchVoiceActions {
                     if (info.lastWeatherSummary.isNotBlank()) ", weather='${info.lastWeatherSummary}'" else ""
             )
         }
+        if (ctx.healthTrendSummary.isNotBlank()) {
+            parts.add("7d health trend: ${ctx.healthTrendSummary}")
+        }
         if (ctx.installedDialNames.isNotEmpty()) {
             parts.add("Installed faces: ${ctx.installedDialNames.joinToString(", ")}")
         }
@@ -206,6 +415,18 @@ object WatchVoiceActions {
             parts.add("Watch alarms: ${ctx.alarmSummaries.joinToString(", ")}")
         } else {
             parts.add("Watch alarms: none set")
+        }
+        if (ctx.memoryNotes.isNotEmpty()) {
+            parts.add("Saved notes: ${ctx.memoryNotes.take(8).joinToString(" | ")}")
+        }
+        if (ctx.availableModes.isNotEmpty()) {
+            parts.add("Modes: ${ctx.availableModes.joinToString(", ")}")
+        }
+        if (ctx.availableWebhooks.isNotEmpty()) {
+            parts.add("Webhooks: ${ctx.availableWebhooks.joinToString(", ")}")
+        }
+        if (ctx.recentNotificationsSummary.isNotBlank()) {
+            parts.add("Recent notifications: ${ctx.recentNotificationsSummary}")
         }
         return if (parts.isEmpty()) "" else parts.joinToString(". ") + ". "
     }
@@ -259,6 +480,60 @@ object WatchVoiceActions {
             "find_phone" -> WatchVoiceAction.FindPhone
             "find_watch" -> WatchVoiceAction.FindWatch
             "sync_watch" -> WatchVoiceAction.SyncWatch
+
+            // Phone controls
+            "control_phone_media" -> {
+                val cStr = args["command"]?.toString()?.trim()?.uppercase(Locale.US) ?: return null
+                val cmd = PhoneMediaCommand.entries.firstOrNull { it.name == cStr } ?: return null
+                WatchVoiceAction.ControlPhoneMedia(cmd)
+            }
+            "set_flashlight" -> {
+                val enabled = asBoolean(args["enabled"]) ?: return null
+                WatchVoiceAction.SetFlashlight(enabled)
+            }
+            "get_phone_battery" -> WatchVoiceAction.GetPhoneBattery
+            "set_phone_timer" -> {
+                val secs = (asInt(args["seconds"]) ?: return null).coerceIn(5, 86_400)
+                val label = args["label"]?.toString()?.trim().orEmpty().take(40)
+                WatchVoiceAction.SetPhoneTimer(secs, label)
+            }
+            "set_phone_alarm" -> {
+                val hour = asInt(args["hour"])?.coerceIn(0, 23) ?: return null
+                val minute = asInt(args["minute"])?.coerceIn(0, 59) ?: return null
+                val label = args["label"]?.toString()?.trim().orEmpty().take(40)
+                WatchVoiceAction.SetPhoneAlarm(hour, minute, label)
+            }
+            "get_notifications" -> {
+                val count = (asInt(args["count"]) ?: 5).coerceIn(1, 10)
+                WatchVoiceAction.GetNotifications(count)
+            }
+            "open_phone_app" -> {
+                val aStr = args["app"]?.toString()?.trim()?.uppercase(Locale.US) ?: return null
+                val app = PhoneAppTarget.entries.firstOrNull { it.name == aStr } ?: return null
+                WatchVoiceAction.OpenPhoneApp(app)
+            }
+
+            // Memory, Modes & Smart Home
+            "save_note" -> {
+                val text = args["text"]?.toString()?.trim().orEmpty().take(240)
+                if (text.isBlank()) null else WatchVoiceAction.SaveNote(text)
+            }
+            "list_notes" -> {
+                val query = args["query"]?.toString()?.trim().orEmpty()
+                WatchVoiceAction.ListNotes(query)
+            }
+            "delete_note" -> {
+                val q = args["query_or_index"]?.toString()?.trim().orEmpty()
+                if (q.isBlank()) null else WatchVoiceAction.DeleteNote(q)
+            }
+            "activate_mode" -> {
+                val mode = args["name"]?.toString()?.trim().orEmpty()
+                if (mode.isBlank()) null else WatchVoiceAction.ActivateMode(mode)
+            }
+            "trigger_webhook" -> {
+                val hook = args["name"]?.toString()?.trim().orEmpty()
+                if (hook.isBlank()) null else WatchVoiceAction.TriggerWebhook(hook)
+            }
             else -> null
         }
     }
@@ -272,16 +547,13 @@ object WatchVoiceActions {
         val qLow = query.trim().lowercase(Locale.US)
         val qNorm = qLow.replace(Regex("[^a-z0-9]"), "")
 
-        // 1. Exact match (with or without .iwf)
         installedNames.firstOrNull {
             val n = it.lowercase(Locale.US)
             n == qLow || n.removeSuffix(".iwf") == qLow
         }?.let { return it }
 
-        // 2. Direct substring match
         installedNames.firstOrNull { it.lowercase(Locale.US).contains(qLow) }?.let { return it }
 
-        // 3. Normalized alphanumeric match ("jarvis" matches "j_a_r_v_i_s_1.iwf")
         if (qNorm.isNotEmpty()) {
             installedNames.firstOrNull {
                 it.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "").contains(qNorm)

@@ -28,12 +28,10 @@ object GeminiQuotaSaver {
      */
     val MODEL_CANDIDATES: List<String> = listOf(
         "gemini-flash-lite-latest",
-        "gemini-3.5-flash-lite",
         "gemini-2.5-flash-lite",
-        "gemini-3.5-flash",
-        "gemini-3.8-flash",
-        "gemini-flash-latest",
+        "gemini-2.0-flash-lite",
         "gemini-2.5-flash",
+        "gemini-flash-latest",
         "gemini-2.0-flash"
     )
 
@@ -158,6 +156,81 @@ object GeminiQuotaSaver {
             watchInfo != null && q in setOf("weather", "current weather", "whats the weather", "what's the weather", "what is the weather") -> {
                 watchInfo.lastWeatherSummary.takeIf { it.isNotBlank() }?.let { "Weather: $it." }
             }
+            else -> null
+        }
+    }
+
+    private val BRIGHTNESS_REGEX = Regex("""\b(?:set\s+)?brightness\s+(?:to\s+)?(\d{1,3})\s*%?""")
+    private val SEARCH_QUERY_REGEX = Regex(
+        """\b(news|score|scores|live|latest|current price|stock|bitcoin|btc|match|who won|release date|forecast|breaking|trending)\b"""
+    )
+
+    fun looksLikeLiveWebQuery(prompt: String): Boolean {
+        return SEARCH_QUERY_REGEX.containsMatchIn(prompt.lowercase(Locale.US))
+    }
+
+    /**
+     * Zero-API-call offline fast-path for unambiguous short commands.
+     */
+    fun tryMatchFastAction(prompt: String): WatchVoiceAction? {
+        val q = normalizePromptKey(prompt).trimEnd('?', '.', '!')
+        if (q.isEmpty() || q.length > 52) return null
+
+        BRIGHTNESS_REGEX.find(q)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { pct ->
+            return WatchVoiceAction.SetBrightness(pct.coerceIn(10, 100))
+        }
+
+        return when (q) {
+            "turn on dnd", "dnd on", "enable dnd", "do not disturb on" ->
+                WatchVoiceAction.ToggleSetting(WatchVoiceSetting.DND, true)
+            "turn off dnd", "dnd off", "disable dnd", "do not disturb off" ->
+                WatchVoiceAction.ToggleSetting(WatchVoiceSetting.DND, false)
+            "enable raise to wake", "raise to wake on", "turn on raise to wake" ->
+                WatchVoiceAction.ToggleSetting(WatchVoiceSetting.RAISE_TO_WAKE, true)
+            "disable raise to wake", "raise to wake off", "turn off raise to wake" ->
+                WatchVoiceAction.ToggleSetting(WatchVoiceSetting.RAISE_TO_WAKE, false)
+            "dim screen", "dim watch", "low brightness" ->
+                WatchVoiceAction.SetBrightness(20)
+            "max brightness", "full brightness", "bright screen" ->
+                WatchVoiceAction.SetBrightness(100)
+            "ring my phone", "find my phone", "find phone" ->
+                WatchVoiceAction.FindPhone
+            "find my watch", "find watch", "buzz my watch" ->
+                WatchVoiceAction.FindWatch
+            "sync watch", "sync my watch" ->
+                WatchVoiceAction.SyncWatch
+            "pause", "pause music", "stop music" ->
+                WatchVoiceAction.ControlPhoneMedia(PhoneMediaCommand.PAUSE)
+            "play", "play music", "resume music" ->
+                WatchVoiceAction.ControlPhoneMedia(PhoneMediaCommand.PLAY)
+            "next song", "skip song", "next track", "skip" ->
+                WatchVoiceAction.ControlPhoneMedia(PhoneMediaCommand.NEXT)
+            "previous song", "prev song", "previous track" ->
+                WatchVoiceAction.ControlPhoneMedia(PhoneMediaCommand.PREVIOUS)
+            "volume up", "louder" ->
+                WatchVoiceAction.ControlPhoneMedia(PhoneMediaCommand.VOLUME_UP)
+            "volume down", "quieter" ->
+                WatchVoiceAction.ControlPhoneMedia(PhoneMediaCommand.VOLUME_DOWN)
+            "mute", "mute phone" ->
+                WatchVoiceAction.ControlPhoneMedia(PhoneMediaCommand.MUTE)
+            "flashlight on", "torch on", "turn on flashlight", "turn on torch" ->
+                WatchVoiceAction.SetFlashlight(true)
+            "flashlight off", "torch off", "turn off flashlight", "turn off torch" ->
+                WatchVoiceAction.SetFlashlight(false)
+            "phone battery", "my phone battery" ->
+                WatchVoiceAction.GetPhoneBattery
+            "any messages", "notifications", "recent notifications", "check messages", "unread messages" ->
+                WatchVoiceAction.GetNotifications(5)
+            "my notes", "list notes", "show notes", "read my notes" ->
+                WatchVoiceAction.ListNotes()
+            "sleep mode", "good night", "good night mode", "night mode", "bedtime mode" ->
+                WatchVoiceAction.ActivateMode("Sleep")
+            "focus mode", "study mode", "work mode" ->
+                WatchVoiceAction.ActivateMode("Focus")
+            "gym mode", "workout mode" ->
+                WatchVoiceAction.ActivateMode("Gym")
+            "morning mode", "good morning mode" ->
+                WatchVoiceAction.ActivateMode("Morning")
             else -> null
         }
     }

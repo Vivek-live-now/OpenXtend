@@ -159,6 +159,18 @@ fun GeminiScreen(
             }
         }
 
+        // JARVIS Extreme Brain (Modes, Memory, Persona, Search Grounding, Webhooks)
+        item {
+            JarvisExtremeCard(
+                onStatusFeedback = { msg ->
+                    lastResponse = msg
+                    if (isConnected) {
+                        onSendToWatch(msg)
+                    }
+                }
+            )
+        }
+
         // Live GATT & Alexa Service Inspector Card
         item {
             Card(
@@ -445,9 +457,10 @@ fun GeminiScreen(
             Spacer(modifier = Modifier.height(8.dp))
 
             val quickPrompts = listOf(
-                "🌅 Give me a 2-line energizing morning brief and focus tip.",
-                "🏃 Provide an energetic workout encouragement quote in 15 words.",
-                "💡 Tell me one fascinating science fact in 20 words.",
+                "🌙 Good night mode",
+                "📨 Any messages?",
+                "📊 Summarize my 7-day health trend in 25 words.",
+                "🔋 Phone battery & watch steps",
                 "🧘 30-second breathwork guidance for quick stress relief."
             )
 
@@ -518,7 +531,7 @@ fun GeminiScreen(
                             errorMessage = null
                             scope.launch {
                                 val svc = org.openxtend.service.WatchSyncService.instance
-                                val result = if (svc != null && isConnected) {
+                                val result = if (svc != null) {
                                     svc.askTextPromptWithTools(prompt)
                                 } else {
                                     geminiService.askGemini(prompt, watchInfo)
