@@ -943,7 +943,7 @@ object WatchFaceAssetStudio {
             "month" -> {
                 val months = listOf(
                     "en_jan" to "JAN", "en_feb" to "FEB", "en_mar" to "MAR", "en_apr" to "APR",
-                    "en_may" to "MAY", "en_jun" to "JUN", "en_jul" to "JUL", "en_aug" to "AUG",
+                    "en_may" to "MAY", "en_june" to "JUN", "en_july" to "JUL", "en_aug" to "AUG",
                     "en_sept" to "SEP", "en_oct" to "OCT", "en_nov" to "NOV", "en_dec" to "DEC"
                 )
                 months.forEach { (k, label) ->
@@ -954,12 +954,12 @@ object WatchFaceAssetStudio {
                 }
             }
             "apm" -> {
-                // Exact ID206 fw 15 stems (matches verified NativeIwfBuilder.kt: 2 files only — am & pm!)
-                out["am"] = renderWordGlyph(
+                // Exact iDO ProtocolUtil.js / VeryWatchTool stems: `en_am` & `en_pm` (fontnum=2)!
+                out["en_am"] = renderWordGlyph(
                     formatWordCase("AM", wordCase), style, glyphHeight, primaryColor, secondaryColor, glow, customTypeface,
                     gradientDir, italicSkew, dropShadow, shadowOffsetPx, badgeStyle
                 )
-                out["pm"] = renderWordGlyph(
+                out["en_pm"] = renderWordGlyph(
                     formatWordCase("PM", wordCase), style, glyphHeight, primaryColor, secondaryColor, glow, customTypeface,
                     gradientDir, italicSkew, dropShadow, shadowOffsetPx, badgeStyle
                 )

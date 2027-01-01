@@ -1250,7 +1250,7 @@ object IwfContainerCodec {
                         val ch = ((it["h"] as? Number)?.toInt() ?: 16).coerceIn(10, targetH)
                         val oldW = ((it["w"] as? Number)?.toInt() ?: 46).coerceAtLeast(16)
                         val oldX = (it["x"] as? Number)?.toInt() ?: 0
-                        val minW = maxOf(oldW, (ch * 2.8f).roundToInt().coerceAtLeast(46)).coerceAtMost(targetW)
+                        val minW = maxOf(oldW, (ch * 3.7f).roundToInt().coerceAtLeast(60)).coerceAtMost(targetW)
                         if (minW > oldW) {
                             val align = it["align"]?.toString()?.lowercase(Locale.US) ?: "left"
                             val adjX = when (align) {
@@ -1372,17 +1372,17 @@ object IwfContainerCodec {
             val isWeather = folderLow in weatherFolders
             val outFolder = folderRenameMap[folderLow] ?: folder
             val uniformCell = uniformCellByFolder[outFolder.lowercase(Locale.US)]
-            val hasPlainAmPm = isApm && files.keys.any { stripCloudDialSuffix(it).equals("am", ignoreCase = true) }
+            val hasPrefixedAmPm = isApm && files.keys.any { stripCloudDialSuffix(it).equals("en_am", ignoreCase = true) }
             val emittedStems = mutableSetOf<String>()
             for ((stem, imgBytes) in files) {
                 var cleanStem = stripCloudDialSuffix(stem)
-                // Normalize legacy saved fonts for ID206 fw 15:
-                // - apm: emit ONLY `am` & `pm` (matches NativeIwfBuilder.kt fontnum=2)
+                // Normalize legacy saved fonts for ID206 fw 15 (confirmed against official ProtocolUtil.js & VeryWatchTool!):
+                // - apm: MUST use `en_am` & `en_pm` (NOT plain `am`/`pm`!), fontnum=2
                 // - week: rewrite `en_tues` -> `en_tue` (matches NativeIwfBuilder.kt!)
                 if (isApm) {
-                    if (hasPlainAmPm && (cleanStem.equals("en_am", true) || cleanStem.equals("en_pm", true))) continue
-                    if (cleanStem.equals("en_am", true)) cleanStem = "am"
-                    if (cleanStem.equals("en_pm", true)) cleanStem = "pm"
+                    if (hasPrefixedAmPm && (cleanStem.equals("am", true) || cleanStem.equals("pm", true))) continue
+                    if (cleanStem.equals("am", true)) cleanStem = "en_am"
+                    if (cleanStem.equals("pm", true)) cleanStem = "en_pm"
                 }
                 if (isWeek && cleanStem.equals("en_tues", true)) {
                     cleanStem = "en_tue"

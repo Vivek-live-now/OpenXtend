@@ -920,9 +920,9 @@ object NativeIwfBuilder {
 
         if (showAmPm) {
             fontItems.add("""{"name":"apm","bpp":16,"format":"png"}""")
-            extraEntries.add("apm_am" to renderColoredGlyphRaw("AM", 28, 16, 12.5f, boldMono, pTop, pBot, shadow, 0))
-            extraEntries.add("apm_pm" to renderColoredGlyphRaw("PM", 28, 16, 12.5f, boldMono, sTop, sBot, shadow, 0))
-            items.add("""{"widget":"custom","type":"apm","x":$apmX,"y":$apmY,"w":28,"h":16,"fgcolor":"0xFFFFFFFF","fgrender":"0x0","align":"center","font":"apm","fontnum":2}""")
+            extraEntries.add("apm_en_am" to renderColoredGlyphRaw("AM", 28, 16, 12.5f, boldMono, pTop, pBot, shadow, 0))
+            extraEntries.add("apm_en_pm" to renderColoredGlyphRaw("PM", 28, 16, 12.5f, boldMono, sTop, sBot, shadow, 0))
+            items.add("""{"widget":"custom","type":"apm","x":$apmX,"y":$apmY,"w":28,"h":16,"fgcolor":"0xFFFFFFFF","fgrender":"0x0","align":"left","font":"apm","fontnum":2}""")
         }
 
         val smW = 10; val smH = 16
