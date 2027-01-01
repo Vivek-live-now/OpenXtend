@@ -28,8 +28,9 @@ object GeminiQuotaSaver {
      */
     val MODEL_CANDIDATES: List<String> = listOf(
         "gemini-flash-lite-latest",
+        "gemini-3.5-flash-lite",
         "gemini-2.5-flash-lite",
-        "gemini-2.0-flash-lite",
+        "gemini-3.5-flash",
         "gemini-2.5-flash",
         "gemini-flash-latest",
         "gemini-2.0-flash"
@@ -37,12 +38,14 @@ object GeminiQuotaSaver {
 
     /**
      * Ordered for Google Search Grounding (`{"google_search": {}}`), which is reliably supported
-     * on Flash models first (some Flash-Lite builds reject or refuse `google_search`).
+     * on Flash models first (some Flash-Lite builds reject or rate-limit `google_search`).
      */
     val SEARCH_MODEL_CANDIDATES: List<String> = listOf(
         "gemini-2.5-flash",
+        "gemini-3.5-flash",
         "gemini-flash-latest",
         "gemini-2.0-flash",
+        "gemini-3.5-flash-lite",
         "gemini-2.5-flash-lite",
         "gemini-flash-lite-latest"
     )

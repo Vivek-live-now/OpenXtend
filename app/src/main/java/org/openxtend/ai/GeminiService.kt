@@ -355,7 +355,40 @@ class GeminiService(private val context: Context) {
             }
             lastError = res.errorMessage.ifBlank { "Search failed ($model HTTP ${res.httpCode})" }
         }
-        Result.failure(Exception(lastError))
+        // Fallback: free zero-quota DuckDuckGo + Google News RSS (no Gemini Search quota needed!)
+        val liveSnippets = FreeWebSearch.searchLiveContext(query)
+        if (liveSnippets.isNotBlank()) {
+            val summarizePrompt =
+                "Using ONLY these fresh web search results, answer '$query' in one crisp plain-text sentence (under ${cfg.maxWords} words, no markdown):\n$liveSnippets"
+            val summary = runWithFallbackTurn(apiKey) { model ->
+                queryModelText(
+                    modelName = model,
+                    apiKey = apiKey,
+                    prompt = summarizePrompt,
+                    watchContext = watchContext,
+                    includeTools = false,
+                    useSearchGrounding = false,
+                    history = emptyList()
+                )
+            }
+            summary.getOrNull()?.let { turn ->
+                val text = (turn as? GeminiTurnResult.TextReply)?.text
+                if (!text.isNullOrBlank()) {
+                    lastCallSourceNote = "$lastCallSourceNote • WEB"
+                    return@withContext Result.success(text)
+                }
+            }
+            // Even if all Gemini chat models are cooling down, return top clean headline directly!
+            lastCallSourceNote = "WEB RSS"
+            return@withContext Result.success(liveSnippets.substringBefore(" | ").take(180))
+        }
+
+        val cleanErr = when {
+            lastError.contains("429") || lastError.contains("quota", ignoreCase = true) ->
+                "Search quota reached (HTTP 429) and no live web fallback matched."
+            else -> lastError.take(140)
+        }
+        Result.failure(Exception(cleanErr))
     }
 
     private fun runWithFallbackTurn(

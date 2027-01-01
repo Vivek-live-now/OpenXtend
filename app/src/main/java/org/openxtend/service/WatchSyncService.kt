@@ -727,38 +727,58 @@ class WatchSyncService : Service() {
         return if (pct >= 0) "Phone battery: $pct%${if (charging) " (charging)" else ""}." else "Phone battery unavailable."
     }
 
-    private fun launchPhoneTimer(seconds: Int, label: String): String {
+    private fun launchIntentSafely(intent: Intent, label: String, verbPrefix: String = "Opening"): String {
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val canLaunchFromBg = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || Settings.canDrawOverlays(this)
         return try {
-            val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
-                putExtra(AlarmClock.EXTRA_LENGTH, seconds.coerceIn(5, 86_400))
-                if (label.isNotBlank()) putExtra(AlarmClock.EXTRA_MESSAGE, label)
-                putExtra(AlarmClock.EXTRA_SKIP_UI, true)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (canLaunchFromBg) {
+                startActivity(intent)
+                "$verbPrefix $label."
+            } else {
+                // Android 10+ / Realme UI blocks background Service startActivity without Overlay permission.
+                // Post an instant clickable notification fallback AND still try startActivity in case foreground.
+                val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                } else PendingIntent.FLAG_UPDATE_CURRENT
+                val pi = PendingIntent.getActivity(this, label.hashCode(), intent, flags)
+                val notif = NotificationCompat.Builder(this, CHANNEL_ID)
+                    .setSmallIcon(R.drawable.ic_launcher_foreground)
+                    .setContentTitle("Open $label")
+                    .setContentText("Tap to open $label (grant App Launch in JARVIS for instant launch).")
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setAutoCancel(true)
+                    .setContentIntent(pi)
+                    .build()
+                (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+                    .notify(9000 + (label.hashCode() and 0xFF), notif)
+                runCatching { startActivity(intent) }
+                "Sent $label launch alert (allow 'App Launch' overlay in JARVIS for auto-open)."
             }
-            startActivity(intent)
-            val mins = seconds / 60
-            val rem = seconds % 60
-            val dur = if (mins > 0 && rem > 0) "${mins}m ${rem}s" else if (mins > 0) "${mins}m" else "${rem}s"
-            "Phone timer set for $dur."
         } catch (e: Exception) {
-            "Couldn't start phone timer."
+            "Couldn't open $label."
         }
     }
 
-    private fun launchPhoneAlarm(hour: Int, minute: Int, label: String): String {
-        return try {
-            val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
-                putExtra(AlarmClock.EXTRA_HOUR, hour.coerceIn(0, 23))
-                putExtra(AlarmClock.EXTRA_MINUTES, minute.coerceIn(0, 59))
-                if (label.isNotBlank()) putExtra(AlarmClock.EXTRA_MESSAGE, label)
-                putExtra(AlarmClock.EXTRA_SKIP_UI, true)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            startActivity(intent)
-            "Phone alarm set for ${WatchVoiceActions.formatAlarmTime(hour, minute)}."
-        } catch (e: Exception) {
-            "Couldn't set phone alarm."
+    private fun launchPhoneTimer(seconds: Int, label: String): String {
+        val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
+            putExtra(AlarmClock.EXTRA_LENGTH, seconds.coerceIn(5, 86_400))
+            if (label.isNotBlank()) putExtra(AlarmClock.EXTRA_MESSAGE, label)
+            putExtra(AlarmClock.EXTRA_SKIP_UI, true)
         }
+        val mins = seconds / 60
+        val rem = seconds % 60
+        val dur = if (mins > 0 && rem > 0) "${mins}m ${rem}s" else if (mins > 0) "${mins}m" else "${rem}s"
+        return launchIntentSafely(intent, "$dur timer", verbPrefix = "Phone timer set:")
+    }
+
+    private fun launchPhoneAlarm(hour: Int, minute: Int, label: String): String {
+        val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+            putExtra(AlarmClock.EXTRA_HOUR, hour.coerceIn(0, 23))
+            putExtra(AlarmClock.EXTRA_MINUTES, minute.coerceIn(0, 59))
+            if (label.isNotBlank()) putExtra(AlarmClock.EXTRA_MESSAGE, label)
+            putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+        }
+        return launchIntentSafely(intent, "${WatchVoiceActions.formatAlarmTime(hour, minute)} alarm", verbPrefix = "Phone alarm set:")
     }
 
     private fun formatRecentNotifications(count: Int): String {
@@ -799,29 +819,23 @@ class WatchSyncService : Service() {
     }
 
     private fun launchSystemPanel(panel: SystemPanelTarget): String {
-        return try {
-            val intent = when (panel) {
-                SystemPanelTarget.WIFI -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)
-                } else Intent(Settings.ACTION_WIFI_SETTINGS)
-                SystemPanelTarget.BLUETOOTH -> Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
-                SystemPanelTarget.HOTSPOT -> Intent(Settings.ACTION_WIRELESS_SETTINGS)
-                SystemPanelTarget.AIRPLANE -> Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS)
-                SystemPanelTarget.DISPLAY -> Intent(Settings.ACTION_DISPLAY_SETTINGS)
-                SystemPanelTarget.SOUND -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    Intent(Settings.Panel.ACTION_VOLUME)
-                } else Intent(Settings.ACTION_SOUND_SETTINGS)
-                SystemPanelTarget.BATTERY -> Intent(Intent.ACTION_POWER_USAGE_SUMMARY)
-                SystemPanelTarget.NOTIFICATIONS -> Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                    putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
-                }
+        val intent = when (panel) {
+            SystemPanelTarget.WIFI -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)
+            } else Intent(Settings.ACTION_WIFI_SETTINGS)
+            SystemPanelTarget.BLUETOOTH -> Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
+            SystemPanelTarget.HOTSPOT -> Intent(Settings.ACTION_WIRELESS_SETTINGS)
+            SystemPanelTarget.AIRPLANE -> Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS)
+            SystemPanelTarget.DISPLAY -> Intent(Settings.ACTION_DISPLAY_SETTINGS)
+            SystemPanelTarget.SOUND -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                Intent(Settings.Panel.ACTION_VOLUME)
+            } else Intent(Settings.ACTION_SOUND_SETTINGS)
+            SystemPanelTarget.BATTERY -> Intent(Intent.ACTION_POWER_USAGE_SUMMARY)
+            SystemPanelTarget.NOTIFICATIONS -> Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
             }
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            startActivity(intent)
-            "Opened ${panel.label} settings."
-        } catch (e: Exception) {
-            "Couldn't open ${panel.label} settings."
         }
+        return launchIntentSafely(intent, "${panel.label} settings", verbPrefix = "Opened")
     }
 
     private fun readUpcomingCalendarEvents(daysAhead: Int): String {
@@ -880,9 +894,7 @@ class WatchSyncService : Service() {
                 PhoneAppTarget.CALCULATOR -> Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_CALCULATOR)
                 PhoneAppTarget.CALENDAR -> Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_CALENDAR)
             } ?: return "${app.label} app is not installed."
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            startActivity(intent)
-            "Opening ${app.label}."
+            launchIntentSafely(intent, app.label, verbPrefix = "Opening")
         } catch (e: Exception) {
             "Couldn't open ${app.label}."
         }

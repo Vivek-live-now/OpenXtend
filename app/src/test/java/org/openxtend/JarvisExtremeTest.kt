@@ -7,6 +7,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.openxtend.ai.ConversationMemory
+import org.openxtend.ai.FreeWebSearch
 import org.openxtend.ai.GeminiQuotaSaver
 import org.openxtend.ai.GeminiTurnResult
 import org.openxtend.ai.JarvisDefaults
@@ -174,6 +175,14 @@ class JarvisExtremeTest {
             GeminiQuotaSaver.tryMatchFastAction("open bluetooth")
         )
         assertTrue(GeminiQuotaSaver.SEARCH_MODEL_CANDIDATES.first().contains("2.5-flash"))
+        assertTrue("gemini-3.5-flash-lite" in GeminiQuotaSaver.MODEL_CANDIDATES)
+
+        val rss = """<rss><channel><item><title><![CDATA[India vs Australia &amp; Live Score]]></title></item><item><title>Second Headline</title></item></channel></rss>"""
+        val headlines = FreeWebSearch.parseRssHeadlines(rss, maxItems = 2)
+        assertEquals(listOf("India vs Australia & Live Score", "Second Headline"), headlines)
+
+        val ddg = """{"AbstractText":"Cricket is a bat-and-ball game."}"""
+        assertEquals("Cricket is a bat-and-ball game.", FreeWebSearch.parseDuckDuckGoSnippet(ddg))
     }
 
     @Test
