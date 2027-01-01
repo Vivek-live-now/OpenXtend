@@ -85,6 +85,12 @@ class MainActivity : ComponentActivity() {
                     Toast.makeText(this@MainActivity, "Watch triggered: Find Phone!", Toast.LENGTH_LONG).show()
                 }
             }
+            syncService?.bleManager?.onFindPhoneStopped = {
+                syncService?.stopFindPhoneAlarm(notifyWatch = false)
+            }
+            syncService?.bleManager?.onFindPhoneToggled = {
+                syncService?.toggleFindPhoneFromWatch()
+            }
             syncService?.bleManager?.onCameraShutterTriggered = {
                 runOnUiThread {
                     Toast.makeText(this@MainActivity, "Watch Camera Shutter triggered!", Toast.LENGTH_SHORT).show()
@@ -150,6 +156,8 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
         syncService?.bleManager?.let { ble ->
             ble.onFindPhoneRequested = { syncService?.startFindPhoneAlarm() }
+            ble.onFindPhoneStopped = { syncService?.stopFindPhoneAlarm(notifyWatch = false) }
+            ble.onFindPhoneToggled = { syncService?.toggleFindPhoneFromWatch() }
             ble.onCameraShutterTriggered = null
             ble.onVoiceAssistantTriggered = null
             ble.onStatusMessage = null

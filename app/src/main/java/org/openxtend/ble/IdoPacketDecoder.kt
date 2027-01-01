@@ -26,6 +26,8 @@ object IdoPacketDecoder {
         data class VoiceAssistantTriggered(val key: Int, val payload: ByteArray) : DecodeResult()
         data class DataUpdateNotify(val payload: ByteArray) : DecodeResult()
         object FindPhoneTriggered : DecodeResult()
+        object FindPhoneStopped : DecodeResult()
+        object FindPhoneToggled : DecodeResult()
         object Unknown : DecodeResult()
     }
 
@@ -159,9 +161,13 @@ object IdoPacketDecoder {
                 if (key == 0x01) {
                     return DecodeResult.TimeSyncAck(true)
                 }
-                // Only 0x01 triggers Find Phone; 0x00 is stop/ACK
-                if (key == 0x26 && data.size >= 3 && (data[2].toInt() and 0xFF) == 0x01) {
-                    return DecodeResult.FindPhoneTriggered
+                // 0x01 triggers Find Phone; 0x00 stops active Find Phone alert
+                if (key == 0x26 && data.size >= 3) {
+                    return when (data[2].toInt() and 0xFF) {
+                        0x01 -> DecodeResult.FindPhoneTriggered
+                        0x00 -> DecodeResult.FindPhoneStopped
+                        else -> DecodeResult.Unknown
+                    }
                 }
             }
             0x04 -> { // BIND reply: err_code == 0 indicates success
@@ -196,7 +202,16 @@ object IdoPacketDecoder {
                             else -> DecodeResult.Unknown
                         }
                     }
-                    0x02 -> return DecodeResult.FindPhoneTriggered
+                    0x02 -> {
+                        if (data.size >= 3) {
+                            return when (data[2].toInt() and 0xFF) {
+                                0x00 -> DecodeResult.FindPhoneStopped
+                                0x01 -> DecodeResult.FindPhoneTriggered
+                                else -> DecodeResult.Unknown
+                            }
+                        }
+                        return DecodeResult.FindPhoneToggled
+                    }
                 }
             }
             0x11 -> { // Real iDO voice/Alexa protocol family (11 10 live on boAt Xtend, 11 30 = VBUS 7625, 11 02 = alexa_time)

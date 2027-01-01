@@ -280,9 +280,12 @@ class IdoPacketDecoderTest {
         val bindRes = IdoPacketDecoder.decodePacket(bindFail, WatchInfo()) as IdoPacketDecoder.DecodeResult.BindResult
         assertEquals(false, bindRes.success)
 
-        // 03 26 00 is stop/ACK, NOT FindPhoneTriggered
-        assertTrue(IdoPacketDecoder.decodePacket(byteArrayOf(0x03, 0x26, 0x00, 0x00), WatchInfo()) is IdoPacketDecoder.DecodeResult.Unknown)
+        // 03 26 00 is explicit stop, 03 26 01 is start, 07 02 00 stops, 07 02 01 starts, 2-byte 07 02 toggles
+        assertTrue(IdoPacketDecoder.decodePacket(byteArrayOf(0x03, 0x26, 0x00, 0x00), WatchInfo()) is IdoPacketDecoder.DecodeResult.FindPhoneStopped)
         assertTrue(IdoPacketDecoder.decodePacket(byteArrayOf(0x03, 0x26, 0x01, 0x00), WatchInfo()) is IdoPacketDecoder.DecodeResult.FindPhoneTriggered)
+        assertTrue(IdoPacketDecoder.decodePacket(byteArrayOf(0x07, 0x02, 0x00), WatchInfo()) is IdoPacketDecoder.DecodeResult.FindPhoneStopped)
+        assertTrue(IdoPacketDecoder.decodePacket(byteArrayOf(0x07, 0x02, 0x01), WatchInfo()) is IdoPacketDecoder.DecodeResult.FindPhoneTriggered)
+        assertTrue(IdoPacketDecoder.decodePacket(byteArrayOf(0x07, 0x02), WatchInfo()) is IdoPacketDecoder.DecodeResult.FindPhoneToggled)
     }
 
     @Test

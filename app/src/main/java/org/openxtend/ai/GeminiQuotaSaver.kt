@@ -142,7 +142,12 @@ object GeminiQuotaSaver {
                 "Steps today: ${watchInfo.liveSteps}."
             }
             watchInfo != null && q in setOf("calories", "my calories", "calories burned") -> {
-                "Calories burned: ${watchInfo.liveCalories} kcal."
+                val active = org.openxtend.data.estimateActiveCalories(watchInfo.liveSteps)
+                if (watchInfo.liveCalories > active) {
+                    "Active: $active kcal (watch total incl. BMR: ${watchInfo.liveCalories})."
+                } else {
+                    "Active calories: $active kcal."
+                }
             }
             watchInfo != null && q in setOf("heart rate", "my heart rate", "pulse", "bpm") -> {
                 if (watchInfo.liveHeartRate > 0) "Heart rate: ${watchInfo.liveHeartRate} BPM." else null

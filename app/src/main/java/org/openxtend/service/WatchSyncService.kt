@@ -35,7 +35,15 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import org.openxtend.R
 import org.openxtend.ai.GeminiQuotaSaver
+import org.openxtend.ai.GeminiTurnResult
+import org.openxtend.ai.ReminderKind
+import org.openxtend.ai.WatchVoiceAction
+import org.openxtend.ai.WatchVoiceActions
+import org.openxtend.ai.WatchVoiceContext
+import org.openxtend.ai.WatchVoiceSetting
 import org.openxtend.ble.IdoBleManager
+import org.openxtend.data.HealthHistoryRepository
+import org.openxtend.data.StoredAlarm
 import org.openxtend.data.WatchSettingsRepository
 import org.openxtend.model.ConnectionStatus
 import org.openxtend.util.AudioUtils
@@ -66,7 +74,10 @@ class WatchSyncService : Service() {
 
     private val _isFindPhoneRinging = MutableStateFlow(false)
     val isFindPhoneRinging: StateFlow<Boolean> = _isFindPhoneRinging.asStateFlow()
+    private val findPhoneLock = Any()
     private var findPhoneRingtone: Ringtone? = null
+    private var findPhoneVibrator: android.os.Vibrator? = null
+    private var findPhoneStartedAtMs: Long = 0L
     private var findPhoneAutoStopJob: Job? = null
     private var disconnectAutoStopJob: Job? = null
     private var everConnected = false
@@ -115,11 +126,15 @@ class WatchSyncService : Service() {
             settingsRepository.isCurrentlyInDnd(cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE))
         }
 
-        // Hook Find Phone alarm & vibration
+        // Hook Find Phone alarm & vibration (start, explicit stop, and 2-byte toggle)
         bleManager.onFindPhoneRequested = {
-            serviceScope.launch {
-                startFindPhoneAlarm()
-            }
+            serviceScope.launch { startFindPhoneAlarm() }
+        }
+        bleManager.onFindPhoneStopped = {
+            serviceScope.launch { stopFindPhoneAlarm(notifyWatch = false) }
+        }
+        bleManager.onFindPhoneToggled = {
+            serviceScope.launch { toggleFindPhoneFromWatch() }
         }
 
         // Hook Watch Music Control events (Play/Pause, Next, Prev, Vol+/Vol-)
@@ -257,6 +272,7 @@ class WatchSyncService : Service() {
                 }
 
                 android.util.Log.i("WatchSyncService", "Watch mic audio received (${rawPcmBytes.size} B). Processing with Gemini...")
+                val watchCtx = buildVoiceContext()
                 val replyResult = if (rawPcmBytes.isNotEmpty()) {
                     val trimmedRaw = AudioUtils.trimSilencePcm16Le(rawPcmBytes, sampleRate)
                     val trimmed = if (trimmedRaw.isNotEmpty()) trimmedRaw else rawPcmBytes
@@ -268,19 +284,27 @@ class WatchSyncService : Service() {
                         bleManager.setAudioStatusNote("Asking Gemini...")
                     }
                     val wav = AudioUtils.wrapPcmToWav(normalized, sampleRate = sampleRate)
-                    geminiService.askGeminiAudio(wav, "audio/wav")
+                    geminiService.askGeminiAudioWithTools(wav, "audio/wav", watchCtx)
                 } else {
-                    geminiService.askGemini(
+                    geminiService.askGeminiWithTools(
                         "The user pressed the voice assistant button on their boAt Xtend watch. Give a friendly 10-word tactical prompt.",
-                        bleManager.watchInfo.value
+                        watchCtx
                     )
                 }
 
-                replyResult.onSuccess { answer ->
+                replyResult.onSuccess { turn ->
+                    val answer = when (turn) {
+                        is GeminiTurnResult.TextReply -> turn.text
+                        is GeminiTurnResult.ActionCall -> {
+                            val confirm = executeWatchVoiceAction(turn.action)
+                            if (turn.spokenTranscript.isNotBlank()) "${turn.spokenTranscript}\n$confirm" else confirm
+                        }
+                    }
                     val src = geminiService.lastCallSourceNote
-                    val statusSuffix = if (src.isNotBlank()) " • $src" else ""
-                    android.util.Log.i("WatchSyncService", "Gemini answered for watch ($src): $answer")
-                    bleManager.setLastGeminiReply(answer, src)
+                    val kindTag = if (turn is GeminiTurnResult.ActionCall) " • ACTION" else ""
+                    val statusSuffix = if (src.isNotBlank()) " • $src$kindTag" else kindTag
+                    android.util.Log.i("WatchSyncService", "Gemini answered for watch ($src$kindTag): $answer")
+                    bleManager.setLastGeminiReply(answer, src + kindTag)
                     val dbg = bleManager.audioDebugState.value
                     val extra = buildList {
                         if (dbg.nativeAlexaReplyEnabled) add("sending V3 0x0016")
@@ -307,6 +331,153 @@ class WatchSyncService : Service() {
             } catch (e: Exception) {
                 android.util.Log.e("WatchSyncService", "Exception in watch voice processing", e)
                 bleManager.setAudioStatusNote("Voice exception: ${e.message}")
+            }
+        }
+    }
+
+    private fun buildVoiceContext(): WatchVoiceContext {
+        val weightKg = runCatching { HealthHistoryRepository(applicationContext).loadProfile().weightKg }.getOrDefault(68)
+        return WatchVoiceContext(
+            watchInfo = bleManager.watchInfo.value,
+            installedDialNames = bleManager.installedDials.value.map { it.name },
+            weightKg = weightKg,
+            enableWatchTools = true
+        )
+    }
+
+    suspend fun askTextPromptWithTools(prompt: String): Result<String> {
+        val res = geminiService.askGeminiWithTools(prompt, buildVoiceContext())
+        return res.map { turn ->
+            val reply = when (turn) {
+                is GeminiTurnResult.TextReply -> turn.text
+                is GeminiTurnResult.ActionCall -> executeWatchVoiceAction(turn.action)
+            }
+            val src = geminiService.lastCallSourceNote + if (turn is GeminiTurnResult.ActionCall) " • ACTION" else ""
+            bleManager.setLastGeminiReply(reply, src)
+            reply
+        }
+    }
+
+    /**
+     * Executes a validated [WatchVoiceAction] on the connected watch/phone and returns
+     * a crisp local confirmation string (zero second Gemini API call!).
+     */
+    fun executeWatchVoiceAction(action: WatchVoiceAction): String {
+        val weightKg = runCatching { HealthHistoryRepository(applicationContext).loadProfile().weightKg }.getOrDefault(68)
+        return when (action) {
+            is WatchVoiceAction.ToggleSetting -> {
+                val on = action.enabled
+                val stateLabel = if (on) "enabled" else "disabled"
+                when (action.setting) {
+                    WatchVoiceSetting.DND -> {
+                        settingsRepository.doNotDisturb = on
+                        bleManager.setDoNotDisturb(
+                            on,
+                            settingsRepository.dndStartHour,
+                            settingsRepository.dndStartMin,
+                            settingsRepository.dndEndHour,
+                            settingsRepository.dndEndMin
+                        )
+                    }
+                    WatchVoiceSetting.RAISE_TO_WAKE -> {
+                        settingsRepository.raiseToWake = on
+                        bleManager.setRaiseToWake(on)
+                    }
+                    WatchVoiceSetting.MUSIC_CONTROL -> {
+                        settingsRepository.musicControl = on
+                        bleManager.setMusicControl(on)
+                    }
+                    WatchVoiceSetting.CONTINUOUS_HR -> {
+                        settingsRepository.continuousHr = on
+                        bleManager.setContinuousHeartRate(on)
+                    }
+                    WatchVoiceSetting.CONTINUOUS_SPO2 -> {
+                        settingsRepository.continuousSpo2 = on
+                        bleManager.setContinuousSpo2(on)
+                    }
+                    WatchVoiceSetting.STRESS_MONITORING -> {
+                        settingsRepository.stressMonitoring = on
+                        bleManager.setStressMonitoring(on)
+                    }
+                    WatchVoiceSetting.METRIC_UNITS -> {
+                        settingsRepository.isMetric = on
+                        bleManager.setUnits(on, settingsRepository.is24Hour)
+                    }
+                    WatchVoiceSetting.CLOCK_24H -> {
+                        settingsRepository.is24Hour = on
+                        bleManager.setUnits(settingsRepository.isMetric, on)
+                    }
+                }
+                "${action.setting.label} $stateLabel."
+            }
+            is WatchVoiceAction.SetBrightness -> {
+                val pct = action.levelPercent.coerceIn(10, 100)
+                settingsRepository.brightnessPercent = pct
+                bleManager.setDisplayBrightness(pct)
+                "Brightness set to $pct%."
+            }
+            is WatchVoiceAction.SwitchWatchFace -> {
+                val installed = bleManager.installedDials.value.map { it.name }
+                if (installed.isEmpty()) {
+                    bleManager.fetchWatchFaces()
+                    "Fetching installed faces. Try again in a moment."
+                } else {
+                    val matched = WatchVoiceActions.matchWatchFaceName(action.faceName, installed)
+                    if (matched != null) {
+                        bleManager.switchWatchFace(matched)
+                        "Switching watch face to $matched."
+                    } else {
+                        "No watch face matched '${action.faceName}'."
+                    }
+                }
+            }
+            is WatchVoiceAction.GetTelemetry -> {
+                WatchVoiceActions.formatTelemetryReply(action.metric, bleManager.watchInfo.value, weightKg)
+            }
+            is WatchVoiceAction.SetReminderSchedule -> {
+                when (action.kind) {
+                    ReminderKind.SEDENTARY -> {
+                        settingsRepository.sedentaryEnabled = action.enabled
+                        settingsRepository.sedentaryIntervalMin = action.intervalMinutes
+                        bleManager.setSedentaryReminder(action.enabled, action.intervalMinutes)
+                    }
+                    ReminderKind.DRINK_WATER -> {
+                        settingsRepository.drinkWaterEnabled = action.enabled
+                        settingsRepository.drinkWaterIntervalMin = action.intervalMinutes
+                        bleManager.setDrinkWaterReminder(action.enabled, action.intervalMinutes)
+                    }
+                }
+                if (action.enabled) {
+                    "${action.kind.label} on (every ${action.intervalMinutes} min)."
+                } else {
+                    "${action.kind.label} turned off."
+                }
+            }
+            is WatchVoiceAction.SetWatchAlarm -> {
+                val repeatMask = if (action.repeatDaily) 0x7F else 0x00
+                val existing = settingsRepository.alarms.toMutableList()
+                existing.removeAll { it.index == action.slot }
+                existing.add(StoredAlarm(action.slot, action.enabled, action.hour, action.minute, repeatMask))
+                settingsRepository.alarms = existing.sortedBy { it.index }
+                bleManager.setAlarm(action.slot, action.enabled, action.hour, action.minute, repeatMask)
+                val timeStr = WatchVoiceActions.formatAlarmTime(action.hour, action.minute)
+                if (action.enabled) {
+                    "Watch alarm set for $timeStr${if (action.repeatDaily) " daily" else ""}."
+                } else {
+                    "Watch alarm ${action.slot + 1} turned off."
+                }
+            }
+            is WatchVoiceAction.FindPhone -> {
+                startFindPhoneAlarm()
+                "Ringing your phone."
+            }
+            is WatchVoiceAction.FindWatch -> {
+                bleManager.findWatch()
+                "Buzzing your watch."
+            }
+            is WatchVoiceAction.SyncWatch -> {
+                bleManager.syncWatch(settingsRepository.continuousHr, settingsRepository.weatherEnabled)
+                "Syncing watch now."
             }
         }
     }
@@ -357,35 +528,64 @@ class WatchSyncService : Service() {
         }
     }
 
-    fun startFindPhoneAlarm() {
-        stopFindPhoneAlarm()
-        _isFindPhoneRinging.value = true
-        try {
-            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-            findPhoneRingtone = RingtoneManager.getRingtone(applicationContext, uri)?.also {
-                it.play()
-            }
-        } catch (_: Exception) {
+    fun toggleFindPhoneFromWatch() {
+        val shouldStop = synchronized(findPhoneLock) {
+            _isFindPhoneRinging.value && (System.currentTimeMillis() - findPhoneStartedAtMs) > 1500L
         }
-        try {
-            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
-            } else {
-                @Suppress("DEPRECATION")
-                getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-            }
-            val pattern = longArrayOf(0, 500, 300, 500, 300, 500)
-            vibrator?.vibrate(VibrationEffect.createWaveform(pattern, 0))
-        } catch (_: Exception) {
-        }
-        findPhoneAutoStopJob = serviceScope.launch {
-            kotlinx.coroutines.delay(30_000L)
-            stopFindPhoneAlarm()
+        if (shouldStop) {
+            stopFindPhoneAlarm(notifyWatch = false)
+        } else {
+            startFindPhoneAlarm()
         }
     }
 
-    fun stopFindPhoneAlarm() {
+    fun startFindPhoneAlarm() {
+        synchronized(findPhoneLock) {
+            stopFindPhoneLocked()
+            _isFindPhoneRinging.value = true
+            findPhoneStartedAtMs = System.currentTimeMillis()
+            try {
+                val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+                val ring = RingtoneManager.getRingtone(applicationContext, uri)
+                if (ring != null) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        ring.isLooping = true
+                    }
+                    findPhoneRingtone = ring
+                    ring.play()
+                }
+            } catch (_: Exception) {
+            }
+            try {
+                val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+                } else {
+                    @Suppress("DEPRECATION")
+                    getSystemService(Context.VIBRATOR_SERVICE) as? android.os.Vibrator
+                }
+                findPhoneVibrator = vibrator
+                val pattern = longArrayOf(0, 500, 300, 500, 300, 500)
+                vibrator?.vibrate(VibrationEffect.createWaveform(pattern, 0))
+            } catch (_: Exception) {
+            }
+            findPhoneAutoStopJob = serviceScope.launch {
+                kotlinx.coroutines.delay(30_000L)
+                stopFindPhoneAlarm(notifyWatch = true)
+            }
+        }
+    }
+
+    fun stopFindPhoneAlarm(notifyWatch: Boolean = true) {
+        synchronized(findPhoneLock) {
+            stopFindPhoneLocked()
+        }
+        if (notifyWatch) {
+            bleManager.stopFindPhone()
+        }
+    }
+
+    private fun stopFindPhoneLocked() {
         findPhoneAutoStopJob?.cancel()
         findPhoneAutoStopJob = null
         _isFindPhoneRinging.value = false
@@ -395,16 +595,10 @@ class WatchSyncService : Service() {
         }
         findPhoneRingtone = null
         try {
-            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
-            } else {
-                @Suppress("DEPRECATION")
-                getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-            }
-            vibrator?.cancel()
+            findPhoneVibrator?.cancel()
         } catch (_: Exception) {
         }
-        bleManager.stopFindPhone()
+        findPhoneVibrator = null
     }
 
     private fun pushPersistedSettingsToWatch() {

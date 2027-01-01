@@ -128,6 +128,8 @@ class IdoBleManager(private val context: Context) {
 
     // Event listener for incoming events like Find Phone, Music, Camera & Voice Assistant
     var onFindPhoneRequested: (() -> Unit)? = null
+    var onFindPhoneStopped: (() -> Unit)? = null
+    var onFindPhoneToggled: (() -> Unit)? = null
     var onMusicControlEvent: ((action: Int) -> Unit)? = null
     var onCameraShutterTriggered: (() -> Unit)? = null
     var onCallControlEvent: ((answer: Boolean) -> Unit)? = null
@@ -1034,6 +1036,12 @@ class IdoBleManager(private val context: Context) {
             }
             is IdoPacketDecoder.DecodeResult.FindPhoneTriggered -> {
                 onFindPhoneRequested?.invoke()
+            }
+            is IdoPacketDecoder.DecodeResult.FindPhoneStopped -> {
+                onFindPhoneStopped?.invoke()
+            }
+            is IdoPacketDecoder.DecodeResult.FindPhoneToggled -> {
+                onFindPhoneToggled?.invoke()
             }
             is IdoPacketDecoder.DecodeResult.DataUpdateNotify -> {
                 // Echo incoming 07 40 frame as ACK (per official VeryFit logcats).

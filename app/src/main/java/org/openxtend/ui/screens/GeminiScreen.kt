@@ -517,7 +517,12 @@ fun GeminiScreen(
                             isLoading = true
                             errorMessage = null
                             scope.launch {
-                                val result = geminiService.askGemini(prompt, watchInfo)
+                                val svc = org.openxtend.service.WatchSyncService.instance
+                                val result = if (svc != null && isConnected) {
+                                    svc.askTextPromptWithTools(prompt)
+                                } else {
+                                    geminiService.askGemini(prompt, watchInfo)
+                                }
                                 isLoading = false
                                 quotaSummary = geminiService.getQuotaStatusSummary()
                                 result.onSuccess { reply ->
