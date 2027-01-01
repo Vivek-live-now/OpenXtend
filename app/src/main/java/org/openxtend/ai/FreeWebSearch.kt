@@ -2,7 +2,7 @@ package org.openxtend.ai
 
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import org.json.JSONObject
+import org.openxtend.watchface.IwfContainerCodec
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
@@ -65,10 +65,11 @@ object FreeWebSearch {
     fun parseDuckDuckGoSnippet(jsonBody: String): String {
         if (jsonBody.isBlank()) return ""
         return runCatching {
-            val o = JSONObject(jsonBody)
-            val abs = o.optString("AbstractText", "").trim()
+            @Suppress("UNCHECKED_CAST")
+            val map = IwfContainerCodec.parseJson(jsonBody) as? Map<String, Any?> ?: return@runCatching ""
+            val abs = map["AbstractText"]?.toString()?.trim().orEmpty()
             if (abs.isNotEmpty()) return@runCatching abs.take(280)
-            val ans = o.optString("Answer", "").trim()
+            val ans = map["Answer"]?.toString()?.trim().orEmpty()
             if (ans.isNotEmpty()) return@runCatching ans.take(220)
             ""
         }.getOrDefault("")
